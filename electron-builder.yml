@@ -33,6 +33,3 @@ nsis:
   uninstallDisplayName: QartuGame
 portable:
   artifactName: QartuGame-Portable.exe
-publish:
-  provider: github
-  releaseType: release
