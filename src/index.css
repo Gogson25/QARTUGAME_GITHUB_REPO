@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Noto Sans Georgian", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Noto Sans Georgian", system-ui, sans-serif;
+  --font-serif-ka: "Noto Serif Georgian", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: #0B0F17;
+  --color-surface: #111724;
+  --color-surface-elevated: #172033;
+  --color-surface-hover: #1C273D;
+  --color-border-hairline: #212C42;
+  --color-border-strong: #2E3D5A;
+  --color-accent: #38BDF8;
+  --color-accent-dim: #0284C7;
+  --color-violet-soft: #8B5CF6;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0B0F17;
+    color: #F1F5F9;
+    font-family: var(--font-sans);
+    letter-spacing: 0.005em;
+  }
+
+  /* Custom refined dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0B0F17;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #232F46;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334362;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

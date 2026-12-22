@@ -1,0 +1,48 @@
+{
+  "name": "qartugame",
+  "productName": "QartuGame",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Free, local-first Windows desktop game localization studio for translating Unreal Engine 4 & 5 games into Georgian.",
+  "main": "dist-electron/electron/main.js",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev:server": "tsx server.ts",
+    "dev:desktop": "node scripts/dev-desktop.mjs",
+    "build": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "generate:icon": "node scripts/generate-icon.mjs",
+    "dist:win": "npm run generate:icon && npm run build && npm run build:electron && electron-builder --win nsis --config electron-builder.yml",
+    "dist:portable": "npm run generate:icon && npm run build && npm run build:electron && electron-builder --win portable --config electron-builder.yml",
+    "build:win": "npm run dist:win",
+    "package:win": "npm run build && npm run build:electron && electron-builder --win nsis portable --config electron-builder.yml",
+    "start": "node server.ts",
+    "preview": "vite preview",
+    "test": "tsx --test tests/*.test.ts",
+    "clean": "rm -rf dist dist-electron release",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "express": "^4.21.2",
+    "dotenv": "^17.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "@types/express": "^4.17.21"
+  }
+}

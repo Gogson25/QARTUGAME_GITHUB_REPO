@@ -1,0 +1,356 @@
+/**
+ * Real Unreal Engine binary .locres parser and serializer.
+ * Supports:
+ *  - Legacy (version 0, no magic GUID)
+ *  - Compact (version 1)
+ *  - Optimized (version 2)
+ *  - Optimized_CityHash64_UTF16 (version 3)
+ *
+ * Magic GUID: 0E 14 74 75  67 4A 03 FC  4A 15 90 9D  C3 37 7F 1B
+ */
+
+export const LOCRES_MAGIC = new Uint8Array([
+  0x0e, 0x14, 0x74, 0x75,
+  0x67, 0x4a, 0x03, 0xfc,
+  0x4a, 0x15, 0x90, 0x9d,
+  0xc3, 0x37, 0x7f, 0x1b,
+]);
+
+export interface LocresEntry {
+  namespace: string;
+  key: string;
+  sourceStringHash: number;
+  value: string;
+}
+
+export interface LocresFile {
+  version: 0 | 1 | 2 | 3;
+  entries: LocresEntry[];
+  warnings: string[];
+}
+
+class BinaryReader {
+  private view: DataView;
+  private bytes: Uint8Array;
+  public offset = 0;
+
+  constructor(buffer: ArrayBuffer | Uint8Array) {
+    if (buffer instanceof Uint8Array) {
+      this.bytes = buffer;
+      this.view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    } else {
+      this.bytes = new Uint8Array(buffer);
+      this.view = new DataView(buffer);
+    }
+  }
+
+  get length(): number {
+    return this.bytes.byteLength;
+  }
+
+  private ensure(n: number): void {
+    if (this.offset + n > this.bytes.byteLength) {
+      throw new Error(`Unexpected end of .locres file at offset ${this.offset} (need ${n} bytes, total ${this.bytes.byteLength})`);
+    }
+  }
+
+  readUInt8(): number {
+    this.ensure(1);
+    const v = this.view.getUint8(this.offset);
+    this.offset += 1;
+    return v;
+  }
+
+  readInt32(): number {
+    this.ensure(4);
+    const v = this.view.getInt32(this.offset, true);
+    this.offset += 4;
+    return v;
+  }
+
+  readUInt32(): number {
+    this.ensure(4);
+    const v = this.view.getUint32(this.offset, true);
+    this.offset += 4;
+    return v;
+  }
+
+  readInt64AsBigInt(): bigint {
+    this.ensure(8);
+    const v = this.view.getBigInt64(this.offset, true);
+    this.offset += 8;
+    return v;
+  }
+
+  readBytes(count: number): Uint8Array {
+    this.ensure(count);
+    const slice = this.bytes.subarray(this.offset, this.offset + count);
+    this.offset += count;
+    return slice;
+  }
+
+  readFString(): string {
+    const length = this.readInt32();
+    if (length === 0) return '';
+    if (length > 0) {
+      if (length > 10_000_000) throw new Error(`Invalid ANSI FString length: ${length}`);
+      const raw = this.readBytes(length);
+      const trimmed = raw[raw.length - 1] === 0 ? raw.subarray(0, raw.length - 1) : raw;
+      return new TextDecoder('utf-8', { fatal: false }).decode(trimmed);
+    }
+    // UTF-16LE string: negative length means -length UTF-16 code units
+    const charCount = -length;
+    if (charCount > 10_000_000) throw new Error(`Invalid UTF-16 FString length: ${charCount}`);
+    const byteCount = charCount * 2;
+    const raw = this.readBytes(byteCount);
+    const end = byteCount >= 2 && raw[byteCount - 2] === 0 && raw[byteCount - 1] === 0 ? byteCount - 2 : byteCount;
+    return new TextDecoder('utf-16le', { fatal: false }).decode(raw.subarray(0, end));
+  }
+
+  readFTextKey(version: number): { hash: number; text: string } {
+    if (version >= 2) {
+      const hash = this.readUInt32();
+      const text = this.readFString();
+      return { hash, text };
+    }
+    return { hash: 0, text: this.readFString() };
+  }
+}
+
+class BinaryWriter {
+  private chunks: Uint8Array[] = [];
+  private totalLength = 0;
+
+  writeBytes(bytes: Uint8Array): void {
+    this.chunks.push(bytes);
+    this.totalLength += bytes.byteLength;
+  }
+
+  writeUInt8(value: number): void {
+    this.writeBytes(new Uint8Array([value & 0xff]));
+  }
+
+  writeInt32(value: number): void {
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setInt32(0, value, true);
+    this.writeBytes(new Uint8Array(buf));
+  }
+
+  writeUInt32(value: number): void {
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setUint32(0, value >>> 0, true);
+    this.writeBytes(new Uint8Array(buf));
+  }
+
+  writeBigInt64(value: bigint): void {
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setBigInt64(0, value, true);
+    this.writeBytes(new Uint8Array(buf));
+  }
+
+  writeFString(str: string): void {
+    if (str.length === 0) {
+      this.writeInt32(0);
+      return;
+    }
+    // Check if strictly ASCII (0x00..0x7F); otherwise encode UTF-16LE for full Georgian Unreal Engine compatibility!
+    let isAscii = true;
+    for (let i = 0; i < str.length; i += 1) {
+      if (str.charCodeAt(i) > 0x7f) {
+        isAscii = false;
+        break;
+      }
+    }
+
+    if (isAscii) {
+      const bytes = new Uint8Array(str.length + 1);
+      for (let i = 0; i < str.length; i += 1) bytes[i] = str.charCodeAt(i);
+      bytes[str.length] = 0;
+      this.writeInt32(bytes.length);
+      this.writeBytes(bytes);
+    } else {
+      const charCount = str.length + 1;
+      const buf = new ArrayBuffer(charCount * 2);
+      const view = new DataView(buf);
+      for (let i = 0; i < str.length; i += 1) {
+        view.setUint16(i * 2, str.charCodeAt(i), true);
+      }
+      view.setUint16((charCount - 1) * 2, 0, true);
+      this.writeInt32(-charCount);
+      this.writeBytes(new Uint8Array(buf));
+    }
+  }
+
+  get byteLength(): number {
+    return this.totalLength;
+  }
+
+  toUint8Array(): Uint8Array {
+    const out = new Uint8Array(this.totalLength);
+    let pos = 0;
+    for (const chunk of this.chunks) {
+      out.set(chunk, pos);
+      pos += chunk.byteLength;
+    }
+    return out;
+  }
+}
+
+function hasMagic(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < LOCRES_MAGIC.byteLength) return false;
+  for (let i = 0; i < LOCRES_MAGIC.byteLength; i += 1) {
+    if (bytes[i] !== LOCRES_MAGIC[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Simple FNV-1a 32-bit hash fallback when source string hash wasn't provided.
+ */
+export function ueStringHash32(str: string): number {
+  let hash = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const reader = new BinaryReader(bytes);
+  const warnings: string[] = [];
+
+  let version: 0 | 1 | 2 | 3 = 0;
+  let localizedStringTable: string[] = [];
+
+  if (hasMagic(bytes)) {
+    reader.readBytes(16); // skip magic
+    const rawVer = reader.readUInt8();
+    if (rawVer !== 1 && rawVer !== 2 && rawVer !== 3) {
+      throw new Error(`Unsupported .locres version: ${rawVer}`);
+    }
+    version = rawVer;
+
+    const stringArrayOffset = Number(reader.readInt64AsBigInt());
+    if (stringArrayOffset >= 0 && stringArrayOffset < reader.length) {
+      const savedOffset = reader.offset;
+      reader.offset = stringArrayOffset;
+      const strCount = reader.readInt32();
+      if (strCount < 0 || strCount > 2_000_000) {
+        throw new Error(`Invalid localized string array count: ${strCount}`);
+      }
+      localizedStringTable = new Array<string>(strCount);
+      for (let i = 0; i < strCount; i += 1) {
+        const text = reader.readFString();
+        if (version >= 2) {
+          // refCount (int32)
+          reader.readInt32();
+        }
+        localizedStringTable[i] = text;
+      }
+      reader.offset = savedOffset;
+    } else {
+      warnings.push('Localized string array offset out of bounds; attempting inline parsing.');
+    }
+  } else {
+    version = 0;
+  }
+
+  // Optimized (v2+) writes total entries count (uint32) before namespace count
+  if (version >= 2) {
+    reader.readUInt32();
+  }
+
+  const namespaceCount = reader.readUInt32();
+  if (namespaceCount > 500_000) {
+    throw new Error(`Invalid namespace count in .locres: ${namespaceCount}`);
+  }
+
+  const entries: LocresEntry[] = [];
+  for (let nsIdx = 0; nsIdx < namespaceCount; nsIdx += 1) {
+    const ns = reader.readFTextKey(version).text;
+    const keyCount = reader.readUInt32();
+    if (keyCount > 2_000_000) {
+      throw new Error(`Invalid key count in namespace "${ns}": ${keyCount}`);
+    }
+    for (let kIdx = 0; kIdx < keyCount; kIdx += 1) {
+      const keyInfo = reader.readFTextKey(version);
+      const sourceStringHash = reader.readUInt32();
+      let value = '';
+      if (version === 0) {
+        value = reader.readFString();
+      } else {
+        const stringIndex = reader.readInt32();
+        if (stringIndex >= 0 && stringIndex < localizedStringTable.length) {
+          value = localizedStringTable[stringIndex];
+        } else {
+          warnings.push(`Out-of-bounds string index ${stringIndex} for ${ns}::${keyInfo.text}`);
+        }
+      }
+      entries.push({
+        namespace: ns,
+        key: keyInfo.text,
+        sourceStringHash,
+        value,
+      });
+    }
+  }
+
+  return { version, entries, warnings };
+}
+
+/**
+ * Serializes entries into a valid Unreal Engine .locres Compact (v1) binary buffer.
+ * Uses UTF-16LE encoding automatically for any string containing Georgian / non-ASCII glyphs.
+ * Note: v1 Compact format is broadly compatible across UE4 and UE5 runtime locres loaders
+ * without requiring CityHash64 hash tables. For games that strictly require v2/v3,
+ * UnrealLocres CLI adapter should be used when installed.
+ */
+export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
+  const stringToIndex = new Map<string, number>();
+  const uniqueStrings: string[] = [];
+
+  for (const e of entries) {
+    if (!stringToIndex.has(e.value)) {
+      stringToIndex.set(e.value, uniqueStrings.length);
+      uniqueStrings.push(e.value);
+    }
+  }
+
+  const byNamespace = new Map<string, LocresEntry[]>();
+  for (const e of entries) {
+    const list = byNamespace.get(e.namespace) ?? [];
+    list.push(e);
+    byNamespace.set(e.namespace, list);
+  }
+
+  const body = new BinaryWriter();
+  body.writeUInt32(byNamespace.size);
+  for (const [ns, list] of byNamespace.entries()) {
+    body.writeFString(ns);
+    body.writeUInt32(list.length);
+    for (const item of list) {
+      body.writeFString(item.key);
+      body.writeUInt32(item.sourceStringHash || ueStringHash32(item.key));
+      body.writeInt32(stringToIndex.get(item.value) ?? 0);
+    }
+  }
+
+  const headerSize = 16 + 1 + 8; // magic + version + int64 offset
+  const bodyBytes = body.toUint8Array();
+  const stringTableOffset = BigInt(headerSize + bodyBytes.byteLength);
+
+  const out = new BinaryWriter();
+  out.writeBytes(LOCRES_MAGIC);
+  out.writeUInt8(1); // Compact v1
+  out.writeBigInt64(stringTableOffset);
+  out.writeBytes(bodyBytes);
+
+  out.writeInt32(uniqueStrings.length);
+  for (const s of uniqueStrings) {
+    out.writeFString(s);
+  }
+
+  return out.toUint8Array();
+}

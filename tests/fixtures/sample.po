@@ -1,0 +1,14 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ka\n"
+
+#. Speaker: Scout
+#. Scene: Old Bridge
+msgctxt "Dialogue::BRIDGE_01"
+msgid "Watch your step, {PlayerName}! The bridge looks fragile."
+msgstr "ფრთხილად, {PlayerName}! ხიდი მყიფე ჩანს."
+
+msgctxt "UI::RESUME"
+msgid "Resume Game"
+msgstr ""

@@ -1,0 +1,141 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  ArchiveProgressEvent,
+  CharacterProfile,
+  DependencyProgressEvent,
+  DiagnosticLogEntry,
+  ElectronQartuAPI,
+  GameProject,
+  GlossaryTerm,
+  OllamaPullProgress,
+  OllamaSetupProgressEvent,
+  ScanProgressEvent,
+  TranslationEntry,
+  TranslationMemoryEntry,
+} from '../src/shared/types.js';
+
+const api: ElectronQartuAPI = {
+  isDesktop: true,
+  appVersion: '1.0.0',
+  selectGameDirectory: () => ipcRenderer.invoke('fs:selectGameDirectory') as Promise<string | null>,
+  selectFiles: (filters) => ipcRenderer.invoke('fs:selectFiles', filters) as Promise<string[]>,
+  detectInstalledGames: () => ipcRenderer.invoke('game:detectInstalled') as ReturnType<ElectronQartuAPI['detectInstalledGames']>,
+  inspectGameFolder: (gameDir) => ipcRenderer.invoke('game:inspectFolder', gameDir) as Promise<Partial<GameProject>>,
+  scanGameDirectory: (projectId, gameDir, aesKey) =>
+    ipcRenderer.invoke('game:scanDirectory', projectId, gameDir, aesKey) as ReturnType<ElectronQartuAPI['scanGameDirectory']>,
+  extractAssetsFromGame: (projectId, gameDir, relativePaths) =>
+    ipcRenderer.invoke('game:extractAssets', projectId, gameDir, relativePaths) as ReturnType<ElectronQartuAPI['extractAssetsFromGame']>,
+  inspectFontFile: (fontPath, projectTexts) =>
+    ipcRenderer.invoke('font:inspectFile', fontPath, projectTexts) as ReturnType<ElectronQartuAPI['inspectFontFile']>,
+  onScanProgress: (callback: (progress: ScanProgressEvent) => void) => {
+    const listener = (_event: unknown, progress: unknown) => callback(progress as ScanProgressEvent);
+    ipcRenderer.on('game:scanProgress', listener);
+    return () => ipcRenderer.removeListener('game:scanProgress', listener);
+  },
+  getHardwareInfo: () => ipcRenderer.invoke('ai:hardwareInfo') as ReturnType<ElectronQartuAPI['getHardwareInfo']>,
+  checkOllamaStatus: (endpoint) =>
+    ipcRenderer.invoke('ai:checkOllama', endpoint) as ReturnType<ElectronQartuAPI['checkOllamaStatus']>,
+  pullOllamaModel: (endpoint, model) =>
+    ipcRenderer.invoke('ai:pullOllama', endpoint, model) as ReturnType<ElectronQartuAPI['pullOllamaModel']>,
+  onOllamaPullProgress: (callback: (progress: OllamaPullProgress) => void) => {
+    const listener = (_event: unknown, progress: unknown) => callback(progress as OllamaPullProgress);
+    ipcRenderer.on('ai:pullProgress', listener);
+    return () => ipcRenderer.removeListener('ai:pullProgress', listener);
+  },
+  deleteOllamaModel: (endpoint, model) =>
+    ipcRenderer.invoke('ai:deleteOllama', endpoint, model) as ReturnType<ElectronQartuAPI['deleteOllamaModel']>,
+  translateWithLocalAI: (payload) =>
+    ipcRenderer.invoke('ai:translateLocal', payload) as ReturnType<ElectronQartuAPI['translateWithLocalAI']>,
+  geminiGetKeyStatus: () =>
+    ipcRenderer.invoke('gemini:getKeyStatus') as ReturnType<ElectronQartuAPI['geminiGetKeyStatus']>,
+  geminiSaveKey: (apiKey) =>
+    ipcRenderer.invoke('gemini:saveKey', apiKey) as ReturnType<ElectronQartuAPI['geminiSaveKey']>,
+  geminiClearKey: () =>
+    ipcRenderer.invoke('gemini:clearKey') as ReturnType<ElectronQartuAPI['geminiClearKey']>,
+  geminiListModels: () =>
+    ipcRenderer.invoke('gemini:listModels') as ReturnType<ElectronQartuAPI['geminiListModels']>,
+  geminiTestModel: (model) =>
+    ipcRenderer.invoke('gemini:testModel', model) as ReturnType<ElectronQartuAPI['geminiTestModel']>,
+  geminiTranslateBatch: (payload) =>
+    ipcRenderer.invoke('gemini:translateBatch', payload) as ReturnType<ElectronQartuAPI['geminiTranslateBatch']>,
+  geminiReviewTranslation: (payload) =>
+    ipcRenderer.invoke('gemini:reviewTranslation', payload) as ReturnType<ElectronQartuAPI['geminiReviewTranslation']>,
+  geminiCountTokens: (model, text) =>
+    ipcRenderer.invoke('gemini:countTokens', model, text) as ReturnType<ElectronQartuAPI['geminiCountTokens']>,
+  cancelJob: (jobId) => ipcRenderer.invoke('ai:cancelJob', jobId) as Promise<boolean>,
+  validateAesKey: (archivePath, hexKey) =>
+    ipcRenderer.invoke('aes:validate', archivePath, hexKey) as ReturnType<ElectronQartuAPI['validateAesKey']>,
+  checkToolRegistry: () => ipcRenderer.invoke('tools:list') as ReturnType<ElectronQartuAPI['checkToolRegistry']>,
+  getToolsDirectory: () => ipcRenderer.invoke('tools:getDir') as Promise<string>,
+  checkAllDependencies: () => ipcRenderer.invoke('tools:checkAll') as ReturnType<ElectronQartuAPI['checkAllDependencies']>,
+  checkDependencyUpdates: () => ipcRenderer.invoke('tools:checkUpdates') as ReturnType<ElectronQartuAPI['checkDependencyUpdates']>,
+  installDependency: (toolId) => ipcRenderer.invoke('tools:install', toolId) as ReturnType<ElectronQartuAPI['installDependency']>,
+  repairDependency: (toolId) => ipcRenderer.invoke('tools:repair', toolId) as ReturnType<ElectronQartuAPI['repairDependency']>,
+  verifyDependency: (toolId) => ipcRenderer.invoke('tools:verify', toolId) as ReturnType<ElectronQartuAPI['verifyDependency']>,
+  cancelDependencyInstall: (toolId) => ipcRenderer.invoke('tools:cancelInstall', toolId) as Promise<boolean>,
+  openToolsDirectory: () => ipcRenderer.invoke('tools:openDir') as Promise<boolean>,
+  onDependencyProgress: (callback: (event: DependencyProgressEvent) => void) => {
+    const listener = (_event: unknown, payload: unknown) => callback(payload as DependencyProgressEvent);
+    ipcRenderer.on('tools:progress', listener);
+    return () => ipcRenderer.removeListener('tools:progress', listener);
+  },
+  installOllama: () => ipcRenderer.invoke('ollama:install') as ReturnType<ElectronQartuAPI['installOllama']>,
+  cancelOllamaInstall: () => ipcRenderer.invoke('ollama:cancelInstall') as Promise<boolean>,
+  onOllamaSetupProgress: (callback: (event: OllamaSetupProgressEvent) => void) => {
+    const listener = (_event: unknown, payload: unknown) => callback(payload as OllamaSetupProgressEvent);
+    ipcRenderer.on('ollama:progress', listener);
+    return () => ipcRenderer.removeListener('ollama:progress', listener);
+  },
+  testOllamaModel: (endpoint, model) =>
+    ipcRenderer.invoke('ollama:testModel', endpoint, model) as ReturnType<ElectronQartuAPI['testOllamaModel']>,
+  selectArchiveFile: () => ipcRenderer.invoke('archive:selectFile') as Promise<string | null>,
+  selectOutputDirectory: () => ipcRenderer.invoke('archive:selectOutputDir') as Promise<string | null>,
+  getDiskSpace: (targetDir) => ipcRenderer.invoke('archive:diskSpace', targetDir) as ReturnType<ElectronQartuAPI['getDiskSpace']>,
+  inspectArchive: (archivePath, aesKey) =>
+    ipcRenderer.invoke('archive:inspect', archivePath, aesKey) as ReturnType<ElectronQartuAPI['inspectArchive']>,
+  listArchiveEntries: (archivePath, jobId, aesKey) =>
+    ipcRenderer.invoke('archive:list', archivePath, jobId, aesKey) as ReturnType<ElectronQartuAPI['listArchiveEntries']>,
+  extractArchive: (params) =>
+    ipcRenderer.invoke('archive:extract', params) as ReturnType<ElectronQartuAPI['extractArchive']>,
+  packArchive: (params) =>
+    ipcRenderer.invoke('archive:pack', params) as ReturnType<ElectronQartuAPI['packArchive']>,
+  cancelArchiveJob: (jobId) => ipcRenderer.invoke('archive:cancel', jobId) as Promise<boolean>,
+  onArchiveProgress: (callback: (event: ArchiveProgressEvent) => void) => {
+    const listener = (_event: unknown, payload: unknown) => callback(payload as ArchiveProgressEvent);
+    ipcRenderer.on('archive:progress', listener);
+    return () => ipcRenderer.removeListener('archive:progress', listener);
+  },
+  runUnrealLocres: (params) =>
+    ipcRenderer.invoke('tool:unreallocres', params) as ReturnType<ElectronQartuAPI['runUnrealLocres']>,
+  runUAssetLocalize: (params) =>
+    ipcRenderer.invoke('tool:uassetlocalize', params) as ReturnType<ElectronQartuAPI['runUAssetLocalize']>,
+  runFfmpegConvert: (params) =>
+    ipcRenderer.invoke('tool:ffmpeg', params) as ReturnType<ElectronQartuAPI['runFfmpegConvert']>,
+  showItemInFolder: (targetPath) => ipcRenderer.invoke('shell:showItemInFolder', targetPath) as Promise<boolean>,
+  buildPatch: (projectId, entries, format, dryRun) =>
+    ipcRenderer.invoke('build:patch', projectId, entries, format, dryRun) as ReturnType<ElectronQartuAPI['buildPatch']>,
+  installPatch: (projectId, buildId) =>
+    ipcRenderer.invoke('build:install', projectId, buildId) as ReturnType<ElectronQartuAPI['installPatch']>,
+  restoreOriginalGame: (projectId, restorePointId) =>
+    ipcRenderer.invoke('build:restore', projectId, restorePointId) as ReturnType<ElectronQartuAPI['restoreOriginalGame']>,
+  openExternalSafe: (url) => ipcRenderer.invoke('shell:openExternalSafe', url) as Promise<boolean>,
+  exportDiagnosticReport: (projectId) =>
+    ipcRenderer.invoke('diag:export', projectId) as ReturnType<ElectronQartuAPI['exportDiagnosticReport']>,
+  dbGetProjects: () => ipcRenderer.invoke('db:getProjects') as Promise<GameProject[]>,
+  dbSaveProject: (project) => ipcRenderer.invoke('db:saveProject', project) as Promise<boolean>,
+  dbDeleteProject: (projectId) => ipcRenderer.invoke('db:deleteProject', projectId) as Promise<boolean>,
+  dbGetEntries: (projectId) => ipcRenderer.invoke('db:getEntries', projectId) as Promise<TranslationEntry[]>,
+  dbSaveEntries: (projectId, entries) => ipcRenderer.invoke('db:saveEntries', projectId, entries) as Promise<boolean>,
+  dbGetGlossary: (projectId) => ipcRenderer.invoke('db:getGlossary', projectId) as Promise<GlossaryTerm[]>,
+  dbSaveGlossary: (projectId, terms) => ipcRenderer.invoke('db:saveGlossary', projectId, terms) as Promise<boolean>,
+  dbGetCharacters: (projectId) => ipcRenderer.invoke('db:getCharacters', projectId) as Promise<CharacterProfile[]>,
+  dbSaveCharacters: (projectId, characters) => ipcRenderer.invoke('db:saveCharacters', projectId, characters) as Promise<boolean>,
+  dbGetTm: () => ipcRenderer.invoke('db:getTm') as Promise<TranslationMemoryEntry[]>,
+  dbSaveTm: (entries) => ipcRenderer.invoke('db:saveTm', entries) as Promise<boolean>,
+  dbGetBuilds: (projectId) => ipcRenderer.invoke('db:getBuilds', projectId) as ReturnType<ElectronQartuAPI['dbGetBuilds']>,
+  dbGetRestorePoints: (projectId) => ipcRenderer.invoke('db:getRestorePoints', projectId) as ReturnType<ElectronQartuAPI['dbGetRestorePoints']>,
+  dbGetLogs: (projectId) => ipcRenderer.invoke('db:getLogs', projectId) as ReturnType<ElectronQartuAPI['dbGetLogs']>,
+  dbSaveLog: (log) => ipcRenderer.invoke('db:saveLog', log) as Promise<boolean>,
+};
+
+contextBridge.exposeInMainWorld('qartuAPI', api);

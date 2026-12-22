@@ -1,0 +1,7 @@
+1
+00:00:01,000 --> 00:00:04,500
+[Scout] The lantern is fading. Keep moving!
+
+2
+00:00:05,200 --> 00:00:08,000
+We should reach the ridge before nightfall.

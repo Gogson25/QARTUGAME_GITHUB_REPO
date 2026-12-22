@@ -1,0 +1,569 @@
+import { useState } from 'react';
+import { AlertTriangle, CheckCircle2, Download, FolderPlus, PackageCheck, RotateCcw, ShieldAlert } from 'lucide-react';
+import type {
+  AudioAsset,
+  BuildHistoryEntry,
+  GameFontAsset,
+  GameProject,
+  InGameChecklistItem,
+  InterfaceLang,
+  RestorePoint,
+  TranslationEntry,
+} from '../shared/types';
+import { writeLocresCompactV1 } from '../shared/parsers/locresParser';
+import { exportTranslationsToCsv, exportTranslationsToPo, triggerFileDownload } from '../shared/fileFormats';
+
+interface BuildTestViewProps {
+  lang: InterfaceLang;
+  isDesktop: boolean;
+  project: GameProject | null;
+  entries: TranslationEntry[];
+  fonts: GameFontAsset[];
+  audioAssets: AudioAsset[];
+  builds: BuildHistoryEntry[];
+  restorePoints: RestorePoint[];
+  checklist: InGameChecklistItem[];
+  requireInstallConfirmation: boolean;
+  onRecordBuild: (build: BuildHistoryEntry, restorePoint?: RestorePoint) => void;
+  onRestoreOriginal: (restorePointId: string) => void;
+  onToggleChecklist: (id: string) => void;
+  onOpenWizard: () => void;
+  onJumpToEntry: (entryId: string) => void;
+  onShowErrors: () => void;
+  onNavigateToFonts: () => void;
+}
+
+type BuildFormat = 'locres' | 'po' | 'csv' | 'json';
+
+function downloadBytes(filename: string, bytes: Uint8Array, mime: string) {
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function BuildTestView({
+  lang,
+  isDesktop,
+  project,
+  entries,
+  fonts,
+  audioAssets,
+  builds,
+  restorePoints,
+  checklist,
+  requireInstallConfirmation,
+  onRecordBuild,
+  onRestoreOriginal,
+  onToggleChecklist,
+  onOpenWizard,
+  onJumpToEntry,
+  onShowErrors,
+  onNavigateToFonts,
+}: BuildTestViewProps) {
+  const isKa = lang === 'ka';
+  const [format, setFormat] = useState<BuildFormat>('locres');
+  const [buildMsg, setBuildMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmInstallBuildId, setConfirmInstallBuildId] = useState<string | null>(null);
+
+  if (!project) {
+    return (
+      <div className="mx-auto flex max-w-[960px] flex-col items-center justify-center p-16 text-center">
+        <FolderPlus className="mb-4 h-12 w-12 text-[#38BDF8]/80" />
+        <h2 className="text-base font-semibold text-white">
+          {isKa ? 'პაჩის ასაგებად აირჩიეთ პროექტი' : 'Select or import a project to build a patch'}
+        </h2>
+        <button
+          onClick={onOpenWizard}
+          className="mt-5 rounded-lg bg-[#38BDF8] px-5 py-2.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]"
+        >
+          {isKa ? 'თამაშის / ფაილის დამატება' : 'Add Game / File'}
+        </button>
+      </div>
+    );
+  }
+
+  const totalStrings = entries.length;
+  const translatedStrings = entries.filter((e) => e.status === 'translated' || e.status === 'verified').length;
+  const textCoveragePct = totalStrings > 0 ? Math.round((translatedStrings / totalStrings) * 100) : 0;
+
+  const fontCoveragePct =
+    fonts.length > 0 ? Math.round((fonts.filter((f) => Boolean(f.replacementFontId) || f.hasGeorgianGlyphs).length / fonts.length) * 100) : null;
+
+  const audioCoveragePct =
+    audioAssets.length > 0
+      ? Math.round((audioAssets.filter((a) => a.status === 'recorded').length / audioAssets.length) * 100)
+      : null;
+
+  const blockingEntries = entries.filter((e) => {
+    const hasErrorIssue = e.validationWarnings.some((w) => w.severity === 'error');
+    const markedTranslatedEmpty =
+      (e.status === 'translated' || e.status === 'verified') && !e.translatedText.trim();
+    return hasErrorIssue || markedTranslatedEmpty;
+  });
+  const warningEntries = entries.filter(
+    (e) =>
+      !e.validationWarnings.some((w) => w.severity === 'error') &&
+      e.validationWarnings.some((w) => w.severity === 'warning'),
+  );
+  const missingGlyphFonts = fonts.filter((f) => !f.hasGeorgianGlyphs && !f.replacementFontId);
+  const buildBlocked = blockingEntries.length > 0 || entries.length === 0;
+  const activeRestore = restorePoints.find((rp) => rp.projectId === project.id && rp.active) ?? null;
+
+  const buildFileInBrowser = (dryRun: boolean) => {
+    const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const now = new Date().toISOString();
+    let sizeBytes = 0;
+    let fileName = '';
+
+    if (format === 'locres') {
+      const bytes = writeLocresCompactV1(
+        entries.map((e) => ({
+          namespace: e.namespace,
+          key: e.sourceKey,
+          value: e.translatedText.trim() || e.sourceText,
+          sourceStringHash: e.sourceHash ?? 0,
+        })),
+      );
+      sizeBytes = bytes.byteLength;
+      fileName = `${safeName}_${project.targetLanguage}.locres`;
+      if (!dryRun) downloadBytes(fileName, bytes, 'application/octet-stream');
+    } else if (format === 'po') {
+      const text = exportTranslationsToPo(entries, project.name);
+      sizeBytes = new TextEncoder().encode(text).byteLength;
+      fileName = `${safeName}_${project.targetLanguage}.po`;
+      if (!dryRun) triggerFileDownload(fileName, text, 'text/x-gettext-translation;charset=utf-8');
+    } else if (format === 'csv') {
+      const text = exportTranslationsToCsv(entries);
+      sizeBytes = new TextEncoder().encode(text).byteLength;
+      fileName = `${safeName}_${project.targetLanguage}.csv`;
+      if (!dryRun) triggerFileDownload(fileName, text, 'text/csv;charset=utf-8');
+    } else {
+      const payload = JSON.stringify(
+        {
+          project: project.name,
+          targetLanguage: project.targetLanguage,
+          generatedAt: now,
+          entries: entries.map((e) => ({
+            namespace: e.namespace,
+            key: e.sourceKey,
+            sourceText: e.sourceText,
+            translatedText: e.translatedText || e.sourceText,
+          })),
+        },
+        null,
+        2,
+      );
+      sizeBytes = new TextEncoder().encode(payload).byteLength;
+      fileName = `${safeName}_${project.targetLanguage}.json`;
+      if (!dryRun) triggerFileDownload(fileName, payload, 'application/json');
+    }
+
+    const newBuild: BuildHistoryEntry = {
+      id: `bld_${Date.now()}`,
+      projectId: project.id,
+      version: `1.0.${builds.length + 1}`,
+      builtAt: now,
+      outputPath: dryRun ? `dry-run://${fileName}` : `download://${fileName}`,
+      sizeBytes,
+      dryRun,
+      textCoveragePct,
+      fontCoveragePct,
+      audioCoveragePct,
+      status: 'success',
+      filesCreated: [fileName],
+      warnings: isDesktop
+        ? []
+        : [
+            isKa
+              ? 'ბრაუზერის რეჟიმი: ფაილი რეალურად დაგენერირდა და ჩამოიტვირთა. თამაშის საქაღალდეში ავტო-დაყენება SHA-256 აღდგენის წერტილით სრულდება Windows დესკტოპ აპში.'
+              : 'Browser mode: real file compiled and downloaded. Automatic game-folder installation with SHA-256 backup runs in the Windows desktop app.',
+          ],
+      outputFormat: format,
+    };
+    onRecordBuild(newBuild);
+    setBuildMsg(
+      dryRun
+        ? isKa
+          ? `ვალიდაცია (Dry Run) წარმატებით დასრულდა: ${fileName} (${(sizeBytes / 1024).toFixed(1)} KB).`
+          : `Dry Run validated: ${fileName} (${(sizeBytes / 1024).toFixed(1)} KB).`
+        : isKa
+          ? `რეალური ფაილი აიგო და ჩამოიტვირთა: ${fileName} (${(sizeBytes / 1024).toFixed(1)} KB).`
+          : `Real patch file built and downloaded: ${fileName} (${(sizeBytes / 1024).toFixed(1)} KB).`,
+    );
+  };
+
+  const handleRunBuild = async (dryRun: boolean) => {
+    if (entries.length === 0) {
+      setBuildMsg(isKa ? 'პროექტში არ არის სტრიქონები ასაგებად.' : 'No strings available to build.');
+      return;
+    }
+    if (!dryRun && blockingEntries.length > 0) {
+      setBuildMsg(
+        isKa
+          ? `აგება დაბლოკილია: ${blockingEntries.length} სტრიქონშია კრიტიკული შეცდომა. გამოიყენეთ „გასწორება →“ ბმულები ქვემოთ.`
+          : `Build blocked: ${blockingEntries.length} entry(ies) have blocking errors. Use the Fix links below first.`,
+      );
+      return;
+    }
+
+    setBusy(true);
+    setBuildMsg(null);
+    try {
+      if (isDesktop && window.qartuAPI) {
+        const entry = await window.qartuAPI.buildPatch(project.id, entries, format, dryRun);
+        onRecordBuild(entry);
+        setBuildMsg(
+          dryRun
+            ? isKa ? `Dry Run დასრულდა: ${entry.outputPath}` : `Dry Run complete: ${entry.outputPath}`
+            : isKa ? `პაჩი აგებულია დისკზე: ${entry.outputPath}` : `Patch built on disk: ${entry.outputPath}`,
+        );
+      } else {
+        buildFileInBrowser(dryRun);
+      }
+    } catch (err) {
+      setBuildMsg(err instanceof Error ? err.message : 'Build failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstallBuild = async (buildId: string) => {
+    if (!isDesktop || !window.qartuAPI) return;
+    setBusy(true);
+    setConfirmInstallBuildId(null);
+    try {
+      const res = await window.qartuAPI.installPatch(project.id, buildId);
+      if (res.installed && res.restorePoint) {
+        const matching = builds.find((b) => b.id === buildId);
+        if (matching) onRecordBuild(matching, res.restorePoint);
+        setBuildMsg(
+          isKa ? 'პაჩი უსაფრთხოდ დაყენდა SHA-256 აღდგენის წერტილით.' : 'Patch installed safely with SHA-256 restore point.',
+        );
+      } else {
+        setBuildMsg(res.error ?? (isKa ? 'დაყენება ვერ მოხერხდა.' : 'Installation failed.'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!activeRestore) return;
+    if (isDesktop && window.qartuAPI) {
+      setBusy(true);
+      try {
+        const res = await window.qartuAPI.restoreOriginalGame(project.id, activeRestore.id);
+        if (res.restored) {
+          onRestoreOriginal(activeRestore.id);
+          setBuildMsg(
+            isKa
+              ? `აღდგენა დასრულდა (წაიშალა: ${res.filesRemoved}, აღდგა: ${res.filesRestored}).`
+              : `Restore complete (removed: ${res.filesRemoved}, restored: ${res.filesRestored}).`,
+          );
+        } else {
+          setBuildMsg(res.error ?? 'Restore failed.');
+        }
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    onRestoreOriginal(activeRestore.id);
+  };
+
+  return (
+    <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
+      <div>
+        <h1 className="text-2xl font-bold text-white">{isKa ? 'პაჩის აგება და დაყენება' : 'Build & Install'}</h1>
+        <p className="mt-1 text-xs text-slate-400">
+          {project.name} · {project.engine} {project.engineVersion}
+          {project.patchInstallPath ? ` · ${project.patchInstallPath}` : ''}
+        </p>
+      </div>
+
+      {/* Coverage Strip */}
+      <div className="grid grid-cols-1 divide-y divide-[#212C42] rounded-xl border border-[#212C42] bg-[#111724] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <div className="p-5">
+          <div className="text-xs text-slate-400">TEXT COVERAGE</div>
+          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#38BDF8]">{textCoveragePct}%</div>
+          <div className="mt-1 text-[11px] text-slate-500">{translatedStrings} / {totalStrings} strings</div>
+        </div>
+        <div className="p-5">
+          <div className="text-xs text-slate-400">FONT COVERAGE</div>
+          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-white">
+            {fontCoveragePct === null ? 'N/A' : `${fontCoveragePct}%`}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {fontCoveragePct === null ? (isKa ? 'არ არის იმპორტირებული' : 'None imported') : `${fonts.length} font(s)`}
+          </div>
+        </div>
+        <div className="p-5">
+          <div className="text-xs text-slate-400">AUDIO COVERAGE</div>
+          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-white">
+            {audioCoveragePct === null ? 'N/A' : `${audioCoveragePct}%`}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {audioCoveragePct === null ? (isKa ? 'ტექსტური პაჩი' : 'Text-only patch') : `${audioAssets.length} clip(s)`}
+          </div>
+        </div>
+      </div>
+
+      {/* Strict Pre-Build Validation Gate */}
+      <div
+        className={`rounded-xl border p-4 text-xs ${
+          blockingEntries.length > 0
+            ? 'border-red-500/40 bg-red-500/10 text-red-100'
+            : warningEntries.length > 0 || missingGlyphFonts.length > 0
+              ? 'border-amber-500/35 bg-amber-500/10 text-amber-100'
+              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold">
+            {blockingEntries.length > 0 ? (
+              <AlertTriangle className="h-4 w-4 text-red-400" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            )}
+            <span>
+              {blockingEntries.length > 0
+                ? isKa
+                  ? `პრე-აგების ვალიდაცია ჩავარდა — ${blockingEntries.length} ბლოკირების შეცდომა`
+                  : `Pre-Build Validation Failed — ${blockingEntries.length} Blocking Error(s)`
+                : entries.length === 0
+                  ? isKa
+                    ? 'სტრიქონები ჯერ არ არის იმპორტირებული'
+                    : 'No entries imported yet'
+                  : isKa
+                    ? 'პრე-აგების ვალიდაცია გავლილია (კრიტიკული შეცდომები არ არის)'
+                    : 'Pre-Build Validation Passed (0 blocking errors)'}
+            </span>
+          </div>
+          {blockingEntries.length > 0 && (
+            <button
+              onClick={onShowErrors}
+              className="rounded border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-[11px] font-medium text-red-100 hover:bg-red-500/30"
+            >
+              {isKa ? 'ყველა შეცდომის ჩვენება →' : 'Show All Errors →'}
+            </button>
+          )}
+        </div>
+
+        {blockingEntries.length > 0 && (
+          <div className="mt-3 divide-y divide-red-500/20 rounded-lg border border-red-500/25 bg-[#0B0F17]/60">
+            {blockingEntries.slice(0, 12).map((entry) => {
+              const firstErr = entry.validationWarnings.find((w) => w.severity === 'error');
+              const reason = firstErr
+                ? isKa
+                  ? firstErr.messageKa
+                  : firstErr.messageEn
+                : isKa
+                  ? 'მონიშნულია ნათარგმნად, მაგრამ ტექსტი ცარიელია.'
+                  : 'Marked translated/verified with empty translation text.';
+              return (
+                <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-white">{entry.sourceKey}</span>
+                      <span className="text-[10px] text-slate-400">{entry.namespace}</span>
+                    </div>
+                    <div className="truncate text-[11px] text-red-200/90">{reason}</div>
+                  </div>
+                  <button
+                    onClick={() => onJumpToEntry(entry.id)}
+                    className="shrink-0 rounded border border-red-400/40 px-2.5 py-1 text-[11px] font-medium text-red-100 hover:bg-red-500/25"
+                  >
+                    {isKa ? 'გასწორება →' : 'Fix →'}
+                  </button>
+                </div>
+              );
+            })}
+            {blockingEntries.length > 12 && (
+              <div className="px-3 py-1.5 text-[11px] text-red-200/80">
+                {isKa
+                  ? `...და კიდევ ${blockingEntries.length - 12} შეცდომა.`
+                  : `...and ${blockingEntries.length - 12} more blocking error(s).`}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(warningEntries.length > 0 || missingGlyphFonts.length > 0) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-4 text-[11px] opacity-90">
+            {warningEntries.length > 0 && (
+              <span>
+                {isKa
+                  ? `${warningEntries.length} გაფრთხილება (არ ბლოკავს აგებას)`
+                  : `${warningEntries.length} warning(s) (non-blocking)`}
+              </span>
+            )}
+            {missingGlyphFonts.length > 0 && (
+              <button onClick={onNavigateToFonts} className="font-medium text-amber-200 underline underline-offset-2 hover:text-white">
+                {isKa
+                  ? `${missingGlyphFonts.length} ფონტს აკლია ქართული სიმბოლოები — გახსენით ფონტები →`
+                  : `${missingGlyphFonts.length} font(s) missing Georgian glyphs — Review Fonts →`}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {project.antiCheatDetected && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+          <div>
+            <div className="font-semibold">
+              {isKa ? `აღმოჩენილია ${project.antiCheatName}` : `${project.antiCheatName} Detected`}
+            </div>
+            <p className="mt-1">
+              {isKa
+                ? 'თამაშში ავტომატური დაყენება გამორთულია. QartuGame არ უვლის გვერდს anti-cheat ან DRM სისტემებს.'
+                : 'Automatic installation is disabled to respect game integrity. QartuGame never bypasses anti-cheat or DRM.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Format Selector & Real Actions */}
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+        <select
+          value={format}
+          onChange={(e) => setFormat(e.target.value as BuildFormat)}
+          className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2.5 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+        >
+          <option value="locres">Unreal Binary .locres (Compact v1 UTF-16LE)</option>
+          <option value="po">Gettext .po (UTF-8)</option>
+          <option value="csv">Spreadsheet .csv (Formula-safe)</option>
+          <option value="json">Structured .json</option>
+        </select>
+
+        <button
+          onClick={() => void handleRunBuild(true)}
+          disabled={entries.length === 0 || busy}
+          className="rounded-lg border border-[#2E3D5A] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+        >
+          {isKa ? 'სატესტო აგება (Dry Run)' : 'Dry Run'}
+        </button>
+
+        <button
+          onClick={() => void handleRunBuild(false)}
+          disabled={buildBlocked || busy}
+          className="flex items-center gap-2 rounded-lg bg-[#38BDF8] px-5 py-2.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+        >
+          {isDesktop ? <PackageCheck className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+          <span>
+            {isDesktop
+              ? isKa ? 'პაჩის აგება დისკზე' : 'Build Patch to Disk'
+              : isKa ? 'რეალური ფაილის აგება და ჩამოტვირთვა' : 'Compile & Download Patch'}
+          </span>
+        </button>
+
+        {activeRestore && (
+          <button
+            onClick={() => void handleRestore()}
+            disabled={busy}
+            className="ml-auto flex items-center gap-2 rounded-lg border border-red-500/40 px-4 py-2.5 text-xs font-medium text-red-300 hover:bg-red-500/10"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{isKa ? 'ორიგინალის აღდგენა (SHA-256)' : 'Restore Original (SHA-256)'}</span>
+          </button>
+        )}
+      </div>
+
+      {confirmInstallBuildId && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
+          <span>
+            {isKa
+              ? `დაადასტურეთ პაჩის ჩაწერა მისამართზე: ${project.patchInstallPath} (შეიქმნება SHA-256 სარეზერვო ასლი).`
+              : `Confirm installing patch into: ${project.patchInstallPath} (a SHA-256 backup will be created first).`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setConfirmInstallBuildId(null)} className="rounded border border-[#2E3D5A] px-3 py-1.5 text-slate-200">
+              {isKa ? 'გაუქმება' : 'Cancel'}
+            </button>
+            <button
+              onClick={() => void handleInstallBuild(confirmInstallBuildId)}
+              className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-[#0B0F17]"
+            >
+              {isKa ? 'დადასტურება' : 'Confirm Install'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {buildMsg && (
+        <div className="rounded-lg border border-[#2E3D5A] bg-[#0E131F] px-4 py-3 text-xs text-slate-200">
+          {buildMsg}
+        </div>
+      )}
+
+      {/* Checklist + History */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="rounded-xl border border-[#212C42] bg-[#111724] p-5">
+          <h2 className="mb-3 text-sm font-semibold text-white">
+            {isKa ? 'თამაშში შემოწმების სია' : 'In-Game Testing Checklist'}
+          </h2>
+          <div className="space-y-2">
+            {checklist.map((item) => (
+              <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-[#172033]">
+                <input
+                  type="checkbox"
+                  checked={item.checked}
+                  onChange={() => onToggleChecklist(item.id)}
+                  className="h-4 w-4 accent-emerald-500"
+                />
+                <span className={item.checked ? 'text-slate-400 line-through' : 'text-slate-200'}>
+                  {isKa ? item.labelKa : item.labelEn}
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#212C42] bg-[#111724] p-5">
+          <h2 className="mb-3 text-sm font-semibold text-white">{isKa ? 'აგების ისტორია' : 'Build History'}</h2>
+          {builds.length === 0 ? (
+            <p className="text-xs text-slate-500">{isKa ? 'აგება ჯერ არ შესრულებულა.' : 'No builds executed yet.'}</p>
+          ) : (
+            <div className="divide-y divide-[#1A2336]">
+              {builds.map((b) => (
+                <div key={b.id} className="space-y-1.5 py-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-mono text-white">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                      v{b.version} · {b.outputFormat.toUpperCase()} {b.dryRun ? '(Dry Run)' : ''}
+                    </span>
+                    <span className="text-[11px] text-slate-500">{(b.sizeBytes / 1024).toFixed(1)} KB</span>
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-slate-400">{b.outputPath}</div>
+                  {isDesktop && !b.dryRun && !project.antiCheatDetected && project.patchInstallPath && (
+                    <button
+                      onClick={() =>
+                        requireInstallConfirmation
+                          ? setConfirmInstallBuildId(b.id)
+                          : void handleInstallBuild(b.id)
+                      }
+                      className="rounded bg-[#172033] px-2.5 py-1 text-[11px] text-[#38BDF8] hover:bg-[#1C273D]"
+                    >
+                      {isKa ? 'თამაშში დაყენება' : 'Install into Game'}
+                    </button>
+                  )}
+                  {b.warnings.map((w, i) => (
+                    <div key={i} className="text-[11px] text-amber-300">{w}</div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

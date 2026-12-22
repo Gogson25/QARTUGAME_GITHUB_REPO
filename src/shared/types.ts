@@ -1,0 +1,808 @@
+import type { FontInspectionResult } from './parsers/fontInspector.js';
+import type { SubtitleCue } from './parsers/textFormats.js';
+
+export type InterfaceLang = 'ka' | 'en';
+
+export type NavSection =
+  | 'dashboard'
+  | 'setup'
+  | 'games'
+  | 'archives'
+  | 'translation'
+  | 'models'
+  | 'fonts'
+  | 'audio'
+  | 'build'
+  | 'tools'
+  | 'settings'
+  | 'help'
+  | 'about';
+
+export type GameEngineType = 'UE4' | 'UE5' | 'Unknown';
+
+export type PlatformSource = 'steam' | 'epic' | 'manual' | 'file';
+
+export type ProjectStatus =
+  | 'imported'
+  | 'scanning'
+  | 'extracted'
+  | 'translating'
+  | 'validated'
+  | 'built'
+  | 'installed'
+  | 'tested_in_game';
+
+export type TranslationStatus =
+  | 'untranslated'
+  | 'ai_draft'
+  | 'needs_review'
+  | 'translated'
+  | 'verified'
+  | 'unchanged'
+  | 'skipped'
+  | 'error';
+
+export type TranslationMode = 'natural' | 'cinematic' | 'contextual' | 'literary' | 'ui' | 'manual';
+
+export type AssetCategory = 'text' | 'font' | 'audio' | 'subtitle' | 'config' | 'other';
+
+export type TranslationProfileId =
+  | 'natural_ka'
+  | 'cinematic'
+  | 'casual'
+  | 'formal'
+  | 'humorous'
+  | 'dark_serious'
+  | 'historical'
+  | 'fantasy'
+  | 'military'
+  | 'scifi'
+  | 'street'
+  | 'minimal_ui';
+
+export interface GameProject {
+  id: string;
+  name: string;
+  executable: string;
+  developer: string;
+  publisher: string;
+  releaseYear: string;
+  engine: GameEngineType;
+  engineVersion: string;
+  gameDir: string;
+  platform: PlatformSource;
+  steamAppId?: string;
+  coverUrl?: string;
+  installSizeBytes: number;
+  sourceLanguage: string;
+  targetLanguage: string;
+  availableLanguages: string[];
+  archiveFormats: string[];
+  encryptionDetected: boolean;
+  aesKeyConfigured: boolean;
+  aesKeyHint?: string;
+  antiCheatDetected: boolean;
+  antiCheatName?: string;
+  status: ProjectStatus;
+  patchInstallPath: string;
+  patchPathVerified: boolean;
+  aiProfile: TranslationProfileId;
+  aiInstructions: string;
+  lastModified: string;
+  createdAt: string;
+  stats: ProjectStats;
+  extractionReport: ExtractionReport;
+}
+
+export interface ProjectStats {
+  totalStrings: number;
+  translatedStrings: number;
+  aiDraftStrings: number;
+  needsReviewStrings: number;
+  verifiedStrings: number;
+  skippedStrings: number;
+  errorStrings: number;
+  totalFonts: number;
+  replacedFonts: number;
+  totalAudio: number;
+  localizedAudio: number;
+}
+
+export interface ExtractionReport {
+  extractedTextAssets: number;
+  extractedFonts: number;
+  extractedAudio: number;
+  supportedNotExtracted: number;
+  partiallySupportedFormats: string[];
+  unsupportedFormats: string[];
+  encryptedArchives: string[];
+  requiresGameAdapter: boolean;
+  notes: string[];
+}
+
+export interface DiscoveredAsset {
+  id: string;
+  projectId: string;
+  relativePath: string;
+  format: string;
+  category: AssetCategory;
+  sizeBytes: number;
+  isEngineBuiltIn: boolean;
+  encrypted: boolean;
+  supported: boolean;
+  supportLevel: 'full' | 'partial' | 'unsupported' | 'encrypted';
+  selected: boolean;
+  itemCount?: number;
+  notes?: string;
+}
+
+export interface TranslationHistoryRevision {
+  text: string;
+  status: TranslationStatus;
+  source: TranslationEntry['translationSource'];
+  timestamp: string;
+}
+
+export interface TranslationEntry {
+  id: string;
+  projectId: string;
+  sourceKey: string;
+  namespace: string;
+  sourceHash?: number;
+  sourceText: string;
+  translatedText: string;
+  sourceLang: string;
+  targetLang: string;
+  filePath: string;
+  assetType: 'locres' | 'string_table' | 'data_table' | 'dialogue' | 'ui' | 'subtitle' | 'po' | 'csv' | 'json' | 'xml' | 'ini' | 'manifest';
+  category: 'dialogue' | 'ui' | 'quest' | 'item' | 'tutorial' | 'subtitle' | 'system' | 'achievement';
+  speaker?: string;
+  contextNote?: string;
+  previousLine?: string;
+  nextLine?: string;
+  status: TranslationStatus;
+  translationSource: 'manual' | 'gemini' | 'local_ai' | 'tm' | 'glossary' | 'none';
+  aiGenerated: boolean;
+  aiModel?: string;
+  bookmarked: boolean;
+  tags: string[];
+  notes: string;
+  sceneId?: string;
+  screenshotId?: string;
+  audioClipId?: string;
+  validationWarnings: ValidationIssue[];
+  reviewSuggestion?: GeminiReviewResult;
+  history?: TranslationHistoryRevision[];
+  lastModified: string;
+  maxLength?: number;
+}
+
+export interface ValidationIssue {
+  code:
+    | 'missing_token'
+    | 'added_token'
+    | 'duplicate_token'
+    | 'altered_token'
+    | 'untranslated_same'
+    | 'low_georgian_ratio'
+    | 'cyrillic_leak'
+    | 'glossary_mismatch'
+    | 'length_overflow'
+    | 'empty_translation'
+    | 'broken_markup';
+  severity: 'error' | 'warning' | 'info';
+  messageKa: string;
+  messageEn: string;
+  detail?: string;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  projectId: string;
+  sourceTerm: string;
+  targetTerm: string;
+  context?: string;
+  alternatives: string[];
+  locked: boolean;
+  category: string;
+}
+
+export interface CharacterProfile {
+  id: string;
+  projectId: string;
+  name: string;
+  gender: 'male' | 'female' | 'neutral' | 'unknown';
+  role: string;
+  personality: string;
+  formality: 'formal' | 'casual' | 'mixed' | 'archaic';
+  speechStyle: string;
+  commonExpressions: string[];
+  relationships: string;
+}
+
+export interface TranslationMemoryEntry {
+  id: string;
+  sourceText: string;
+  targetText: string;
+  sourceLang: string;
+  targetLang: string;
+  projectId?: string;
+  projectName: string;
+  contextCategory: string;
+  approved: boolean;
+  updatedAt: string;
+}
+
+export interface GameFontAsset {
+  id: string;
+  projectId: string;
+  name: string;
+  internalPath: string;
+  format: 'ttf' | 'otf' | 'uasset' | 'ufont' | 'composite';
+  sizeBytes: number;
+  usedInGame: boolean;
+  hasGeorgianGlyphs: boolean;
+  georgianCoveragePct: number;
+  missingCharsSample: string[];
+  replacementFontId?: string;
+  status: 'needs_replacement' | 'assigned' | 'validated' | 'unsupported';
+  adapterNote?: string;
+  inspection?: FontInspectionResult;
+}
+
+export interface ReplacementFont {
+  id: string;
+  name: string;
+  familyCss: string;
+  weightRange: string;
+  styleType: 'sans' | 'serif' | 'display' | 'mono';
+  license: string;
+  redistributable: boolean;
+  bundled: boolean;
+  supportedRanges: string[];
+  georgianCoveragePct: number;
+  sourceUrl: string;
+  notesKa: string;
+  notesEn: string;
+  inspection?: FontInspectionResult;
+}
+
+export interface AudioAsset {
+  id: string;
+  projectId: string;
+  fileName: string;
+  internalPath: string;
+  system: 'UnrealAudio' | 'Wwise' | 'FMOD' | 'CRIWARE' | 'WAV' | 'OGG';
+  durationSec: number;
+  speaker?: string;
+  linkedStringId?: string;
+  matchConfidence: number;
+  originalTranscript: string;
+  georgianScript: string;
+  status: 'original' | 'script_ready' | 'recorded' | 'reimport_unsupported';
+  canExtract: boolean;
+  canReimport: boolean;
+  takesCount: number;
+}
+
+export interface ScreenshotRef {
+  id: string;
+  projectId: string;
+  title: string;
+  caption: string;
+  imageUrl: string;
+  linkedStringIds: string[];
+  characterName?: string;
+  sceneName?: string;
+}
+
+export type DependencyStatus =
+  | 'not_installed'
+  | 'checking'
+  | 'downloading'
+  | 'installing'
+  | 'verifying'
+  | 'installed'
+  | 'update_available'
+  | 'failed';
+
+export interface DependencyProgressEvent {
+  toolId: string;
+  status: DependencyStatus;
+  message: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  percent?: number;
+  version?: string;
+  error?: string;
+}
+
+export interface ToolRegistryEntry {
+  id: string;
+  name: string;
+  version: string;
+  installedVersion?: string;
+  latestVersion?: string;
+  executableName: string;
+  purposeKa: string;
+  purposeEn: string;
+  required: boolean;
+  installed: boolean;
+  dependencyStatus: DependencyStatus;
+  detectedPath?: string;
+  supportedFormats: string[];
+  compatibilityNote: string;
+  updateStatus: 'up_to_date' | 'update_available' | 'not_installed';
+  sourceUrl: string;
+  releaseApiUrl?: string;
+  license: string;
+  licenseUrl?: string;
+  integrityStatus: 'verified' | 'unverified' | 'pending';
+  checksumSha256?: string;
+  lastCheckedAt?: string;
+  lastError?: string;
+  healthCheckOutput?: string;
+  oodleNote?: string;
+}
+
+export interface ArchiveEntry {
+  path: string;
+  name: string;
+  directory: string;
+  sizeBytes?: number;
+  compressed?: boolean;
+  extension: string;
+}
+
+export interface ArchiveInfo {
+  filePath: string;
+  format: 'pak' | 'iostore';
+  fileSizeBytes: number;
+  pakVersion?: number;
+  mountPoint?: string;
+  encrypted?: boolean;
+  compression?: string;
+  entryCount: number;
+  engineHint?: string;
+  backendTool: 'repak' | 'retoc' | 'footer-only';
+  warnings: string[];
+}
+
+export interface ArchiveProgressEvent {
+  jobId: string;
+  operation: 'info' | 'list' | 'extract' | 'pack' | 'verify';
+  message: string;
+  entriesFound?: number;
+  filesProcessed?: number;
+  totalFiles?: number;
+  done?: boolean;
+  error?: string;
+}
+
+export interface DiskSpaceInfo {
+  targetDir: string;
+  freeBytes: number;
+  totalBytes: number;
+}
+
+export interface LocalAIModel {
+  id: string;
+  name: string;
+  provider: 'ollama' | 'llamacpp';
+  parameterSize: string;
+  quantization: string;
+  downloadSizeGb: number;
+  requiredRamGb: number;
+  recommendedTier: 'fast' | 'balanced' | 'best';
+  license: string;
+  georgianQualityNoteKa: string;
+  georgianQualityNoteEn: string;
+  installed: boolean;
+  installedSizeBytes?: number;
+}
+
+export interface OllamaPullProgress {
+  model: string;
+  status: string;
+  completed?: number;
+  total?: number;
+  percent?: number;
+  done?: boolean;
+  error?: string;
+}
+
+export interface OllamaStatusResult {
+  cliInstalled: boolean;
+  cliVersion?: string;
+  reachable: boolean;
+  endpoint: string;
+  models: Array<{ name: string; sizeBytes: number; modifiedAt?: string }>;
+  error?: string;
+}
+
+export interface OllamaSetupProgressEvent {
+  status: DependencyStatus;
+  message: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  percent?: number;
+  error?: string;
+}
+
+export type GeminiFallbackPolicy = 'ask' | 'stop' | 'fallback_to_backup';
+
+export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export interface GeminiUsageStats {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  cachedTokens?: number;
+  durationMs: number;
+}
+
+export interface GeminiKeyStatus {
+  configured: boolean;
+  source: 'server_env' | 'windows_dpapi' | 'desktop_env' | 'none';
+  maskedHint?: string;
+  encryptionAvailable?: boolean;
+  privacyNoticeEn: string;
+  privacyNoticeKa: string;
+}
+
+export interface GeminiModelInfo {
+  id: string;
+  displayName: string;
+  role: 'narrative' | 'balanced' | 'fast' | 'other';
+  descriptionEn: string;
+  descriptionKa: string;
+  requiresPaidKey: boolean;
+  available: boolean;
+  status: 'available' | 'unavailable' | 'requires_paid_key' | 'unchecked' | 'error';
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+  error?: string;
+  recommended: boolean;
+}
+
+export interface GeminiModelsResponse {
+  configured: boolean;
+  source: GeminiKeyStatus['source'];
+  checkedAt: string;
+  models: GeminiModelInfo[];
+  error?: string;
+}
+
+export interface GeminiTestResponse {
+  ok: boolean;
+  model: string;
+  sampleSource: string;
+  sampleTranslation?: string;
+  usage?: GeminiUsageStats;
+  error?: string;
+  errorCode?: string;
+}
+
+export interface GeminiBatchEntryInput {
+  id: string;
+  sourceKey: string;
+  sourceText: string;
+  speaker?: string;
+  sceneId?: string;
+  category: TranslationEntry['category'];
+  previousLine?: string;
+  nextLine?: string;
+  contextNote?: string;
+}
+
+export interface GeminiBatchEntryResult {
+  id: string;
+  translatedText: string;
+  missingTokens: string[];
+  extraTokens: string[];
+  valid: boolean;
+  error?: string;
+}
+
+export interface GeminiBatchTranslateResponse {
+  ok: boolean;
+  model: string;
+  results: GeminiBatchEntryResult[];
+  usage?: GeminiUsageStats;
+  error?: string;
+  errorCode?: string;
+  rateLimited?: boolean;
+}
+
+export interface GeminiReviewResult {
+  reviewedAt: string;
+  model: string;
+  meaningPreserved: boolean;
+  hasIssue: boolean;
+  warnings: string[];
+  suggestions: string[];
+  suggestedTranslation?: string;
+  usage?: GeminiUsageStats;
+  error?: string;
+}
+
+export interface BenchmarkCase {
+  id: string;
+  category: string;
+  sourceText: string;
+  speaker?: string;
+  contextNote: string;
+  expectedTokens: string[];
+}
+
+export interface BenchmarkOutput {
+  caseId: string;
+  model: string;
+  outputText: string;
+  durationMs: number;
+  tokensValid: boolean;
+  tokenIssues: string[];
+  georgianRatioPct: number;
+  cyrillicLeak: boolean;
+  humanRating?: 'great' | 'ok' | 'poor';
+  error?: string;
+}
+
+export interface HardwareInfo {
+  platform: string;
+  cpuModel: string;
+  cpuCores: number;
+  totalRamGb: number;
+  freeRamGb: number;
+  gpuName: string;
+  vramGb: number;
+  freeDiskGb: number;
+  detected: boolean;
+}
+
+export interface BuildHistoryEntry {
+  id: string;
+  projectId: string;
+  version: string;
+  builtAt: string;
+  outputPath: string;
+  sizeBytes: number;
+  dryRun: boolean;
+  textCoveragePct: number;
+  fontCoveragePct: number | null;
+  audioCoveragePct: number | null;
+  status: 'success' | 'blocked' | 'warning';
+  filesCreated: string[];
+  warnings: string[];
+  outputFormat: string;
+}
+
+export interface RestorePoint {
+  id: string;
+  projectId: string;
+  buildId: string;
+  createdAt: string;
+  gameVersion: string;
+  originalHashesRecorded: number;
+  addedFiles: string[];
+  replacedFiles: string[];
+  active: boolean;
+}
+
+export interface DiagnosticLogEntry {
+  id: string;
+  timestamp: string;
+  projectId?: string;
+  level: 'info' | 'warn' | 'error';
+  operation: string;
+  fileOrArchive?: string;
+  tool?: string;
+  messageKa: string;
+  messageEn: string;
+  recoveryHintKa?: string;
+  recoveryHintEn?: string;
+  sourceSafe: boolean;
+}
+
+export interface InGameChecklistItem {
+  id: string;
+  labelKa: string;
+  labelEn: string;
+  checked: boolean;
+  note: string;
+}
+
+export interface AppSettings {
+  interfaceLang: InterfaceLang;
+  defaultProjectDir: string;
+  defaultOutputDir: string;
+  autoSaveDebounceMs: number;
+  localOnlyMode: boolean;
+  aiProvider: 'gemini' | 'ollama' | 'llamacpp' | 'none';
+  aiEndpoint: string;
+  selectedModelId: string;
+  geminiModelId: string;
+  geminiBackupModelId: string;
+  geminiFallbackPolicy: GeminiFallbackPolicy;
+  geminiAutoReview: boolean;
+  geminiThinkingLevel: GeminiThinkingLevel;
+  aiBatchSize: number;
+  aiConcurrency: number;
+  aiContextWindow: number;
+  defaultProfile: TranslationProfileId;
+  defaultTranslationMode: TranslationMode;
+  defaultGeorgianFontId: string;
+  autoBackupBeforeInstall: boolean;
+  requireInstallConfirmation: boolean;
+  restorePointRetention: number;
+  advancedMode: boolean;
+}
+
+export interface ScanProgressEvent {
+  projectId: string;
+  stage: 'idle' | 'inspecting' | 'archives' | 'text' | 'fonts' | 'audio' | 'done' | 'paused' | 'cancelled' | 'error';
+  currentFile: string;
+  filesInspected: number;
+  assetsDiscovered: number;
+  textStringsDiscovered: number;
+  fontsDiscovered: number;
+  audioClipsDiscovered: number;
+  encryptedContainers: number;
+  warnings: number;
+  errors: number;
+  elapsedSeconds: number;
+  etaSeconds: number | null;
+}
+
+export type { FontInspectionResult, SubtitleCue };
+
+export interface ElectronQartuAPI {
+  isDesktop: true;
+  appVersion: string;
+  selectGameDirectory: () => Promise<string | null>;
+  selectFiles: (filters: { name: string; extensions: string[] }[]) => Promise<string[]>;
+  detectInstalledGames: () => Promise<Array<{ name: string; gameDir: string; platform: PlatformSource; steamAppId?: string }>>;
+  inspectGameFolder: (gameDir: string) => Promise<Partial<GameProject>>;
+  scanGameDirectory: (projectId: string, gameDir: string, aesKey?: string) => Promise<{ assets: DiscoveredAsset[]; report: ExtractionReport }>;
+  extractAssetsFromGame: (projectId: string, gameDir: string, relativePaths: string[]) => Promise<{
+    entries: TranslationEntry[];
+    fonts: GameFontAsset[];
+    subtitles: SubtitleCue[];
+    warnings: string[];
+  }>;
+  inspectFontFile: (fontPath: string, projectTexts?: string[]) => Promise<FontInspectionResult>;
+  onScanProgress: (callback: (progress: ScanProgressEvent) => void) => () => void;
+  getHardwareInfo: () => Promise<HardwareInfo>;
+  checkOllamaStatus: (endpoint: string) => Promise<OllamaStatusResult>;
+  pullOllamaModel: (endpoint: string, model: string) => Promise<{ ok: boolean; error?: string }>;
+  onOllamaPullProgress: (callback: (progress: OllamaPullProgress) => void) => () => void;
+  deleteOllamaModel: (endpoint: string, model: string) => Promise<{ ok: boolean; error?: string }>;
+  translateWithLocalAI: (payload: {
+    jobId?: string;
+    endpoint: string;
+    model: string;
+    prompt: string;
+    systemPrompt: string;
+    provider: 'ollama' | 'llamacpp';
+  }) => Promise<{ text: string; durationMs: number; error?: string }>;
+  geminiGetKeyStatus: () => Promise<GeminiKeyStatus>;
+  geminiSaveKey: (apiKey: string) => Promise<{ ok: boolean; status: GeminiKeyStatus; error?: string }>;
+  geminiClearKey: () => Promise<{ ok: boolean; status: GeminiKeyStatus }>;
+  geminiListModels: () => Promise<GeminiModelsResponse>;
+  geminiTestModel: (model: string) => Promise<GeminiTestResponse>;
+  geminiTranslateBatch: (payload: {
+    jobId?: string;
+    model: string;
+    thinkingLevel?: GeminiThinkingLevel;
+    gameTitle?: string;
+    mode: TranslationMode;
+    profile: string;
+    gameInstructions: string;
+    entries: GeminiBatchEntryInput[];
+    characters: CharacterProfile[];
+    glossary: GlossaryTerm[];
+    approvedExamples: Array<{ sourceText: string; targetText: string; speaker?: string }>;
+  }) => Promise<GeminiBatchTranslateResponse>;
+  geminiReviewTranslation: (payload: {
+    jobId?: string;
+    model: string;
+    thinkingLevel?: GeminiThinkingLevel;
+    gameTitle?: string;
+    sourceText: string;
+    translatedText: string;
+    speaker?: string;
+    characterProfile?: CharacterProfile;
+    previousLine?: string;
+    nextLine?: string;
+    contextNote?: string;
+    glossary: GlossaryTerm[];
+    profile: string;
+  }) => Promise<GeminiReviewResult>;
+  geminiCountTokens: (model: string, text: string) => Promise<{ tokens: number | null; exact: boolean }>;
+  cancelJob: (jobId: string) => Promise<boolean>;
+  validateAesKey: (archivePath: string, hexKey: string) => Promise<{ valid: boolean; reason?: string }>;
+  checkToolRegistry: () => Promise<ToolRegistryEntry[]>;
+  getToolsDirectory: () => Promise<string>;
+  checkAllDependencies: () => Promise<ToolRegistryEntry[]>;
+  checkDependencyUpdates: () => Promise<ToolRegistryEntry[]>;
+  installDependency: (toolId: string) => Promise<{ ok: boolean; tool: ToolRegistryEntry; error?: string }>;
+  repairDependency: (toolId: string) => Promise<{ ok: boolean; tool: ToolRegistryEntry; error?: string }>;
+  verifyDependency: (toolId: string) => Promise<ToolRegistryEntry>;
+  cancelDependencyInstall: (toolId: string) => Promise<boolean>;
+  openToolsDirectory: () => Promise<boolean>;
+  onDependencyProgress: (callback: (event: DependencyProgressEvent) => void) => () => void;
+  installOllama: () => Promise<{ ok: boolean; error?: string }>;
+  cancelOllamaInstall: () => Promise<boolean>;
+  onOllamaSetupProgress: (callback: (event: OllamaSetupProgressEvent) => void) => () => void;
+  testOllamaModel: (endpoint: string, model: string) => Promise<{ ok: boolean; sample?: string; durationMs?: number; error?: string }>;
+  selectArchiveFile: () => Promise<string | null>;
+  selectOutputDirectory: () => Promise<string | null>;
+  getDiskSpace: (targetDir: string) => Promise<DiskSpaceInfo>;
+  inspectArchive: (archivePath: string, aesKey?: string) => Promise<ArchiveInfo>;
+  listArchiveEntries: (
+    archivePath: string,
+    jobId: string,
+    aesKey?: string,
+  ) => Promise<{ info: ArchiveInfo; entries: ArchiveEntry[]; stdoutTail: string; stderrTail: string }>;
+  extractArchive: (params: {
+    archivePath: string;
+    outputDir: string;
+    selectedPaths?: string[];
+    aesKey?: string;
+    jobId: string;
+  }) => Promise<{ ok: boolean; extractedCount: number; outputDir: string; stdoutTail: string; stderrTail: string; error?: string }>;
+  packArchive: (params: {
+    inputDir: string;
+    outputPakPath: string;
+    version?: string;
+    mountPoint?: string;
+    jobId: string;
+  }) => Promise<{ ok: boolean; outputPakPath: string; stdoutTail: string; stderrTail: string; error?: string }>;
+  cancelArchiveJob: (jobId: string) => Promise<boolean>;
+  onArchiveProgress: (callback: (event: ArchiveProgressEvent) => void) => () => void;
+  runUnrealLocres: (params: {
+    mode: 'export' | 'import';
+    locresPath: string;
+    targetPath: string;
+    jobId: string;
+  }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
+  runUAssetLocalize: (params: {
+    mode: 'extract' | 'import';
+    inputPath: string;
+    outputPath: string;
+    jobId: string;
+  }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
+  runFfmpegConvert: (params: {
+    inputPath: string;
+    outputPath: string;
+    format: 'wav' | 'ogg' | 'mp3';
+    jobId: string;
+  }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
+  showItemInFolder: (targetPath: string) => Promise<boolean>;
+  buildPatch: (projectId: string, entries: TranslationEntry[], format: 'locres' | 'po' | 'csv' | 'json', dryRun: boolean) => Promise<BuildHistoryEntry>;
+  installPatch: (projectId: string, buildId: string) => Promise<{ installed: boolean; restorePoint?: RestorePoint; error?: string }>;
+  restoreOriginalGame: (projectId: string, restorePointId: string) => Promise<{ restored: boolean; filesRemoved: number; filesRestored: number; error?: string }>;
+  openExternalSafe: (url: string) => Promise<boolean>;
+  exportDiagnosticReport: (projectId?: string) => Promise<{ filePath: string | null }>;
+  dbGetProjects: () => Promise<GameProject[]>;
+  dbSaveProject: (project: GameProject) => Promise<boolean>;
+  dbDeleteProject: (projectId: string) => Promise<boolean>;
+  dbGetEntries: (projectId: string) => Promise<TranslationEntry[]>;
+  dbSaveEntries: (projectId: string, entries: TranslationEntry[]) => Promise<boolean>;
+  dbGetGlossary: (projectId: string) => Promise<GlossaryTerm[]>;
+  dbSaveGlossary: (projectId: string, terms: GlossaryTerm[]) => Promise<boolean>;
+  dbGetCharacters: (projectId: string) => Promise<CharacterProfile[]>;
+  dbSaveCharacters: (projectId: string, characters: CharacterProfile[]) => Promise<boolean>;
+  dbGetTm: () => Promise<TranslationMemoryEntry[]>;
+  dbSaveTm: (entries: TranslationMemoryEntry[]) => Promise<boolean>;
+  dbGetBuilds: (projectId: string) => Promise<BuildHistoryEntry[]>;
+  dbGetRestorePoints: (projectId: string) => Promise<RestorePoint[]>;
+  dbGetLogs: (projectId?: string) => Promise<DiagnosticLogEntry[]>;
+  dbSaveLog: (log: DiagnosticLogEntry) => Promise<boolean>;
+}
+
+declare global {
+  interface Window {
+    qartuAPI?: ElectronQartuAPI;
+  }
+}

@@ -1,0 +1,5 @@
+namespace,sourceKey,sourceText,translatedText,notes
+UI,PLAY,"Play Game","თამაშის დაწყება","Main menu"
+Dialogue,GREET,"Hello, {0}!
+Ready to begin?","გამარჯობა, {0}!
+მზად ხარ?","Multi-line test"

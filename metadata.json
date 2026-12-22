@@ -1,0 +1,6 @@
+{
+  "name": "OmniCreate AI Studio",
+  "description": "An all-in-one AI-powered creative studio and productivity hub with text generation, code assistance, brainstorming, and prompt engineering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
