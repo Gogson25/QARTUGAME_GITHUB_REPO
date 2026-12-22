@@ -123,7 +123,7 @@ function createWindow() {
       return;
     }
     const { editFlags } = params;
-    const hasText = clipboard.readText().trim().length > 0;
+    const hasText = String(clipboard.readText()).trim().length > 0;
     const menuTemplate = [
       { role: 'undo', label: 'დაბრუნება (Undo)', enabled: editFlags.canUndo },
       { role: 'redo', label: 'გამეორება (Redo)', enabled: editFlags.canRedo },
