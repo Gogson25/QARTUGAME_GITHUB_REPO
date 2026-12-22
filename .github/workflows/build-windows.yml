@@ -41,6 +41,7 @@ jobs:
       - name: Run type checks, lint & automated tests
         shell: pwsh
         run: |
+          npm run generate:icon
           npm run lint
           npx tsc -p tsconfig.electron.json --noEmit
           npm test

@@ -565,16 +565,12 @@ test('dependencyManager: allowlists official GitHub HTTPS URLs, blocks Oodle/zip
     assert.equal(loaded.repak.checksumSha256, sha);
     assert.equal(loaded.repak.installedVersion, '0.2.3');
 
-    // Real executable health check (pass vs fail exit code)
-    const passScript = path.join(tmpRoot, 'ok-tool.sh');
-    fs.writeFileSync(passScript, '#!/bin/sh\necho "repak 0.2.3"\nexit 0\n', { mode: 0o755 });
-    const passRes = await runExecutableHealthCheck(passScript, ['--version']);
+    // Real executable health check (cross-platform: pass vs fail exit code)
+    const passRes = await runExecutableHealthCheck(process.execPath, ['-e', 'console.log("repak 0.2.3")']);
     assert.equal(passRes.ok, true);
     assert.ok(passRes.output.includes('repak 0.2.3'));
 
-    const failScript = path.join(tmpRoot, 'bad-tool.sh');
-    fs.writeFileSync(failScript, '#!/bin/sh\necho "boom" >&2\nexit 2\n', { mode: 0o755 });
-    const failRes = await runExecutableHealthCheck(failScript, ['--version']);
+    const failRes = await runExecutableHealthCheck(process.execPath, ['-e', 'console.error("boom"); process.exit(2)']);
     assert.equal(failRes.ok, false);
     assert.ok(failRes.error?.includes('code 2'));
   } finally {
