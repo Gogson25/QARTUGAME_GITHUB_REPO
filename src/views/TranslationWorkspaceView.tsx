@@ -814,8 +814,8 @@ export function TranslationWorkspaceView({
 
     if (settings.aiProvider === 'gemini') {
       let currentModel = overrideModel || activeGeminiModel;
-      const batches = buildContextAwareBatches(queue, settings.aiBatchSize || 12);
-      const concurrency = Math.max(1, Math.min(4, settings.aiConcurrency || 1));
+      const batches = buildContextAwareBatches(queue, settings.aiBatchSize || 20);
+      const concurrency = Math.max(1, Math.min(6, settings.aiConcurrency || 3));
       const allFailed: string[] = [];
       let completed = 0;
       let latestFallbackNotice: string | null = null;

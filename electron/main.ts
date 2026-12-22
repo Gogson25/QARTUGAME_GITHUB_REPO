@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -119,25 +119,32 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   mainWindow.webContents.on('context-menu', (_event, params) => {
-    if (Date.now() - lastCustomContextMenuAt < 150) {
-      return;
+    try {
+      if (Date.now() - lastCustomContextMenuAt < 150) {
+        return;
+      }
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return;
+      }
+      const { editFlags } = params;
+      const hasText = String(clipboard.readText()).trim().length > 0;
+      const menuTemplate = [
+        { role: 'undo', label: 'დაბრუნება (Undo)', enabled: editFlags.canUndo },
+        { role: 'redo', label: 'გამეორება (Redo)', enabled: editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', label: 'ამოჭრა (Cut)', enabled: editFlags.canCut },
+        { role: 'copy', label: 'კოპირება (Copy)', enabled: editFlags.canCopy },
+        { role: 'paste', label: 'ჩასმა (Paste)', enabled: editFlags.canPaste && hasText },
+        { role: 'delete', label: 'წაშლა (Delete)', enabled: editFlags.canDelete },
+        { type: 'separator' },
+        { role: 'selectAll', label: 'ყველას მონიშვნა' },
+      ];
+      // @ts-expect-error electron menu template items
+      const menu = Menu.buildFromTemplate(menuTemplate);
+      menu.popup({ window: mainWindow });
+    } catch (err) {
+      console.error('Context menu error:', err);
     }
-    const { editFlags } = params;
-    const hasText = String(clipboard.readText()).trim().length > 0;
-    const menuTemplate = [
-      { role: 'undo', label: 'დაბრუნება (Undo)', enabled: editFlags.canUndo },
-      { role: 'redo', label: 'გამეორება (Redo)', enabled: editFlags.canRedo },
-      { type: 'separator' },
-      { role: 'cut', label: 'ამოჭრა (Cut)', enabled: editFlags.canCut },
-      { role: 'copy', label: 'კოპირება (Copy)', enabled: editFlags.canCopy },
-      { role: 'paste', label: 'ჩასმა (Paste)', enabled: editFlags.canPaste && hasText },
-      { role: 'delete', label: 'წაშლა (Delete)', enabled: editFlags.canDelete },
-      { type: 'separator' },
-      { role: 'selectAll', label: 'ყველას მონიშვნა' },
-    ];
-    // @ts-expect-error electron menu template items
-    const menu = Menu.buildFromTemplate(menuTemplate);
-    menu.popup({ window: mainWindow ?? undefined });
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;

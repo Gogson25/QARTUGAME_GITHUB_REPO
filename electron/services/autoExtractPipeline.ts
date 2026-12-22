@@ -161,7 +161,7 @@ export async function autoAnalyzeAndExtractGame(params: {
   const safeGameDir = assertExistingDirectory(params.gameDir);
   const startMs = Date.now();
   const warnings: string[] = [];
-  const profile: ExtractionProfile = params.profile ?? 'localization_only';
+  const profile: ExtractionProfile = params.profile ?? 'localization_and_fonts';
   const sourceLang = params.sourceLanguage ?? 'en';
   const targetLang = params.targetLanguage ?? 'ka';
   const adapter = new UnrealEngineAdapter();

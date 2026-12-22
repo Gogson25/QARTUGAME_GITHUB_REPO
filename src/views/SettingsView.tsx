@@ -462,9 +462,9 @@ export function SettingsView({
               <input
                 type="number"
                 min={1}
-                max={4}
+                max={6}
                 value={settings.aiConcurrency}
-                onChange={(e) => onUpdateSettings({ aiConcurrency: Math.max(1, Math.min(4, Number(e.target.value) || 1)) })}
+                onChange={(e) => onUpdateSettings({ aiConcurrency: Math.max(1, Math.min(6, Number(e.target.value) || 3)) })}
                 className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
               />
             </div>
