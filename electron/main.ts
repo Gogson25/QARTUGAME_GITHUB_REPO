@@ -1,21 +1,35 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
   AppSettings,
+  ArtworkCandidate,
+  ArtworkMetadata,
+  AudioAsset,
+  BuildHistoryEntry,
   CharacterProfile,
   DiagnosticLogEntry,
+  GameFontAsset,
   GameProject,
   GeminiBatchEntryInput,
   GeminiThinkingLevel,
   GlossaryTerm,
+  SubtitleCue,
   ToolRegistryEntry,
+  TranslationCheckpoint,
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationMode,
 } from '../src/shared/types.js';
-import { GeminiCredentialStore } from './services/credentialStore.js';
+import { ExternalMetadataCredentialStore, GeminiCredentialStore } from './services/credentialStore.js';
+import {
+  fetchAndCacheOfficialArtwork,
+  searchArtworkCandidates,
+  selectArtworkCandidate,
+  testExternalArtworkProviders,
+  uploadCustomArtworkFile,
+} from './services/artworkService.js';
 import {
   cancelGeminiJob,
   countTokensWithGemini,
@@ -28,6 +42,7 @@ import { inspectFontBinary } from '../src/shared/parsers/fontInspector.js';
 import { inspectPakFooter, validateLocalAesKeyFormat } from './services/aesKeyService.js';
 import {
   cancelArchiveJob,
+  comparePakArchives,
   extractArchive,
   getDiskSpace,
   inspectArchive,
@@ -37,6 +52,7 @@ import {
   testRepakWithArchive,
 } from './services/archiveService.js';
 import { extractAssetsFromDisk } from './services/assetExtractor.js';
+import { autoAnalyzeAndExtractGame } from './services/autoExtractPipeline.js';
 import { QartuDatabase } from './services/database.js';
 import {
   cancelDependencyInstall,
@@ -64,9 +80,15 @@ import {
   detectSystemHardware,
   pullOllamaModel,
 } from './services/localAiService.js';
-import { runFfmpegConvert, runUAssetLocalize, runUnrealLocres } from './services/locToolService.js';
+import { runFfmpegConvert, runUeHelper, runUnrealLocres } from './services/locToolService.js';
 import { isSafeExternalUrl } from './services/pathGuard.js';
-import { buildRealPatchToDisk, executeVerifiedRestore, installBuiltFileIntoGame } from './services/patchService.js';
+import {
+  buildPakPatchToDisk,
+  buildRealPatchToDisk,
+  executeVerifiedRestore,
+  installBuiltFileIntoGame,
+  resolveGameLocalizationInstallPath,
+} from './services/patchService.js';
 import { detectInstalledTools, UnrealEngineAdapter } from './services/unrealAdapter.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -112,7 +134,9 @@ function registerIpcHandlers() {
   const toolsDir = getDefaultToolsDir(app.getPath('userData'));
   const backupsDir = path.join(dataDir, 'backups');
   const buildsDir = path.join(dataDir, 'builds');
+  const artworkCacheRoot = path.join(dataDir, 'artwork-cache');
   const geminiCreds = new GeminiCredentialStore(dataDir, safeStorage);
+  const externalCreds = new ExternalMetadataCredentialStore(dataDir, safeStorage);
 
   ipcMain.handle('fs:selectGameDirectory', async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });
@@ -165,6 +189,28 @@ function registerIpcHandlers() {
       return extractAssetsFromDisk(projectId, gameDir, validPaths);
     },
   );
+
+  ipcMain.handle('game:autoAnalyzeAndExtract', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') throw new Error('Invalid auto-extract params');
+    const p = params as { projectId: string; gameDir: string; aesKey?: string; targetLanguage?: string };
+    if (typeof p.projectId !== 'string' || typeof p.gameDir !== 'string') {
+      throw new Error('projectId and gameDir are required.');
+    }
+    const workspaceRoot = path.join(dataDir, 'workspaces');
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+    return autoAnalyzeAndExtractGame({
+      projectId: p.projectId,
+      gameDir: p.gameDir,
+      toolsDir,
+      workspaceRoot,
+      aesKey: typeof p.aesKey === 'string' ? p.aesKey : undefined,
+      targetLanguage: typeof p.targetLanguage === 'string' ? p.targetLanguage : 'ka',
+      spawnEnv,
+      oodleState,
+      onProgress: (progress) => mainWindow?.webContents.send('game:scanProgress', progress),
+    });
+  });
 
   ipcMain.handle('font:inspectFile', async (_event, fontPath: unknown, projectTexts: unknown) => {
     if (typeof fontPath !== 'string' || !fs.existsSync(fontPath)) {
@@ -235,6 +281,7 @@ function registerIpcHandlers() {
     const p = payload as {
       jobId?: string;
       model: string;
+      fallbackModels?: string[];
       thinkingLevel?: GeminiThinkingLevel;
       gameTitle?: string;
       mode: TranslationMode;
@@ -490,6 +537,28 @@ function registerIpcHandlers() {
     if (typeof jobId !== 'string') return false;
     return cancelArchiveJob(jobId);
   });
+  ipcMain.handle('archive:compare', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') throw new Error('Invalid compare params');
+    const p = params as {
+      archivePathA: string;
+      archivePathB: string;
+      aesKeyA?: string;
+      aesKeyB?: string;
+      jobId?: string;
+    };
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+    return comparePakArchives({
+      archivePathA: p.archivePathA,
+      archivePathB: p.archivePathB,
+      toolsDir,
+      aesKeyA: p.aesKeyA,
+      aesKeyB: p.aesKeyB,
+      jobId: p.jobId,
+      spawnEnv,
+      oodleState,
+    });
+  });
 
   /* ---- External Localization CLI Adapters ---- */
   ipcMain.handle('tool:unreallocres', async (_event, params: unknown) => {
@@ -497,10 +566,23 @@ function registerIpcHandlers() {
     const p = params as { mode: 'export' | 'import'; locresPath: string; targetPath: string };
     return runUnrealLocres({ toolsDir, mode: p.mode, locresPath: p.locresPath, targetPath: p.targetPath });
   });
-  ipcMain.handle('tool:uassetlocalize', async (_event, params: unknown) => {
+  ipcMain.handle('tool:uehelper', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return { ok: false, stdout: '', stderr: '', error: 'Invalid params' };
-    const p = params as { mode: 'extract' | 'import'; inputPath: string; outputPath: string };
-    return runUAssetLocalize({ toolsDir, mode: p.mode, inputPath: p.inputPath, outputPath: p.outputPath });
+    const p = params as {
+      mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font';
+      inputPath: string;
+      outputPath?: string;
+      extraJsonPath?: string;
+      aesKey?: string;
+    };
+    return runUeHelper({
+      toolsDir,
+      mode: p.mode,
+      inputPath: p.inputPath,
+      outputPath: p.outputPath,
+      extraJsonPath: p.extraJsonPath,
+      aesKey: p.aesKey,
+    });
   });
   ipcMain.handle('tool:ffmpeg', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return { ok: false, stdout: '', stderr: '', error: 'Invalid params' };
@@ -519,16 +601,36 @@ function registerIpcHandlers() {
       const id = typeof projectId === 'string' ? projectId : '';
       const validEntries = Array.isArray(entries) ? (entries as TranslationEntry[]) : db.getEntries(id);
       const validFormat =
-        format === 'locres' || format === 'po' || format === 'csv' || format === 'json' ? format : 'locres';
+        format === 'locres' || format === 'po' || format === 'csv' || format === 'json' || format === 'pak'
+          ? format
+          : 'locres';
       const project = db.getProjects().find((p) => p.id === id);
-      const build = buildRealPatchToDisk({
-        projectId: id,
-        buildsRoot: buildsDir,
-        entries: validEntries,
-        format: validFormat,
-        dryRun: Boolean(dryRun),
-        targetLang: project?.targetLanguage ?? 'ka',
-      });
+      const targetLang = project?.targetLanguage ?? 'ka';
+
+      let build: BuildHistoryEntry;
+      if (validFormat === 'pak') {
+        const oodleState = getOodleConfigState(toolsDir, db);
+        const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+        build = await buildPakPatchToDisk({
+          projectId: id,
+          projectName: project?.name ?? 'Game',
+          buildsRoot: buildsDir,
+          toolsDir,
+          entries: validEntries,
+          dryRun: Boolean(dryRun),
+          targetLang,
+          spawnEnv,
+        });
+      } else {
+        build = buildRealPatchToDisk({
+          projectId: id,
+          buildsRoot: buildsDir,
+          entries: validEntries,
+          format: validFormat,
+          dryRun: Boolean(dryRun),
+          targetLang,
+        });
+      }
       db.saveBuild(build);
       return build;
     },
@@ -544,7 +646,13 @@ function registerIpcHandlers() {
     if (project.antiCheatDetected) {
       return { installed: false, error: `Refusing to install patch: ${project.antiCheatName ?? 'Anti-cheat'} detected.` };
     }
-    if (!project.patchInstallPath) {
+    const targetSubdir = resolveGameLocalizationInstallPath(
+      project.gameDir,
+      build.outputFormat === 'pak' ? undefined : project.patchInstallPath,
+      build.outputFormat,
+      project.targetLanguage || 'ka',
+    );
+    if (!targetSubdir) {
       return { installed: false, error: 'Verified patch install path is not configured for this project.' };
     }
     try {
@@ -552,7 +660,7 @@ function registerIpcHandlers() {
         projectId: id,
         build,
         gameDir: project.gameDir,
-        targetSubdir: project.patchInstallPath,
+        targetSubdir,
         backupsRoot: backupsDir,
         gameVersion: project.engineVersion,
       });
@@ -644,6 +752,16 @@ function registerIpcHandlers() {
     db.saveEntries(projectId, entries as TranslationEntry[]);
     return true;
   });
+  ipcMain.handle('db:upsertEntry', async (_event, projectId: unknown, entry: unknown) => {
+    if (typeof projectId !== 'string' || !entry || typeof entry !== 'object') return false;
+    db.upsertEntry(projectId, entry as TranslationEntry);
+    return true;
+  });
+  ipcMain.handle('db:upsertEntriesBatch', async (_event, projectId: unknown, entries: unknown) => {
+    if (typeof projectId !== 'string' || !Array.isArray(entries)) return false;
+    db.upsertEntriesBatch(projectId, entries as TranslationEntry[]);
+    return true;
+  });
   ipcMain.handle('db:getGlossary', async (_event, projectId: unknown) =>
     typeof projectId === 'string' ? db.getGlossary(projectId) : [],
   );
@@ -666,6 +784,51 @@ function registerIpcHandlers() {
     db.saveTm(entries as TranslationMemoryEntry[]);
     return true;
   });
+  ipcMain.handle('db:getFonts', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getFonts(projectId) : [],
+  );
+  ipcMain.handle('db:saveFonts', async (_event, projectId: unknown, fonts: unknown) => {
+    if (typeof projectId !== 'string' || !Array.isArray(fonts)) return false;
+    db.saveFonts(projectId, fonts as GameFontAsset[]);
+    return true;
+  });
+  ipcMain.handle('db:getAudioAssets', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getAudioAssets(projectId) : [],
+  );
+  ipcMain.handle('db:saveAudioAssets', async (_event, projectId: unknown, assets: unknown) => {
+    if (typeof projectId !== 'string' || !Array.isArray(assets)) return false;
+    db.saveAudioAssets(projectId, assets as AudioAsset[]);
+    return true;
+  });
+  ipcMain.handle('db:getSubtitles', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getSubtitles(projectId) : [],
+  );
+  ipcMain.handle('db:saveSubtitles', async (_event, projectId: unknown, subtitles: unknown) => {
+    if (typeof projectId !== 'string' || !Array.isArray(subtitles)) return false;
+    db.saveSubtitles(projectId, subtitles as SubtitleCue[]);
+    return true;
+  });
+  ipcMain.handle('db:getCheckpoint', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getCheckpoint(projectId) : null,
+  );
+  ipcMain.handle('db:saveCheckpoint', async (_event, projectId: unknown, checkpoint: unknown) => {
+    if (typeof projectId !== 'string' || !checkpoint || typeof checkpoint !== 'object') return false;
+    db.saveCheckpoint(projectId, checkpoint as TranslationCheckpoint);
+    return true;
+  });
+  ipcMain.handle('db:clearCheckpoint', async (_event, projectId: unknown) => {
+    if (typeof projectId !== 'string') return false;
+    db.clearCheckpoint(projectId);
+    return true;
+  });
+  ipcMain.handle('db:getArtworkCache', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getArtworkCache(projectId) : null,
+  );
+  ipcMain.handle('db:saveArtworkCache', async (_event, projectId: unknown, metadata: unknown) => {
+    if (typeof projectId !== 'string' || !metadata || typeof metadata !== 'object') return false;
+    db.saveArtworkCache(projectId, metadata as ArtworkMetadata);
+    return true;
+  });
   ipcMain.handle('db:getBuilds', async (_event, projectId: unknown) =>
     typeof projectId === 'string' ? db.getBuilds(projectId) : [],
   );
@@ -679,6 +842,115 @@ function registerIpcHandlers() {
     if (!log || typeof log !== 'object') return false;
     db.saveLog(log as DiagnosticLogEntry);
     return true;
+  });
+  ipcMain.handle('clipboard:readText', async () => clipboard.readText());
+  ipcMain.handle('clipboard:writeText', async (_event, text: unknown) => {
+    if (typeof text !== 'string') return false;
+    clipboard.writeText(text);
+    return true;
+  });
+
+  /* ---- Official Game Artwork & Encrypted IGDB/RAWG Credentials ---- */
+  ipcMain.handle('externalCreds:getStatus', async () => externalCreds.getStatus());
+  ipcMain.handle('externalCreds:saveTwitch', async (_event, clientId: unknown, clientSecret: unknown) => {
+    if (typeof clientId !== 'string' || typeof clientSecret !== 'string') {
+      return { ok: false, status: externalCreds.getStatus(), error: 'Invalid Twitch credentials.' };
+    }
+    return externalCreds.saveTwitchCredentials(clientId, clientSecret);
+  });
+  ipcMain.handle('externalCreds:saveRawg', async (_event, apiKey: unknown) => {
+    if (typeof apiKey !== 'string') {
+      return { ok: false, status: externalCreds.getStatus(), error: 'Invalid RAWG API key.' };
+    }
+    return externalCreds.saveRawgKey(apiKey);
+  });
+  ipcMain.handle('externalCreds:clear', async () => externalCreds.clearExternalCredentials());
+  ipcMain.handle('externalCreds:test', async () => {
+    const creds = externalCreds.getCredentials();
+    return testExternalArtworkProviders(creds);
+  });
+
+  ipcMain.handle('artwork:getCached', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getArtworkCache(projectId) : null,
+  );
+  ipcMain.handle('artwork:searchCandidates', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return [];
+    const p = params as { gameTitle: string; steamAppId?: string; gameDir?: string };
+    if (typeof p.gameTitle !== 'string' || !p.gameTitle.trim()) return [];
+    const creds = externalCreds.getCredentials();
+    return searchArtworkCandidates({
+      gameTitle: p.gameTitle,
+      steamAppId: typeof p.steamAppId === 'string' ? p.steamAppId : undefined,
+      gameDir: typeof p.gameDir === 'string' ? p.gameDir : undefined,
+      ...creds,
+    });
+  });
+  ipcMain.handle('artwork:fetchAuto', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') throw new Error('Invalid artwork fetch params');
+    const p = params as { projectId: string; gameTitle: string; steamAppId?: string; gameDir?: string };
+    const creds = externalCreds.getCredentials();
+    const meta = await fetchAndCacheOfficialArtwork({
+      projectId: p.projectId,
+      gameTitle: p.gameTitle,
+      steamAppId: p.steamAppId,
+      gameDir: p.gameDir,
+      cacheRoot: artworkCacheRoot,
+      db,
+      ...creds,
+    });
+    if (meta.dataUrl) {
+      const existing = db.getProjects().find((pr) => pr.id === p.projectId);
+      if (existing) {
+        db.saveProject({
+          ...existing,
+          coverUrl: meta.dataUrl,
+          steamAppId: meta.steamAppId || existing.steamAppId,
+        });
+      }
+    }
+    return meta;
+  });
+  ipcMain.handle('artwork:selectCandidate', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') throw new Error('Invalid artwork candidate params');
+    const p = params as { projectId: string; candidate: ArtworkCandidate };
+    const meta = await selectArtworkCandidate({
+      projectId: p.projectId,
+      candidate: p.candidate,
+      cacheRoot: artworkCacheRoot,
+      db,
+    });
+    if (meta.dataUrl) {
+      const existing = db.getProjects().find((pr) => pr.id === p.projectId);
+      if (existing) {
+        db.saveProject({
+          ...existing,
+          coverUrl: meta.dataUrl,
+          steamAppId: meta.steamAppId || existing.steamAppId,
+        });
+      }
+    }
+    return meta;
+  });
+  ipcMain.handle('artwork:uploadCustom', async (_event, projectId: unknown) => {
+    if (typeof projectId !== 'string' || !projectId) return null;
+    const res = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'Cover Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const meta = uploadCustomArtworkFile({
+      projectId,
+      sourceFilePath: res.filePaths[0],
+      cacheRoot: artworkCacheRoot,
+      db,
+    });
+    if (meta.dataUrl) {
+      const existing = db.getProjects().find((pr) => pr.id === projectId);
+      if (existing) {
+        db.saveProject({ ...existing, coverUrl: meta.dataUrl });
+      }
+    }
+    return meta;
   });
 }
 

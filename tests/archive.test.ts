@@ -44,7 +44,7 @@ test('classifyExtension assigns resourceType and diagnosticReason to partial ass
   const uasset = classifyExtension('.uasset');
   assert.equal(uasset.resourceType, 'UNREAL_ASSET');
   assert.equal(uasset.supportLevel, 'partial');
-  assert.match(uasset.diagnosticReason ?? '', /UAssetLocalize/i);
+  assert.match(uasset.diagnosticReason ?? '', /QartuUeHelper|CUE4Parse|UAssetAPI/i);
 
   const ufont = classifyExtension('.ufont');
   assert.equal(ufont.resourceType, 'FONT_RESOURCE');

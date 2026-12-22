@@ -1,12 +1,17 @@
 import fs from 'fs';
 import path from 'path';
 import type {
+  ArtworkMetadata,
+  AudioAsset,
   BuildHistoryEntry,
   CharacterProfile,
   DiagnosticLogEntry,
+  GameFontAsset,
   GameProject,
   GlossaryTerm,
   RestorePoint,
+  SubtitleCue,
+  TranslationCheckpoint,
   TranslationEntry,
   TranslationMemoryEntry,
 } from '../../src/shared/types.js';
@@ -96,6 +101,37 @@ export const SQLITE_MIGRATIONS = [
     data_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );`,
+  `CREATE TABLE IF NOT EXISTS fonts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_fonts_project ON fonts(project_id);`,
+  `CREATE TABLE IF NOT EXISTS audio_assets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_audio_project ON audio_assets(project_id);`,
+  `CREATE TABLE IF NOT EXISTS subtitles (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_subtitles_project ON subtitles(project_id);`,
+  `CREATE TABLE IF NOT EXISTS translation_checkpoints (
+    project_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS artwork_cache (
+    project_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
 ];
 
 interface JsonStoreShape {
@@ -103,6 +139,11 @@ interface JsonStoreShape {
   entries: Record<string, TranslationEntry[]>;
   glossary: Record<string, GlossaryTerm[]>;
   characters: Record<string, CharacterProfile[]>;
+  fonts?: Record<string, GameFontAsset[]>;
+  audioAssets?: Record<string, AudioAsset[]>;
+  subtitles?: Record<string, SubtitleCue[]>;
+  checkpoints?: Record<string, TranslationCheckpoint>;
+  artworkCache?: Record<string, ArtworkMetadata>;
   tm: TranslationMemoryEntry[];
   builds: Record<string, BuildHistoryEntry>;
   restorePoints: Record<string, RestorePoint>;
@@ -153,7 +194,7 @@ export class QartuDatabase {
         db.exec(stmt);
       }
       db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
-        3,
+        4,
         new Date().toISOString(),
       );
       this.sqliteDb = db;
@@ -165,6 +206,11 @@ export class QartuDatabase {
           entries: {},
           glossary: {},
           characters: {},
+          fonts: {},
+          audioAssets: {},
+          subtitles: {},
+          checkpoints: {},
+          artworkCache: {},
           tm: [],
           builds: {},
           restorePoints: {},
@@ -184,6 +230,11 @@ export class QartuDatabase {
         entries: raw.entries ?? {},
         glossary: raw.glossary ?? {},
         characters: raw.characters ?? {},
+        fonts: raw.fonts ?? {},
+        audioAssets: raw.audioAssets ?? {},
+        subtitles: raw.subtitles ?? {},
+        checkpoints: raw.checkpoints ?? {},
+        artworkCache: raw.artworkCache ?? {},
         tm: raw.tm ?? [],
         builds: raw.builds ?? {},
         restorePoints: raw.restorePoints ?? {},
@@ -196,6 +247,11 @@ export class QartuDatabase {
         entries: {},
         glossary: {},
         characters: {},
+        fonts: {},
+        audioAssets: {},
+        subtitles: {},
+        checkpoints: {},
+        artworkCache: {},
         tm: [],
         builds: {},
         restorePoints: {},
@@ -257,7 +313,12 @@ export class QartuDatabase {
 
   deleteProject(projectId: string): void {
     if (this.sqliteDb) {
-      this.sqliteDb.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+      const tx = this.sqliteDb.transaction(() => {
+        this.sqliteDb!.prepare('DELETE FROM translation_checkpoints WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare('DELETE FROM artwork_cache WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+      });
+      tx();
       return;
     }
     const store = this.readJson();
@@ -265,6 +326,11 @@ export class QartuDatabase {
     delete store.entries[projectId];
     delete store.glossary[projectId];
     delete store.characters[projectId];
+    if (store.fonts) delete store.fonts[projectId];
+    if (store.audioAssets) delete store.audioAssets[projectId];
+    if (store.subtitles) delete store.subtitles[projectId];
+    if (store.checkpoints) delete store.checkpoints[projectId];
+    if (store.artworkCache) delete store.artworkCache[projectId];
     this.writeJsonAtomic(store);
   }
 
@@ -311,6 +377,57 @@ export class QartuDatabase {
     }
     const store = this.readJson();
     store.entries[projectId] = entries;
+    this.writeJsonAtomic(store);
+  }
+
+  upsertEntry(projectId: string, entry: TranslationEntry): void {
+    this.upsertEntriesBatch(projectId, [entry]);
+  }
+
+  upsertEntriesBatch(projectId: string, entries: TranslationEntry[]): void {
+    if (entries.length === 0) return;
+    const now = new Date().toISOString();
+    if (this.sqliteDb) {
+      const stmt = this.sqliteDb.prepare(
+        `INSERT INTO translation_entries
+          (id, project_id, source_key, namespace, source_text, translated_text, status, file_path, data_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           source_key = excluded.source_key,
+           namespace = excluded.namespace,
+           source_text = excluded.source_text,
+           translated_text = excluded.translated_text,
+           status = excluded.status,
+           file_path = excluded.file_path,
+           data_json = excluded.data_json,
+           updated_at = excluded.updated_at`,
+      );
+      const tx = this.sqliteDb.transaction(() => {
+        for (const e of entries) {
+          stmt.run(
+            e.id,
+            projectId,
+            e.sourceKey,
+            e.namespace,
+            e.sourceText,
+            e.translatedText,
+            e.status,
+            e.filePath,
+            JSON.stringify(e),
+            e.lastModified || now,
+          );
+        }
+      });
+      tx();
+      return;
+    }
+    const store = this.readJson();
+    const current = store.entries[projectId] ?? [];
+    const byId = new Map(current.map((e) => [e.id, e]));
+    for (const e of entries) {
+      byId.set(e.id, e);
+    }
+    store.entries[projectId] = [...byId.values()];
     this.writeJsonAtomic(store);
   }
 
@@ -569,6 +686,174 @@ export class QartuDatabase {
     }
     const store = this.readJson();
     store.settings = merged;
+    this.writeJsonAtomic(store);
+  }
+
+  /* ---- Fonts, Audio, Subtitles, Checkpoints, Artwork Cache ---- */
+
+  getFonts(projectId: string): GameFontAsset[] {
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT data FROM fonts WHERE project_id = ? ORDER BY rowid ASC')
+        .all(projectId) as Array<{ data: string }>;
+      return rows.map((r) => JSON.parse(r.data) as GameFontAsset);
+    }
+    return this.readJson().fonts?.[projectId] ?? [];
+  }
+
+  saveFonts(projectId: string, fonts: GameFontAsset[]): void {
+    if (this.sqliteDb) {
+      const del = this.sqliteDb.prepare('DELETE FROM fonts WHERE project_id = ?');
+      const ins = this.sqliteDb.prepare('INSERT INTO fonts (id, project_id, data) VALUES (?, ?, ?)');
+      const tx = this.sqliteDb.transaction(() => {
+        del.run(projectId);
+        for (const f of fonts) {
+          ins.run(f.id, projectId, JSON.stringify(f));
+        }
+      });
+      tx();
+      return;
+    }
+    const store = this.readJson();
+    store.fonts = store.fonts ?? {};
+    store.fonts[projectId] = fonts;
+    this.writeJsonAtomic(store);
+  }
+
+  getAudioAssets(projectId: string): AudioAsset[] {
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT data FROM audio_assets WHERE project_id = ? ORDER BY rowid ASC')
+        .all(projectId) as Array<{ data: string }>;
+      return rows.map((r) => JSON.parse(r.data) as AudioAsset);
+    }
+    return this.readJson().audioAssets?.[projectId] ?? [];
+  }
+
+  saveAudioAssets(projectId: string, assets: AudioAsset[]): void {
+    if (this.sqliteDb) {
+      const del = this.sqliteDb.prepare('DELETE FROM audio_assets WHERE project_id = ?');
+      const ins = this.sqliteDb.prepare('INSERT INTO audio_assets (id, project_id, data) VALUES (?, ?, ?)');
+      const tx = this.sqliteDb.transaction(() => {
+        del.run(projectId);
+        for (const a of assets) {
+          ins.run(a.id, projectId, JSON.stringify(a));
+        }
+      });
+      tx();
+      return;
+    }
+    const store = this.readJson();
+    store.audioAssets = store.audioAssets ?? {};
+    store.audioAssets[projectId] = assets;
+    this.writeJsonAtomic(store);
+  }
+
+  getSubtitles(projectId: string): SubtitleCue[] {
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT data FROM subtitles WHERE project_id = ? ORDER BY rowid ASC')
+        .all(projectId) as Array<{ data: string }>;
+      return rows.map((r) => JSON.parse(r.data) as SubtitleCue);
+    }
+    return this.readJson().subtitles?.[projectId] ?? [];
+  }
+
+  saveSubtitles(projectId: string, cues: SubtitleCue[]): void {
+    if (this.sqliteDb) {
+      const del = this.sqliteDb.prepare('DELETE FROM subtitles WHERE project_id = ?');
+      const ins = this.sqliteDb.prepare('INSERT INTO subtitles (id, project_id, data) VALUES (?, ?, ?)');
+      const tx = this.sqliteDb.transaction(() => {
+        del.run(projectId);
+        for (const cue of cues) {
+          const rowId = cue.id.startsWith(`${projectId}_`) ? cue.id : `${projectId}_${cue.id}`;
+          ins.run(rowId, projectId, JSON.stringify(cue));
+        }
+      });
+      tx();
+      return;
+    }
+    const store = this.readJson();
+    store.subtitles = store.subtitles ?? {};
+    store.subtitles[projectId] = cues;
+    this.writeJsonAtomic(store);
+  }
+
+  getCheckpoint(projectId: string): TranslationCheckpoint | null {
+    if (this.sqliteDb) {
+      const row = this.sqliteDb
+        .prepare('SELECT data FROM translation_checkpoints WHERE project_id = ?')
+        .get(projectId) as { data: string } | undefined;
+      if (!row) return null;
+      try {
+        return JSON.parse(row.data) as TranslationCheckpoint;
+      } catch {
+        return null;
+      }
+    }
+    return this.readJson().checkpoints?.[projectId] ?? null;
+  }
+
+  saveCheckpoint(projectId: string, checkpoint: TranslationCheckpoint): void {
+    const updatedAt = checkpoint.updatedAt || new Date().toISOString();
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO translation_checkpoints (project_id, data, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(project_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+        )
+        .run(projectId, JSON.stringify(checkpoint), updatedAt);
+      return;
+    }
+    const store = this.readJson();
+    store.checkpoints = store.checkpoints ?? {};
+    store.checkpoints[projectId] = checkpoint;
+    this.writeJsonAtomic(store);
+  }
+
+  clearCheckpoint(projectId: string): void {
+    if (this.sqliteDb) {
+      this.sqliteDb.prepare('DELETE FROM translation_checkpoints WHERE project_id = ?').run(projectId);
+      return;
+    }
+    const store = this.readJson();
+    if (store.checkpoints) {
+      delete store.checkpoints[projectId];
+      this.writeJsonAtomic(store);
+    }
+  }
+
+  getArtworkCache(projectId: string): ArtworkMetadata | null {
+    if (this.sqliteDb) {
+      const row = this.sqliteDb
+        .prepare('SELECT data FROM artwork_cache WHERE project_id = ?')
+        .get(projectId) as { data: string } | undefined;
+      if (!row) return null;
+      try {
+        return JSON.parse(row.data) as ArtworkMetadata;
+      } catch {
+        return null;
+      }
+    }
+    return this.readJson().artworkCache?.[projectId] ?? null;
+  }
+
+  saveArtworkCache(projectId: string, metadata: ArtworkMetadata): void {
+    const updatedAt = metadata.updatedAt || new Date().toISOString();
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO artwork_cache (project_id, data, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(project_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+        )
+        .run(projectId, JSON.stringify(metadata), updatedAt);
+      return;
+    }
+    const store = this.readJson();
+    store.artworkCache = store.artworkCache ?? {};
+    store.artworkCache[projectId] = metadata;
     this.writeJsonAtomic(store);
   }
 

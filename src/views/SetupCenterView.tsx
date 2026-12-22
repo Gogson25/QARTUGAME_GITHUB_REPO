@@ -85,7 +85,7 @@ export function SetupCenterView({
   onNavigate,
 }: SetupCenterViewProps) {
   const isKa = lang === 'ka';
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(['repak', 'retoc', 'unreallocres', 'uassetlocalize', 'ffmpeg']));
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(['repak', 'retoc', 'unreallocres', 'uehelper', 'ffmpeg']));
   const [progressMap, setProgressMap] = useState<Record<string, DependencyProgressEvent>>({});
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatusResult | null>(null);
   const [ollamaProgress, setOllamaProgress] = useState<OllamaSetupProgressEvent | null>(null);

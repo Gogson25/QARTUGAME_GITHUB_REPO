@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Cpu,
   Download,
@@ -32,6 +34,7 @@ import {
   runGeminiModelTest,
 } from '../shared/geminiClient';
 import {
+  DEFAULT_GEMINI_FALLBACK_ORDER,
   GEMINI_PRIVACY_NOTICE_EN,
   GEMINI_PRIVACY_NOTICE_KA,
   GEMINI_TEST_SAMPLE,
@@ -122,6 +125,12 @@ export function ModelsView({
     try {
       const res = await runGeminiModelTest(modelId);
       setTestResults((prev) => ({ ...prev, [modelId]: res }));
+      if (res.ok) {
+        onUpdateSettings({
+          geminiLastTestedAt: new Date().toISOString(),
+          geminiLastTestedModel: res.model || modelId,
+        });
+      }
     } catch (e) {
       setTestResults((prev) => ({
         ...prev,
@@ -305,10 +314,30 @@ export function ModelsView({
     );
   };
 
-  const candidateIds = new Set(['gemini-4-argon', 'gemini-3.8-flash', 'gemini-helium']);
+  const candidateIds = new Set(['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-helium']);
   const primaryCandidates = geminiModels.filter((m) => candidateIds.has(m.id));
   const extraLiveModels = geminiModels.filter((m) => !candidateIds.has(m.id) && m.available);
   const selectableBackupModels = geminiModels.filter((m) => m.available);
+
+  const fallbackQueue = settings.geminiFallbackOrder?.length
+    ? settings.geminiFallbackOrder
+    : DEFAULT_GEMINI_FALLBACK_ORDER;
+
+  const movePriority = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= fallbackQueue.length) return;
+    const copy = [...fallbackQueue];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, moved);
+    onUpdateSettings({ geminiFallbackOrder: copy });
+  };
+
+  const togglePriorityEnabled = (index: number) => {
+    const copy = fallbackQueue.map((item, idx) =>
+      idx === index ? { ...item, enabled: !item.enabled } : item,
+    );
+    onUpdateSettings({ geminiFallbackOrder: copy });
+  };
 
   const allDisplayOllamaModels = [
     ...candidates,
@@ -456,6 +485,7 @@ export function ModelsView({
                     className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
                   >
                     <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
                     <option value="gemini-helium">gemini-helium</option>
                     <option value="gemini-4-argon">gemini-4-argon</option>
                     {selectableBackupModels
@@ -468,10 +498,56 @@ export function ModelsView({
                   </select>
                 </div>
               </div>
+
+              {/* Ordered Auto-Fallback Priority List */}
+              <div className="space-y-1.5 rounded-lg border border-[#1E2A42] bg-[#0B0F17] p-3">
+                <div className="text-[11px] font-medium text-slate-300">
+                  {isKa ? 'ავტომატური გადართვის პრიორიტეტული რიგი' : 'Auto-Fallback Priority Sequence'}
+                </div>
+                <div className="space-y-1">
+                  {fallbackQueue.map((item, idx) => (
+                    <div key={item.id} className="flex items-center justify-between gap-2 rounded bg-[#111724] px-2.5 py-1 text-xs">
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={item.enabled}
+                          onChange={() => togglePriorityEnabled(idx)}
+                          className="h-3.5 w-3.5 accent-[#38BDF8]"
+                        />
+                        <span className="font-mono text-[11px] text-slate-500">#{idx + 1}</span>
+                        <span className={`font-mono text-xs ${item.enabled ? 'text-white' : 'text-slate-500 line-through'}`}>
+                          {item.id}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => movePriority(idx, -1)}
+                          disabled={idx === 0}
+                          className="rounded border border-[#232F46] p-1 text-slate-300 hover:bg-[#172033] disabled:opacity-30"
+                          aria-label={`Move ${item.id} up`}
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => movePriority(idx, 1)}
+                          disabled={idx === fallbackQueue.length - 1}
+                          className="rounded border border-[#232F46] p-1 text-slate-300 hover:bg-[#172033] disabled:opacity-30"
+                          aria-label={`Move ${item.id} down`}
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <p className="text-[11px] text-slate-500">
                 {isKa
-                  ? 'QartuGame არასოდეს გადაერთვება სხვა მოდელზე ჩუმად, თქვენი ნებართვის ან პარამეტრის გარეშე.'
-                  : 'QartuGame never silently switches to a different model without your permission or explicit policy.'}
+                  ? 'ლიმიტის ამოწურვისას აპლიკაცია ავტომატურად გადაერთვება შემდეგ ჩართულ მოდელზე და გაჩვენებთ შეტყობინებას.'
+                  : 'When a model hits temporary quota limits, translation switches along enabled priority models and logs the switch.'}
               </p>
             </div>
           </div>

@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  GitCompare,
   HardDrive,
   KeyRound,
   Loader2,
@@ -28,6 +29,8 @@ import type {
   GameProject,
   InterfaceLang,
   NavSection,
+  PakComparisonResult,
+  PakDiffEntry,
   SubtitleCue,
   ToolRegistryEntry,
   TranslationEntry,
@@ -110,8 +113,9 @@ export function ArchiveExplorerView({
   const repak = tools.find((t) => t.id === 'repak');
   const retoc = tools.find((t) => t.id === 'retoc');
   const unrealLocres = tools.find((t) => t.id === 'unreallocres');
-  const uassetLocalize = tools.find((t) => t.id === 'uassetlocalize');
+  const ueHelper = tools.find((t) => t.id === 'uehelper');
 
+  const [viewTab, setViewTab] = useState<'browse' | 'compare'>('browse');
   const [archivePath, setArchivePath] = useState('');
   const [aesKey, setAesKey] = useState('');
   const [showAes, setShowAes] = useState(false);
@@ -136,6 +140,16 @@ export function ArchiveExplorerView({
   const [stdoutTail, setStdoutTail] = useState('');
   const [stderrTail, setStderrTail] = useState('');
   const [showLogs, setShowLogs] = useState(false);
+
+  // Compare PAK Archives state
+  const [comparePathA, setComparePathA] = useState('');
+  const [comparePathB, setComparePathB] = useState('');
+  const [compareAesA, setCompareAesA] = useState('');
+  const [compareAesB, setCompareAesB] = useState('');
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [compareResult, setCompareResult] = useState<PakComparisonResult | null>(null);
+  const [compareFilter, setCompareFilter] = useState<'added' | 'replaced' | 'localization' | 'fonts' | 'base_only'>('added');
+  const [compareSearch, setCompareSearch] = useState('');
 
   // Pack .pak dialog state
   const [packOpen, setPackOpen] = useState(false);
@@ -504,8 +518,8 @@ export function ArchiveExplorerView({
       if (importablePaths.length === 0) {
         setStatusMsg(
           isKa
-            ? `ფაილები ამოღებულია (${targetDir}), მაგრამ .uasset/.umap-ისთვის საჭიროა UAssetLocalize.`
-            : `Extracted to ${targetDir}. Cooked .uasset/.umap files require UAssetLocalize before import.`,
+            ? `ფაილები ამოღებულია (${targetDir}). .uasset/.umap ტექსტების ამოსაღებად გამოიყენეთ QartuUeHelper (CUE4Parse + UAssetAPI).`
+            : `Extracted to ${targetDir}. Use QartuUeHelper (CUE4Parse + UAssetAPI) to extract cooked .uasset/.umap strings.`,
         );
         return;
       }
@@ -533,6 +547,44 @@ export function ArchiveExplorerView({
     }
   };
 
+  const handleRunCompare = async () => {
+    if (!window.qartuAPI || !comparePathA.trim() || !comparePathB.trim()) return;
+    setCompareBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await window.qartuAPI.comparePakArchives({
+        archivePathA: comparePathA.trim(),
+        archivePathB: comparePathB.trim(),
+        aesKeyA: compareAesA.trim() || undefined,
+        aesKeyB: compareAesB.trim() || undefined,
+      });
+      setCompareResult(res);
+      setCompareFilter(res.added.length > 0 ? 'added' : res.replaced.length > 0 ? 'replaced' : 'localization');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to compare archives.');
+    } finally {
+      setCompareBusy(false);
+    }
+  };
+
+  const compareRows: PakDiffEntry[] = useMemo(() => {
+    if (!compareResult) return [];
+    const base =
+      compareFilter === 'added'
+        ? compareResult.added
+        : compareFilter === 'replaced'
+          ? compareResult.replaced
+          : compareFilter === 'localization'
+            ? compareResult.localizationFiles
+            : compareFilter === 'fonts'
+              ? compareResult.fontFiles
+              : compareResult.baseOnly;
+    const q = compareSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((row) => row.path.toLowerCase().includes(q));
+  }, [compareResult, compareFilter, compareSearch]);
+
   return (
     <div className="mx-auto max-w-[1380px] space-y-5 p-6 lg:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -543,27 +595,51 @@ export function ArchiveExplorerView({
           <p className="mt-1 text-xs text-slate-400">
             {isKa
               ? 'მრავალ-GB Unreal Engine არქივების პირდაპირი წაკითხვა დისკიდან (მეხსიერებაში ჩატვირთვის და ატვირთვის გარეშე).'
-              : 'Direct disk-based multi-GB Unreal Engine archive browsing, selective extraction, and repacking via RePak & Retoc.'}
+              : 'Direct disk-based multi-GB Unreal Engine archive browsing, selective extraction, comparison, and repacking via RePak & Retoc.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setPackOpen((v) => !v)}
-            disabled={!isDesktop}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#111724] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
-          >
-            <PackagePlus className="h-3.5 w-3.5" />
-            <span>{isKa ? '.pak შეფუთვა' : 'Pack .pak'}</span>
-          </button>
-          <button
-            onClick={() => void handleSelectArchive()}
-            disabled={!isDesktop || busy}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span>{isKa ? 'არქივის გახსნა' : 'Open Archive'}</span>
-          </button>
+          <div className="inline-flex rounded-lg border border-[#212C42] bg-[#111724] p-0.5 text-xs">
+            <button
+              onClick={() => setViewTab('browse')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
+                viewTab === 'browse' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span>{isKa ? 'დათვალიერება' : 'Browse Archive'}</span>
+            </button>
+            <button
+              onClick={() => setViewTab('compare')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
+                viewTab === 'compare' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <GitCompare className="h-3.5 w-3.5" />
+              <span>{isKa ? 'PAK შედარება' : 'Compare PAKs'}</span>
+            </button>
+          </div>
+          {viewTab === 'browse' && (
+            <>
+              <button
+                onClick={() => setPackOpen((v) => !v)}
+                disabled={!isDesktop}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#111724] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+              >
+                <PackagePlus className="h-3.5 w-3.5" />
+                <span>{isKa ? '.pak შეფუთვა' : 'Pack .pak'}</span>
+              </button>
+              <button
+                onClick={() => void handleSelectArchive()}
+                disabled={!isDesktop || busy}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>{isKa ? 'არქივის გახსნა' : 'Open Archive'}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -941,16 +1017,191 @@ export function ArchiveExplorerView({
               <strong className={unrealLocres?.installed ? 'text-emerald-400' : 'text-slate-400'}>
                 {unrealLocres?.installed ? 'OK' : '—'}
               </strong>{' '}
-              · UAssetLocalize{' '}
-              <strong className={uassetLocalize?.installed ? 'text-emerald-400' : 'text-slate-400'}>
-                {uassetLocalize?.installed ? 'OK' : '—'}
+              · QartuUeHelper (CUE4Parse + UAssetAPI){' '}
+              <strong className={ueHelper?.installed ? 'text-emerald-400' : 'text-slate-400'}>
+                {ueHelper?.installed ? 'OK' : '—'}
               </strong>
             </span>
           </div>
         </div>
       )}
 
-      {/* Search, Filters & Paginated List */}
+      {viewTab === 'compare' && (
+        <section className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+          <div>
+            <h2 className="text-sm font-semibold text-white">
+              {isKa ? 'ორი .pak / .utoc არქივის შედარება (Base vs Mod/Patch)' : 'Compare Two Unreal Archives (Base Game vs Mod / Patch)'}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {isKa
+                ? 'წაიკითხავს მხოლოდ ინდექსს — არ ცვლის არცერთ ფაილს და არ ტვირთავს მთლიან არქივს მეხსიერებაში.'
+                : 'Read-only index comparison between base game .pak and translation patch/mod .pak (never modifies either file).'}
+            </p>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2 rounded-lg border border-[#212C42] bg-[#0B0F17] p-3">
+              <div className="text-[11px] font-semibold uppercase text-slate-400">
+                {isKa ? 'არქივი A (ორიგინალი თამაში)' : 'Archive A (Base Game)'}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={comparePathA}
+                  onChange={(e) => setComparePathA(e.target.value)}
+                  placeholder="C:\Games\Game\Content\Paks\Game-Windows.pak"
+                  className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+                <button
+                  onClick={async () => {
+                    const f = await window.qartuAPI?.selectArchiveFile();
+                    if (f) setComparePathA(f);
+                  }}
+                  disabled={!isDesktop}
+                  className="rounded border border-[#212C42] bg-[#172033] px-3 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+                >
+                  {isKa ? 'არჩევა' : 'Browse'}
+                </button>
+              </div>
+              <input
+                type="password"
+                value={compareAesA}
+                onChange={(e) => setCompareAesA(e.target.value)}
+                placeholder="Optional AES-256 hex key A"
+                className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1 font-mono text-[11px] text-slate-300"
+              />
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-[#212C42] bg-[#0B0F17] p-3">
+              <div className="text-[11px] font-semibold uppercase text-[#38BDF8]">
+                {isKa ? 'არქივი B (პატჩი / მოდი / ქართული პაკეტი)' : 'Archive B (Patch / Mod / ~mods PAK)'}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={comparePathB}
+                  onChange={(e) => setComparePathB(e.target.value)}
+                  placeholder="C:\Games\Game\Content\Paks\~mods\zzz_ka_P.pak"
+                  className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+                <button
+                  onClick={async () => {
+                    const f = await window.qartuAPI?.selectArchiveFile();
+                    if (f) setComparePathB(f);
+                  }}
+                  disabled={!isDesktop}
+                  className="rounded border border-[#212C42] bg-[#172033] px-3 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+                >
+                  {isKa ? 'არჩევა' : 'Browse'}
+                </button>
+              </div>
+              <input
+                type="password"
+                value={compareAesB}
+                onChange={(e) => setCompareAesB(e.target.value)}
+                placeholder="Optional AES-256 hex key B"
+                className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1 font-mono text-[11px] text-slate-300"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              onClick={() => void handleRunCompare()}
+              disabled={!isDesktop || compareBusy || !comparePathA.trim() || !comparePathB.trim()}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+            >
+              {compareBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCompare className="h-3.5 w-3.5" />}
+              <span>{isKa ? 'შედარების გაშვება' : 'Compare Archives'}</span>
+            </button>
+
+            {compareResult && (
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                <span>A: <strong className="tabular-nums text-white">{compareResult.totalEntriesA.toLocaleString()}</strong></span>
+                <span>B: <strong className="tabular-nums text-white">{compareResult.totalEntriesB.toLocaleString()}</strong></span>
+                <span className="text-emerald-400">+{compareResult.added.length} Added</span>
+                <span className="text-amber-300">{compareResult.replaced.length} Replaced</span>
+                <span className="text-sky-300">{compareResult.localizationFiles.length} Localization</span>
+                <span className="text-violet-300">{compareResult.fontFiles.length} Fonts</span>
+              </div>
+            )}
+          </div>
+
+          {compareResult && (
+            <div className="space-y-3 border-t border-[#1A2336] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {(
+                    [
+                      ['added', `Added (${compareResult.added.length})`],
+                      ['replaced', `Replaced (${compareResult.replaced.length})`],
+                      ['localization', `Localization / Text (${compareResult.localizationFiles.length})`],
+                      ['fonts', `Fonts (${compareResult.fontFiles.length})`],
+                      ['base_only', `Base Only (${compareResult.unchangedCount.toLocaleString()})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setCompareFilter(id)}
+                      className={`rounded-lg px-3 py-1.5 font-medium ${
+                        compareFilter === id
+                          ? 'bg-[#38BDF8] text-[#0B0F17]'
+                          : 'border border-[#212C42] bg-[#0B0F17] text-slate-300 hover:bg-[#172033]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  value={compareSearch}
+                  onChange={(e) => setCompareSearch(e.target.value)}
+                  placeholder={isKa ? 'ფილტრი გზის მიხედვით...' : 'Filter diff paths...'}
+                  className="rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1.5 text-xs text-white"
+                />
+              </div>
+
+              <div className="max-h-96 overflow-auto rounded-lg border border-[#212C42] bg-[#0B0F17]">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 border-b border-[#212C42] bg-[#111724] text-[11px] uppercase text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2">{isKa ? 'სტატუსი' : 'Status'}</th>
+                      <th className="px-3 py-2">{isKa ? 'გზა არქივში' : 'Archive Path'}</th>
+                      <th className="px-3 py-2">{isKa ? 'კატეგორია' : 'Category'}</th>
+                      <th className="px-3 py-2 text-right">{isKa ? 'ზომა A / B' : 'Size A / B'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1A2336]">
+                    {compareRows.slice(0, 400).map((row) => (
+                      <tr key={`${row.status}:${row.path}`} className="hover:bg-[#141C2B]">
+                        <td className="px-3 py-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                              row.status === 'added'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : row.status === 'replaced'
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-slate-700/40 text-slate-300'
+                            }`}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-slate-200">{row.path}</td>
+                        <td className="px-3 py-1.5 font-mono text-[10px] text-slate-400">{row.category}</td>
+                        <td className="px-3 py-1.5 text-right font-mono text-[11px] tabular-nums text-slate-400">
+                          {row.sizeA ? formatBytes(row.sizeA) : '—'} / {row.sizeB ? formatBytes(row.sizeB) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Search, Filters & Paginated List (Browse Tab) */}
+      {viewTab === 'browse' && (
       <div className="grid gap-4 lg:grid-cols-12">
         {entries.length > 0 && (
           <aside className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-4 lg:col-span-3">
@@ -1159,6 +1410,7 @@ export function ArchiveExplorerView({
           </div>
         </div>
       </div>
+      )}
 
       {showLogs && (
         <div className="grid gap-3 rounded-xl border border-[#212C42] bg-[#0B0F17] p-4 font-mono text-[11px] lg:grid-cols-2">

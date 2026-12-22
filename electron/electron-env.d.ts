@@ -69,4 +69,8 @@ declare module 'electron' {
     encryptString(plainText: string): Buffer;
     decryptString(encrypted: Buffer): string;
   };
+  export const clipboard: {
+    readText(): string;
+    writeText(text: string): void;
+  };
 }

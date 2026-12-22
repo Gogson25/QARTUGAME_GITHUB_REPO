@@ -4,6 +4,7 @@ import path from 'path';
 import type { BuildHistoryEntry, RestorePoint, TranslationEntry } from '../../src/shared/types.js';
 import { writeLocresCompactV1 } from '../../src/shared/parsers/locresParser.js';
 import { assertPathInside } from './pathGuard.js';
+import { packArchive } from './archiveService.js';
 
 export function sha256File(filePath: string): string {
   const hash = crypto.createHash('sha256');
@@ -15,6 +16,46 @@ export interface BackupEntry {
   relativePath: string;
   originalHash: string;
   backupPath: string;
+}
+
+/**
+ * Safely resolves the relative target install subdirectory inside a game folder.
+ */
+export function resolveGameLocalizationInstallPath(
+  gameDir: string,
+  explicitPath: string | undefined,
+  format: string,
+  targetLang = 'ka',
+): string {
+  if (explicitPath && explicitPath.trim().length > 0) {
+    return explicitPath.trim();
+  }
+  if (!gameDir || !fs.existsSync(gameDir)) return '';
+
+  // Find Unreal <GameName>/Content/Paks directory if present
+  try {
+    const topEntries = fs.readdirSync(gameDir, { withFileTypes: true });
+    for (const d of topEntries) {
+      if (!d.isDirectory()) continue;
+      const paksDir = path.join(gameDir, d.name, 'Content', 'Paks');
+      if (fs.existsSync(paksDir) && fs.statSync(paksDir).isDirectory()) {
+        if (format === 'pak') {
+          return path.join(d.name, 'Content', 'Paks', '~mods');
+        }
+        return path.join(d.name, 'Content', 'Localization', 'Game', targetLang);
+      }
+    }
+    const directPaks = path.join(gameDir, 'Content', 'Paks');
+    if (fs.existsSync(directPaks) && fs.statSync(directPaks).isDirectory()) {
+      return format === 'pak'
+        ? path.join('Content', 'Paks', '~mods')
+        : path.join('Content', 'Localization', 'Game', targetLang);
+    }
+  } catch {
+    return '';
+  }
+
+  return '';
 }
 
 /**
@@ -114,6 +155,111 @@ export function buildRealPatchToDisk(params: {
     filesCreated: [fileName],
     warnings,
     outputFormat: params.format,
+  };
+}
+
+/**
+ * Compiles a real Unreal Engine ~mods .pak patch archive using staged Game.locres + RePak.
+ */
+export async function buildPakPatchToDisk(params: {
+  projectId: string;
+  projectName: string;
+  buildsRoot: string;
+  toolsDir: string;
+  entries: TranslationEntry[];
+  dryRun: boolean;
+  targetLang: string;
+  spawnEnv?: NodeJS.ProcessEnv;
+}): Promise<BuildHistoryEntry> {
+  const buildId = `bld_${Date.now()}`;
+  const outDir = path.join(params.buildsRoot, params.projectId, buildId);
+  const safeName = (params.projectName || 'Game').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const pakFileName = `zzz_QartuGame_${safeName}_${params.targetLang}_P.pak`;
+  const pakOutPath = path.join(outDir, pakFileName);
+
+  const translatedCount = params.entries.filter((e) => e.translatedText.trim().length > 0).length;
+  const textCoveragePct =
+    params.entries.length > 0 ? Math.round((translatedCount / params.entries.length) * 100) : 0;
+
+  const locresBin = Buffer.from(
+    writeLocresCompactV1(
+      params.entries.map((e) => ({
+        namespace: e.namespace || 'Default',
+        key: e.sourceKey,
+        sourceStringHash: e.sourceHash ?? 0,
+        value: e.translatedText.trim() || e.sourceText,
+      })),
+    ),
+  );
+
+  if (params.dryRun) {
+    return {
+      id: buildId,
+      projectId: params.projectId,
+      version: '1.0.0',
+      builtAt: new Date().toISOString(),
+      outputPath: pakOutPath,
+      sizeBytes: locresBin.byteLength,
+      dryRun: true,
+      textCoveragePct,
+      fontCoveragePct: null,
+      audioCoveragePct: null,
+      status: 'warning',
+      filesCreated: [pakFileName],
+      warnings: ['Dry Run mode: .locres compiled in memory; RePak archive creation skipped.'],
+      outputFormat: 'pak',
+    };
+  }
+
+  const stageRoot = path.join(outDir, 'stage');
+  const locresStagePath = path.join(stageRoot, 'Content', 'Localization', 'Game', params.targetLang, 'Game.locres');
+  fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
+  fs.writeFileSync(locresStagePath, locresBin);
+
+  const packRes = await packArchive({
+    inputDir: stageRoot,
+    outputPakPath: pakOutPath,
+    toolsDir: params.toolsDir,
+    mountPoint: '../../../',
+    jobId: `pack_${buildId}`,
+    spawnEnv: params.spawnEnv,
+  });
+
+  if (!packRes.ok) {
+    throw new Error(
+      packRes.error ||
+        'RePak could not pack the mod .pak archive. Install RePak in Tools / Dependencies or build a loose .locres patch instead.',
+    );
+  }
+
+  const pakSize = fs.statSync(pakOutPath).size;
+  const manifest = {
+    buildId,
+    projectId: params.projectId,
+    format: 'pak',
+    fileName: pakFileName,
+    sizeBytes: pakSize,
+    sha256: sha256File(pakOutPath),
+    stagedFiles: [`Content/Localization/Game/${params.targetLang}/Game.locres`],
+    createdAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(path.join(outDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+
+  return {
+    id: buildId,
+    projectId: params.projectId,
+    version: '1.0.0',
+    builtAt: new Date().toISOString(),
+    outputPath: pakOutPath,
+    sizeBytes: pakSize,
+    dryRun: false,
+    textCoveragePct,
+    fontCoveragePct: null,
+    audioCoveragePct: null,
+    status: 'success',
+    filesCreated: [pakFileName],
+    warnings: [],
+    outputFormat: 'pak',
   };
 }
 

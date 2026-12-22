@@ -26,6 +26,8 @@ const api: ElectronQartuAPI = {
     ipcRenderer.invoke('game:scanDirectory', projectId, gameDir, aesKey) as ReturnType<ElectronQartuAPI['scanGameDirectory']>,
   extractAssetsFromGame: (projectId, gameDir, relativePaths) =>
     ipcRenderer.invoke('game:extractAssets', projectId, gameDir, relativePaths) as ReturnType<ElectronQartuAPI['extractAssetsFromGame']>,
+  autoAnalyzeAndExtractGame: (params) =>
+    ipcRenderer.invoke('game:autoAnalyzeAndExtract', params) as ReturnType<ElectronQartuAPI['autoAnalyzeAndExtractGame']>,
   inspectFontFile: (fontPath, projectTexts) =>
     ipcRenderer.invoke('font:inspectFile', fontPath, projectTexts) as ReturnType<ElectronQartuAPI['inspectFontFile']>,
   onScanProgress: (callback: (progress: ScanProgressEvent) => void) => {
@@ -103,6 +105,8 @@ const api: ElectronQartuAPI = {
   packArchive: (params) =>
     ipcRenderer.invoke('archive:pack', params) as ReturnType<ElectronQartuAPI['packArchive']>,
   cancelArchiveJob: (jobId) => ipcRenderer.invoke('archive:cancel', jobId) as Promise<boolean>,
+  comparePakArchives: (params) =>
+    ipcRenderer.invoke('archive:compare', params) as ReturnType<ElectronQartuAPI['comparePakArchives']>,
   onArchiveProgress: (callback: (event: ArchiveProgressEvent) => void) => {
     const listener = (_event: unknown, payload: unknown) => callback(payload as ArchiveProgressEvent);
     ipcRenderer.on('archive:progress', listener);
@@ -119,8 +123,8 @@ const api: ElectronQartuAPI = {
     ipcRenderer.invoke('oodle:testArchive', archivePath, aesKey) as ReturnType<ElectronQartuAPI['oodleTestArchive']>,
   runUnrealLocres: (params) =>
     ipcRenderer.invoke('tool:unreallocres', params) as ReturnType<ElectronQartuAPI['runUnrealLocres']>,
-  runUAssetLocalize: (params) =>
-    ipcRenderer.invoke('tool:uassetlocalize', params) as ReturnType<ElectronQartuAPI['runUAssetLocalize']>,
+  runUeHelper: (params) =>
+    ipcRenderer.invoke('tool:uehelper', params) as ReturnType<ElectronQartuAPI['runUeHelper']>,
   runFfmpegConvert: (params) =>
     ipcRenderer.invoke('tool:ffmpeg', params) as ReturnType<ElectronQartuAPI['runFfmpegConvert']>,
   showItemInFolder: (targetPath) => ipcRenderer.invoke('shell:showItemInFolder', targetPath) as Promise<boolean>,
@@ -140,16 +144,62 @@ const api: ElectronQartuAPI = {
   dbDeleteProject: (projectId) => ipcRenderer.invoke('db:deleteProject', projectId) as Promise<boolean>,
   dbGetEntries: (projectId) => ipcRenderer.invoke('db:getEntries', projectId) as Promise<TranslationEntry[]>,
   dbSaveEntries: (projectId, entries) => ipcRenderer.invoke('db:saveEntries', projectId, entries) as Promise<boolean>,
+  dbUpsertEntry: (projectId, entry) => ipcRenderer.invoke('db:upsertEntry', projectId, entry) as Promise<boolean>,
+  dbUpsertEntriesBatch: (projectId, entries) =>
+    ipcRenderer.invoke('db:upsertEntriesBatch', projectId, entries) as Promise<boolean>,
   dbGetGlossary: (projectId) => ipcRenderer.invoke('db:getGlossary', projectId) as Promise<GlossaryTerm[]>,
   dbSaveGlossary: (projectId, terms) => ipcRenderer.invoke('db:saveGlossary', projectId, terms) as Promise<boolean>,
   dbGetCharacters: (projectId) => ipcRenderer.invoke('db:getCharacters', projectId) as Promise<CharacterProfile[]>,
   dbSaveCharacters: (projectId, characters) => ipcRenderer.invoke('db:saveCharacters', projectId, characters) as Promise<boolean>,
   dbGetTm: () => ipcRenderer.invoke('db:getTm') as Promise<TranslationMemoryEntry[]>,
   dbSaveTm: (entries) => ipcRenderer.invoke('db:saveTm', entries) as Promise<boolean>,
+  dbGetFonts: (projectId) => ipcRenderer.invoke('db:getFonts', projectId) as ReturnType<ElectronQartuAPI['dbGetFonts']>,
+  dbSaveFonts: (projectId, fonts) => ipcRenderer.invoke('db:saveFonts', projectId, fonts) as Promise<boolean>,
+  dbGetAudioAssets: (projectId) =>
+    ipcRenderer.invoke('db:getAudioAssets', projectId) as ReturnType<ElectronQartuAPI['dbGetAudioAssets']>,
+  dbSaveAudioAssets: (projectId, assets) =>
+    ipcRenderer.invoke('db:saveAudioAssets', projectId, assets) as Promise<boolean>,
+  dbGetSubtitles: (projectId) =>
+    ipcRenderer.invoke('db:getSubtitles', projectId) as ReturnType<ElectronQartuAPI['dbGetSubtitles']>,
+  dbSaveSubtitles: (projectId, subtitles) =>
+    ipcRenderer.invoke('db:saveSubtitles', projectId, subtitles) as Promise<boolean>,
+  dbGetCheckpoint: (projectId) =>
+    ipcRenderer.invoke('db:getCheckpoint', projectId) as ReturnType<ElectronQartuAPI['dbGetCheckpoint']>,
+  dbSaveCheckpoint: (projectId, checkpoint) =>
+    ipcRenderer.invoke('db:saveCheckpoint', projectId, checkpoint) as Promise<boolean>,
+  dbClearCheckpoint: (projectId) => ipcRenderer.invoke('db:clearCheckpoint', projectId) as Promise<boolean>,
+  dbGetArtworkCache: (projectId) =>
+    ipcRenderer.invoke('db:getArtworkCache', projectId) as ReturnType<ElectronQartuAPI['dbGetArtworkCache']>,
+  dbSaveArtworkCache: (projectId, metadata) =>
+    ipcRenderer.invoke('db:saveArtworkCache', projectId, metadata) as Promise<boolean>,
+  artworkFetchAuto: (params) =>
+    ipcRenderer.invoke('artwork:fetchAuto', params) as ReturnType<ElectronQartuAPI['artworkFetchAuto']>,
+  artworkSearchCandidates: (params) =>
+    ipcRenderer.invoke('artwork:searchCandidates', params) as ReturnType<ElectronQartuAPI['artworkSearchCandidates']>,
+  artworkSelectCandidate: (params) =>
+    ipcRenderer.invoke('artwork:selectCandidate', params) as ReturnType<ElectronQartuAPI['artworkSelectCandidate']>,
+  artworkUploadCustom: (projectId) =>
+    ipcRenderer.invoke('artwork:uploadCustom', projectId) as ReturnType<ElectronQartuAPI['artworkUploadCustom']>,
+  artworkGetCached: (projectId) =>
+    ipcRenderer.invoke('artwork:getCached', projectId) as ReturnType<ElectronQartuAPI['artworkGetCached']>,
+  externalCredsGetStatus: () =>
+    ipcRenderer.invoke('externalCreds:getStatus') as ReturnType<ElectronQartuAPI['externalCredsGetStatus']>,
+  externalCredsSaveTwitch: (clientId, clientSecret) =>
+    ipcRenderer.invoke('externalCreds:saveTwitch', clientId, clientSecret) as ReturnType<
+      ElectronQartuAPI['externalCredsSaveTwitch']
+    >,
+  externalCredsSaveRawg: (apiKey) =>
+    ipcRenderer.invoke('externalCreds:saveRawg', apiKey) as ReturnType<ElectronQartuAPI['externalCredsSaveRawg']>,
+  externalCredsClear: () =>
+    ipcRenderer.invoke('externalCreds:clear') as ReturnType<ElectronQartuAPI['externalCredsClear']>,
+  externalCredsTest: () =>
+    ipcRenderer.invoke('externalCreds:test') as ReturnType<ElectronQartuAPI['externalCredsTest']>,
   dbGetBuilds: (projectId) => ipcRenderer.invoke('db:getBuilds', projectId) as ReturnType<ElectronQartuAPI['dbGetBuilds']>,
   dbGetRestorePoints: (projectId) => ipcRenderer.invoke('db:getRestorePoints', projectId) as ReturnType<ElectronQartuAPI['dbGetRestorePoints']>,
   dbGetLogs: (projectId) => ipcRenderer.invoke('db:getLogs', projectId) as ReturnType<ElectronQartuAPI['dbGetLogs']>,
   dbSaveLog: (log) => ipcRenderer.invoke('db:saveLog', log) as Promise<boolean>,
+  clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,
+  clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:writeText', text) as Promise<boolean>,
 };
 
 contextBridge.exposeInMainWorld('qartuAPI', api);

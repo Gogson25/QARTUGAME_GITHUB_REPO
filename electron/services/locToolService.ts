@@ -86,28 +86,110 @@ export async function runUnrealLocres(params: {
   return runCli(exePath, args, path.dirname(locres));
 }
 
-export async function runUAssetLocalize(params: {
+export interface UeHelperStringEntry {
+  id: string;
+  namespace: string;
+  key: string;
+  sourceText: string;
+  assetClass: string;
+  filePath: string;
+}
+
+export async function runUeHelper(params: {
   toolsDir: string;
-  mode: 'extract' | 'import';
+  mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font';
   inputPath: string;
-  outputPath: string;
+  outputPath?: string;
+  extraJsonPath?: string;
+  aesKey?: string;
 }): Promise<ToolRunResult> {
-  const exePath = getInstalledToolExecutable(params.toolsDir, 'uassetlocalize');
+  const exePath = getInstalledToolExecutable(params.toolsDir, 'uehelper');
   if (!exePath) {
     return {
       ok: false,
       stdout: '',
       stderr: '',
-      error: 'UAssetLocalize is not installed. Install it from Dependencies before processing cooked .uasset/.umap files.',
+      error: 'QartuUeHelper (CUE4Parse + UAssetAPI) is not installed or bundled in tools/uehelper.',
     };
   }
+
+  if (params.mode === 'version') {
+    return runCli(exePath, ['--version'], path.dirname(exePath));
+  }
+
   const input = path.resolve(params.inputPath);
-  const output = path.resolve(params.outputPath);
   if (!fs.existsSync(input)) {
     return { ok: false, stdout: '', stderr: '', error: `Input not found: ${input}` };
   }
-  const args = params.mode === 'extract' ? ['export', input, output] : ['import', input, output];
+
+  let args: string[];
+  switch (params.mode) {
+    case 'inspect-dir':
+      args = ['inspect-dir', input];
+      break;
+    case 'extract-strings':
+      if (!params.outputPath) return { ok: false, stdout: '', stderr: '', error: 'Missing outputJson path.' };
+      args = ['extract-strings', input, path.resolve(params.outputPath)];
+      break;
+    case 'import-strings':
+      if (!params.extraJsonPath || !params.outputPath) {
+        return { ok: false, stdout: '', stderr: '', error: 'Missing translations JSON or output path.' };
+      }
+      args = ['import-strings', input, path.resolve(params.extraJsonPath), path.resolve(params.outputPath)];
+      break;
+    case 'extract-pak-loc':
+      if (!params.outputPath) return { ok: false, stdout: '', stderr: '', error: 'Missing output directory.' };
+      args = ['extract-pak-loc', input, path.resolve(params.outputPath)];
+      if (params.aesKey?.trim()) {
+        args.push('--aes', params.aesKey.trim());
+      }
+      break;
+    case 'extract-font':
+      if (!params.outputPath) return { ok: false, stdout: '', stderr: '', error: 'Missing output font path.' };
+      args = ['extract-font', input, path.resolve(params.outputPath)];
+      break;
+    default:
+      return { ok: false, stdout: '', stderr: '', error: `Unsupported QartuUeHelper mode: ${String(params.mode)}` };
+  }
+
   return runCli(exePath, args, path.dirname(input));
+}
+
+export async function extractStringsWithUeHelper(params: {
+  toolsDir: string;
+  inputPath: string;
+  outputJsonPath: string;
+}): Promise<{ ok: boolean; entries: UeHelperStringEntry[]; warnings: string[]; error?: string }> {
+  const res = await runUeHelper({
+    toolsDir: params.toolsDir,
+    mode: 'extract-strings',
+    inputPath: params.inputPath,
+    outputPath: params.outputJsonPath,
+  });
+  if (!res.ok) {
+    return { ok: false, entries: [], warnings: [], error: res.error ?? 'QartuUeHelper extraction failed.' };
+  }
+  try {
+    if (!fs.existsSync(params.outputJsonPath)) {
+      return { ok: false, entries: [], warnings: [], error: 'QartuUeHelper did not produce output JSON.' };
+    }
+    const parsed = JSON.parse(fs.readFileSync(params.outputJsonPath, 'utf-8')) as {
+      entries?: UeHelperStringEntry[];
+      warnings?: string[];
+    };
+    return {
+      ok: true,
+      entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      entries: [],
+      warnings: [],
+      error: err instanceof Error ? err.message : 'Failed to parse QartuUeHelper JSON output.',
+    };
+  }
 }
 
 export async function runFfmpegConvert(params: {

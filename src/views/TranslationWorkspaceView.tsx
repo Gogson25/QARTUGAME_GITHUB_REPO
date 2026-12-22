@@ -38,7 +38,7 @@ import type {
 } from '../shared/types';
 import { MODE_LABELS, PROFILE_LABELS, STATUS_LABELS } from '../shared/i18n';
 import { buildLocalAIPrompt, findTranslationMemoryMatches } from '../shared/georgianQuality';
-import { buildContextAwareBatches } from '../shared/geminiPrompts';
+import { buildContextAwareBatches, DEFAULT_GEMINI_FALLBACK_ORDER } from '../shared/geminiPrompts';
 import {
   cancelGeminiRequest,
   countGeminiTokens,
@@ -53,6 +53,11 @@ import {
   triggerFileDownload,
 } from '../shared/fileFormats';
 import { parseCsvFull } from '../shared/parsers/textFormats';
+import {
+  buildContextMenuFromEvent,
+  EditorContextMenu,
+  type ContextMenuState,
+} from '../components/EditorContextMenu';
 
 interface TranslationWorkspaceViewProps {
   lang: InterfaceLang;
@@ -151,6 +156,13 @@ export function TranslationWorkspaceView({
     error: string;
     queueIds: string[];
   } | null>(null);
+  const [savedCheckpoint, setSavedCheckpoint] = useState<{
+    projectId: string;
+    remainingIds: string[];
+    completedCount: number;
+    totalCount: number;
+    activeModel: string;
+  } | null>(null);
   const [activeTokenCount, setActiveTokenCount] = useState<number | null>(null);
 
   const [undoStack, setUndoStack] = useState<Array<{ id: string; prev: string; next: string }>>([]);
@@ -173,6 +185,7 @@ export function TranslationWorkspaceView({
   const searchRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const glossaryImportRef = useRef<HTMLInputElement>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   useEffect(() => {
     setPage(1);
@@ -338,6 +351,60 @@ export function TranslationWorkspaceView({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!project?.id) {
+      setSavedCheckpoint(null);
+      return;
+    }
+    const loadCheckpoint = async () => {
+      if (isDesktop && window.qartuAPI?.dbGetCheckpoint) {
+        try {
+          const cp = await window.qartuAPI.dbGetCheckpoint(project.id);
+          if (!cancelled && cp && cp.queueIds?.length > 0) {
+            const completedSet = new Set(cp.completedIds ?? []);
+            const remainingIds = cp.queueIds.filter((id) => !completedSet.has(id));
+            if (remainingIds.length > 0) {
+              setSavedCheckpoint({
+                projectId: project.id,
+                remainingIds,
+                completedCount: completedSet.size,
+                totalCount: cp.queueIds.length,
+                activeModel: cp.activeModel,
+              });
+              return;
+            }
+          }
+        } catch {
+          // fall back to localStorage below
+        }
+      }
+      try {
+        const raw = localStorage.getItem(`qartugame_checkpoint_${project.id}`);
+        if (raw && !cancelled) {
+          const parsed = JSON.parse(raw) as {
+            projectId: string;
+            remainingIds: string[];
+            completedCount: number;
+            totalCount: number;
+            activeModel: string;
+          };
+          if (parsed.projectId === project.id && Array.isArray(parsed.remainingIds) && parsed.remainingIds.length > 0) {
+            setSavedCheckpoint(parsed);
+            return;
+          }
+        }
+      } catch {
+        // ignore corrupt checkpoint
+      }
+      if (!cancelled) setSavedCheckpoint(null);
+    };
+    void loadCheckpoint();
+    return () => {
+      cancelled = true;
+    };
+  }, [project?.id, isDesktop]);
+
   if (!project) {
     return (
       <div className="flex h-[calc(100vh-56px)] flex-col items-center justify-center p-8 text-center">
@@ -360,7 +427,52 @@ export function TranslationWorkspaceView({
     );
   }
 
-  const activeGeminiModel = settings.geminiModelId || 'gemini-helium';
+  const activeGeminiModel = settings.geminiModelId || 'gemini-3.8-flash';
+
+  const getOrderedFallbackModels = (primaryModel: string): string[] => {
+    if (settings.geminiFallbackPolicy !== 'fallback_to_backup') return [];
+    const list = settings.geminiFallbackOrder?.length
+      ? settings.geminiFallbackOrder
+      : DEFAULT_GEMINI_FALLBACK_ORDER;
+    const enabled = list.filter((m) => m.enabled).map((m) => m.id);
+    if (settings.geminiBackupModelId && !enabled.includes(settings.geminiBackupModelId)) {
+      enabled.push(settings.geminiBackupModelId);
+    }
+    return enabled.filter((id) => id !== primaryModel);
+  };
+
+  const persistBatchCheckpoint = (
+    projectId: string,
+    data: { remainingIds: string[]; completedCount: number; totalCount: number; activeModel: string } | null,
+  ) => {
+    try {
+      if (!data || data.remainingIds.length === 0) {
+        localStorage.removeItem(`qartugame_checkpoint_${projectId}`);
+        if (isDesktop && window.qartuAPI?.dbClearCheckpoint) {
+          void window.qartuAPI.dbClearCheckpoint(projectId);
+        }
+        setSavedCheckpoint(null);
+        return;
+      }
+      const next = { projectId, ...data };
+      localStorage.setItem(`qartugame_checkpoint_${projectId}`, JSON.stringify(next));
+      if (isDesktop && window.qartuAPI?.dbSaveCheckpoint) {
+        void window.qartuAPI.dbSaveCheckpoint(projectId, {
+          projectId,
+          jobId: activeJobIdRef.current || `batch_${Date.now()}`,
+          queueIds: data.remainingIds,
+          completedIds: [],
+          failedIds: [],
+          activeModel: data.activeModel,
+          paused: false,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      setSavedCheckpoint(next);
+    } catch {
+      // ignore storage failure
+    }
+  };
 
   const getApprovedExamples = () =>
     tmEntries
@@ -451,14 +563,23 @@ export function TranslationWorkspaceView({
   const translateEntriesWithGemini = async (
     batchEntries: TranslationEntry[],
     overrideModel?: string,
-  ): Promise<{ ok: boolean; error?: string; failedIds: string[]; modelUsed: string; translatedMap: Record<string, string> }> => {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    failedIds: string[];
+    modelUsed: string;
+    translatedMap: Record<string, string>;
+    fallbackNotice?: string;
+  }> => {
     const modelToUse = overrideModel || activeGeminiModel;
+    const fallbackModels = overrideModel ? [] : getOrderedFallbackModels(modelToUse);
     const jobId = `gem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     activeJobIdRef.current = jobId;
 
     const res = await runGeminiBatchTranslate({
       jobId,
       model: modelToUse,
+      fallbackModels,
       thinkingLevel: settings.geminiThinkingLevel,
       gameTitle: project.name,
       mode: translationMode,
@@ -490,13 +611,19 @@ export function TranslationWorkspaceView({
       }));
     }
 
+    const usedModel = res.model || modelToUse;
+    const fallbackNotice = res.fallbackLog?.length
+      ? res.fallbackLog.map((f) => (isKa ? f.reasonKa : f.reasonEn)).join(' ')
+      : undefined;
+
     if (!res.ok) {
       return {
         ok: false,
         error: res.error ?? 'Gemini translation failed.',
         failedIds: batchEntries.map((e) => e.id),
-        modelUsed: modelToUse,
+        modelUsed: usedModel,
         translatedMap: {},
+        fallbackNotice,
       };
     }
 
@@ -523,7 +650,7 @@ export function TranslationWorkspaceView({
         status: row.valid ? 'ai_draft' : 'error',
         translationSource: 'gemini',
         aiGenerated: true,
-        aiModel: modelToUse,
+        aiModel: usedModel,
       });
     }
 
@@ -531,7 +658,7 @@ export function TranslationWorkspaceView({
       onBatchUpdateEntries(updates);
     }
 
-    return { ok: true, failedIds, modelUsed: modelToUse, translatedMap };
+    return { ok: true, failedIds, modelUsed: usedModel, translatedMap, fallbackNotice };
   };
 
   const handleLocalAiTranslate = async (overrideModel?: string) => {
@@ -581,9 +708,11 @@ export function TranslationWorkspaceView({
       }
 
       setAiStatusMsg(
-        isKa
-          ? `Google Gemini (${res.modelUsed}) დრაფტი ჩასმულია.`
-          : `Google Gemini (${res.modelUsed}) draft inserted.`,
+        res.fallbackNotice
+          ? `${res.fallbackNotice} (${res.modelUsed})`
+          : isKa
+            ? `Google Gemini (${res.modelUsed}) დრაფტი ჩასმულია.`
+            : `Google Gemini (${res.modelUsed}) draft inserted.`,
       );
       setAiBusy(false);
 
@@ -684,48 +813,86 @@ export function TranslationWorkspaceView({
     setAiErrorMsg(null);
 
     if (settings.aiProvider === 'gemini') {
-      const targetModel = overrideModel || activeGeminiModel;
+      let currentModel = overrideModel || activeGeminiModel;
       const batches = buildContextAwareBatches(queue, settings.aiBatchSize || 12);
       const concurrency = Math.max(1, Math.min(4, settings.aiConcurrency || 1));
       const allFailed: string[] = [];
       let completed = 0;
+      let latestFallbackNotice: string | null = null;
 
       for (let i = 0; i < batches.length; i += concurrency) {
-        if (batchStopRef.current) break;
+        if (batchStopRef.current) {
+          const remainingIds = batches.slice(i).flat().map((e) => e.id);
+          persistBatchCheckpoint(project.id, {
+            remainingIds,
+            completedCount: completed,
+            totalCount: queue.length,
+            activeModel: currentModel,
+          });
+          break;
+        }
         while (batchPauseRef.current && !batchStopRef.current) {
           await new Promise((r) => setTimeout(r, 250));
         }
-        if (batchStopRef.current) break;
+        if (batchStopRef.current) {
+          const remainingIds = batches.slice(i).flat().map((e) => e.id);
+          persistBatchCheckpoint(project.id, {
+            remainingIds,
+            completedCount: completed,
+            totalCount: queue.length,
+            activeModel: currentModel,
+          });
+          break;
+        }
 
         const slice = batches.slice(i, i + concurrency);
         const batchResponses = await Promise.all(
-          slice.map((batch) => translateEntriesWithGemini(batch, targetModel)),
+          slice.map((batch) => translateEntriesWithGemini(batch, overrideModel ? currentModel : undefined)),
         );
 
         let fatalError: string | null = null;
         batchResponses.forEach((r, idx) => {
           allFailed.push(...r.failedIds);
+          if (r.fallbackNotice) latestFallbackNotice = r.fallbackNotice;
+          if (r.ok && r.modelUsed) currentModel = r.modelUsed;
           if (!r.ok && r.error) fatalError = r.error;
           completed += slice[idx].length;
         });
 
         setBatchDoneCount(Math.min(completed, queue.length));
         setFailedBatchIds([...allFailed]);
+        if (latestFallbackNotice) {
+          setAiStatusMsg(latestFallbackNotice);
+        }
+
+        const remainingIds = batches.slice(i + concurrency).flat().map((e) => e.id);
+        persistBatchCheckpoint(project.id, remainingIds.length > 0 ? {
+          remainingIds,
+          completedCount: Math.min(completed, queue.length),
+          totalCount: queue.length,
+          activeModel: currentModel,
+        } : null);
 
         if (fatalError && !batchStopRef.current) {
-          const remainingIds = batches.slice(i).flat().map((e) => e.id);
+          const retryIds = batches.slice(i).flat().map((e) => e.id);
+          persistBatchCheckpoint(project.id, {
+            remainingIds: retryIds,
+            completedCount: Math.min(completed, queue.length),
+            totalCount: queue.length,
+            activeModel: currentModel,
+          });
           setAiErrorMsg(fatalError);
           if (
             !overrideModel &&
             settings.geminiFallbackPolicy === 'ask' &&
             settings.geminiBackupModelId &&
-            settings.geminiBackupModelId !== targetModel
+            settings.geminiBackupModelId !== currentModel
           ) {
             setPendingFallback({
-              failedModel: targetModel,
+              failedModel: currentModel,
               backupModel: settings.geminiBackupModelId,
               error: fatalError,
-              queueIds: remainingIds,
+              queueIds: retryIds,
             });
           }
           break;
@@ -735,12 +902,15 @@ export function TranslationWorkspaceView({
       setBatchRunning(false);
       setBatchPaused(false);
       if (batchStopRef.current) {
-        setAiStatusMsg(isKa ? 'პაკეტური თარგმნა გაუქმდა.' : 'Batch translation cancelled.');
+        setAiStatusMsg(isKa ? 'პაკეტური თარგმნა გაჩერდა — პროგრესი შენახულია გასაგრძელებლად.' : 'Batch paused/cancelled — checkpoint saved to resume.');
       } else if (allFailed.length === 0) {
+        persistBatchCheckpoint(project.id, null);
         setAiStatusMsg(
-          isKa
-            ? `Gemini პაკეტური თარგმნა დასრულდა (${queue.length}).`
-            : `Gemini batch complete (${queue.length} strings).`,
+          latestFallbackNotice
+            ? `${latestFallbackNotice} · ${isKa ? `დასრულდა (${queue.length})` : `Completed (${queue.length})`}`
+            : isKa
+              ? `Gemini პაკეტური თარგმნა დასრულდა (${queue.length}).`
+              : `Gemini batch complete (${queue.length} strings).`,
         );
       }
       return;
@@ -886,6 +1056,29 @@ export function TranslationWorkspaceView({
     });
   };
 
+  const handleContextMenuEntryAction = (
+    action: 'copy_original' | 'copy_translation' | 'paste_translation' | 'clear_translation',
+    entry: TranslationEntry,
+    clipboardText?: string,
+  ) => {
+    if (action === 'copy_original') {
+      setAiStatusMsg(isKa ? 'ორიგინალი ტექსტი დაკოპირდა.' : 'Original text copied.');
+      return;
+    }
+    if (action === 'copy_translation') {
+      setAiStatusMsg(isKa ? 'ქართული თარგმანი დაკოპირდა.' : 'Georgian translation copied.');
+      return;
+    }
+    if (action === 'paste_translation' && typeof clipboardText === 'string') {
+      applyEditedText(entry, clipboardText, 'manual');
+      setAiStatusMsg(isKa ? 'ბუფერიდან ჩაისვა თარგმანში.' : 'Pasted clipboard text into translation.');
+      return;
+    }
+    if (action === 'clear_translation') {
+      applyEditedText(entry, '', 'manual');
+    }
+  };
+
   return (
     <div className="flex h-[calc(100vh-56px)] flex-col overflow-hidden">
       {/* Toolbar */}
@@ -985,6 +1178,29 @@ export function TranslationWorkspaceView({
             </div>
           )}
 
+          {savedCheckpoint && !batchRunning && (
+            <div className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200">
+              <span>
+                {isKa
+                  ? `დარჩენილია ${savedCheckpoint.remainingIds.length} სტრიქონი`
+                  : `${savedCheckpoint.remainingIds.length} pending`}
+              </span>
+              <button
+                onClick={() => void handleStartBatch(savedCheckpoint.remainingIds)}
+                className="font-semibold text-[#38BDF8] hover:underline"
+              >
+                {isKa ? 'გაგრძელება' : 'Resume'}
+              </button>
+              <button
+                onClick={() => persistBatchCheckpoint(project.id, null)}
+                className="text-slate-400 hover:text-white"
+                aria-label="Discard checkpoint"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {failedBatchIds.length > 0 && !batchRunning && (
             <button
               onClick={() => void handleStartBatch(failedBatchIds)}
@@ -1047,13 +1263,32 @@ export function TranslationWorkspaceView({
               <span className="font-mono">{activeEntry.sourceKey} · {activeIndex + 1} / {filteredEntries.length}</span>
               <span>{activeEntry.speaker ?? activeEntry.category}</span>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-6 text-lg leading-relaxed text-slate-100">
+            <div
+              onContextMenu={(ev) =>
+                setContextMenu(
+                  buildContextMenuFromEvent(ev, {
+                    entry: activeEntry,
+                    readOnlyText: activeEntry.sourceText,
+                  }),
+                )
+              }
+              className="rounded-xl border border-[#212C42] bg-[#111724] p-6 text-lg leading-relaxed text-slate-100 select-text"
+            >
               {activeEntry.sourceText}
             </div>
             <textarea
               rows={5}
               value={activeEntry.translatedText}
-              onChange={(e) => onUpdateEntry(activeEntry.id, { translatedText: e.target.value, status: 'translated', translationSource: 'manual' })}
+              onChange={(e) => applyEditedText(activeEntry, e.target.value, 'manual')}
+              onContextMenu={(ev) =>
+                setContextMenu(
+                  buildContextMenuFromEvent(ev, {
+                    entry: activeEntry,
+                    isTranslationField: true,
+                    onApplyValue: (nextVal) => applyEditedText(activeEntry, nextVal, 'manual'),
+                  }),
+                )
+              }
               placeholder={isKa ? 'ჩაწერე ქართული თარგმანი…' : 'Enter Georgian translation…'}
               className="w-full rounded-xl border border-[#2E3D5A] bg-[#0E131F] p-5 text-lg leading-relaxed text-white focus:border-[#38BDF8] focus:outline-none"
             />
@@ -1099,6 +1334,7 @@ export function TranslationWorkspaceView({
                 ref={searchRef}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                 placeholder={isKa ? 'ძებნა…' : 'Search…'}
                 className="w-56 rounded border border-[#232F46] bg-[#0B0F17] px-2.5 py-1 text-xs text-white"
               />
@@ -1113,6 +1349,7 @@ export function TranslationWorkspaceView({
                   <input
                     value={replaceQuery}
                     onChange={(e) => setReplaceQuery(e.target.value)}
+                    onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                     placeholder={isKa ? 'ჩანაცვლება…' : 'Replace with…'}
                     className="w-40 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white"
                   />
@@ -1188,17 +1425,32 @@ export function TranslationWorkspaceView({
                       <td className="px-3 py-2 font-mono text-[11px] text-slate-400 break-all">{entry.sourceKey}</td>
                       <td className="px-3 py-2 text-[11px] text-slate-400">{entry.speaker ?? '—'}</td>
                       <td className="px-3 py-2 text-[11px] text-slate-500 capitalize">{entry.category}</td>
-                      <td className="px-3 py-2 text-slate-200 whitespace-pre-wrap">{entry.sourceText}</td>
+                      <td
+                        onContextMenu={(ev) =>
+                          setContextMenu(
+                            buildContextMenuFromEvent(ev, {
+                              entry,
+                              readOnlyText: entry.sourceText,
+                            }),
+                          )
+                        }
+                        className="px-3 py-2 text-slate-200 whitespace-pre-wrap select-text"
+                      >
+                        {entry.sourceText}
+                      </td>
                       <td className="px-3 py-2">
                         <textarea
                           rows={2}
                           value={entry.translatedText}
-                          onChange={(e) =>
-                            onUpdateEntry(entry.id, {
-                              translatedText: e.target.value,
-                              status: e.target.value.trim() ? 'translated' : 'untranslated',
-                              translationSource: 'manual',
-                            })
+                          onChange={(e) => applyEditedText(entry, e.target.value, 'manual')}
+                          onContextMenu={(ev) =>
+                            setContextMenu(
+                              buildContextMenuFromEvent(ev, {
+                                entry,
+                                isTranslationField: true,
+                                onApplyValue: (nextVal) => applyEditedText(entry, nextVal, 'manual'),
+                              }),
+                            )
                           }
                           className="w-full rounded border border-[#232F46] bg-[#0E131F] px-2 py-1 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
                         />
@@ -1226,6 +1478,7 @@ export function TranslationWorkspaceView({
                   ref={searchRef}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                   placeholder={isKa ? 'ძებნა (Ctrl+F)' : 'Search (Ctrl+F)'}
                   className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] py-1.5 pl-8 pr-2.5 text-xs text-white placeholder:text-slate-500 focus:border-[#38BDF8] focus:outline-none"
                 />
@@ -1242,6 +1495,7 @@ export function TranslationWorkspaceView({
                   <input
                     value={replaceQuery}
                     onChange={(e) => setReplaceQuery(e.target.value)}
+                    onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                     placeholder={isKa ? 'რით ჩანაცვლდეს' : 'Replace with'}
                     className="w-full rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
                   />
@@ -1405,7 +1659,17 @@ export function TranslationWorkspaceView({
                     </button>
                   </div>
 
-                  <div className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-3 text-sm leading-relaxed text-slate-100 whitespace-pre-wrap">
+                  <div
+                    onContextMenu={(ev) =>
+                      setContextMenu(
+                        buildContextMenuFromEvent(ev, {
+                          entry: activeEntry,
+                          readOnlyText: activeEntry.sourceText,
+                        }),
+                      )
+                    }
+                    className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-3 text-sm leading-relaxed text-slate-100 whitespace-pre-wrap select-text"
+                  >
                     {activeEntry.sourceText}
                   </div>
 
@@ -1445,6 +1709,15 @@ export function TranslationWorkspaceView({
                     rows={4}
                     value={activeEntry.translatedText}
                     onChange={(e) => applyEditedText(activeEntry, e.target.value, 'manual')}
+                    onContextMenu={(ev) =>
+                      setContextMenu(
+                        buildContextMenuFromEvent(ev, {
+                          entry: activeEntry,
+                          isTranslationField: true,
+                          onApplyValue: (nextVal) => applyEditedText(activeEntry, nextVal, 'manual'),
+                        }),
+                      )
+                    }
                     placeholder={isKa ? 'ქართული თარგმანი…' : 'Georgian translation…'}
                     className="w-full rounded-lg border border-[#2E3D5A] bg-[#0B0F17] p-3 text-sm leading-relaxed text-white focus:border-[#38BDF8] focus:outline-none"
                   />
@@ -1563,6 +1836,13 @@ export function TranslationWorkspaceView({
                   <input
                     value={activeEntry.notes}
                     onChange={(e) => onUpdateEntry(activeEntry.id, { notes: e.target.value })}
+                    onContextMenu={(ev) =>
+                      setContextMenu(
+                        buildContextMenuFromEvent(ev, {
+                          onApplyValue: (nextVal) => onUpdateEntry(activeEntry.id, { notes: nextVal }),
+                        }),
+                      )
+                    }
                     placeholder={isKa ? 'მთარგმნელის შენიშვნა…' : 'Translator notes…'}
                     className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-200 focus:border-[#38BDF8] focus:outline-none"
                   />
@@ -1755,12 +2035,14 @@ export function TranslationWorkspaceView({
                         <input
                           value={newSourceTerm}
                           onChange={(e) => setNewSourceTerm(e.target.value)}
+                          onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                           placeholder="EN"
                           className="w-1/2 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white"
                         />
                         <input
                           value={newTargetTerm}
                           onChange={(e) => setNewTargetTerm(e.target.value)}
+                          onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                           placeholder="ქართული"
                           className="w-1/2 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white"
                         />
@@ -1942,6 +2224,17 @@ export function TranslationWorkspaceView({
           </div>
         </div>
       )}
+
+      <EditorContextMenu
+        lang={lang}
+        menu={contextMenu}
+        canCustomUndo={undoStack.length > 0}
+        canCustomRedo={redoStack.length > 0}
+        onCustomUndo={handleUndo}
+        onCustomRedo={handleRedo}
+        onEntryAction={handleContextMenuEntryAction}
+        onClose={() => setContextMenu(null)}
+      />
     </div>
   );
 }

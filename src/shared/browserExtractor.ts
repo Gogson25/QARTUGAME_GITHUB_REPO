@@ -432,11 +432,11 @@ export async function analyzeAndExtractFileList(
           false,
           'partial',
           undefined,
-          'Cooked Unreal binary asset — extract strings with UAssetLocalize (never sent raw to Gemini).',
+          'Cooked Unreal binary asset — extract strings with QartuUeHelper (CUE4Parse + UAssetAPI, never sent raw to Gemini).',
           {
             resourceType: 'UNREAL_ASSET',
             diagnosticReason:
-              'Cooked Unreal binary asset (.uasset/.uexp/.umap). Requires UAssetLocalize in the desktop app.',
+              'Cooked Unreal binary asset (.uasset/.uexp/.umap). Requires QartuUeHelper (CUE4Parse + UAssetAPI) in the desktop app.',
           },
         );
       } else if (ext === '.wav' || ext === '.ogg') {

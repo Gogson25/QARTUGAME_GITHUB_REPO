@@ -122,16 +122,111 @@ export function FontsView({
     }
   };
 
+  const [inspectStatus, setInspectStatus] = useState<string | null>(null);
+
+  const registerInspectedAsset = (fileName: string, internalPath: string, sizeBytes: number, inspection: FontInspectionResult) => {
+    const newId = `custom-${Date.now()}`;
+    const family =
+      inspection.familyName && inspection.familyName !== 'Unknown Family'
+        ? inspection.familyName
+        : fileName.replace(/\.(ttf|otf|ufont|uasset)$/i, '');
+
+    const newRep: ReplacementFont = {
+      id: newId,
+      name: family,
+      familyCss: `"Noto Sans Georgian", sans-serif`,
+      weightRange: inspection.subfamilyName || 'Regular',
+      styleType: 'sans',
+      license: inspection.license || 'User-provided file (verify redistribution rights)',
+      redistributable: false,
+      bundled: false,
+      supportedRanges: inspection.ranges.map((r) => `${r.range} (${r.coveragePct}%)`),
+      georgianCoveragePct: inspection.overallGeorgianPct,
+      sourceUrl: '',
+      notesKa: `ბინარული SFNT ანალიზი: ${inspection.totalGlyphCount} გლიფი · მხედრული ${inspection.mkhedruliComplete ? 'სრული' : 'არასრული'} · მთავრული ${inspection.mtavruliComplete ? 'სრული' : 'არასრული'}.`,
+      notesEn: `Binary SFNT scan: ${inspection.totalGlyphCount} glyphs · Mkhedruli ${inspection.mkhedruliComplete ? 'complete' : 'incomplete'} · Mtavruli ${inspection.mtavruliComplete ? 'complete' : 'incomplete'}.`,
+      inspection,
+    };
+    setCustomFonts((prev) => [newRep, ...prev]);
+
+    if (project) {
+      const basic = inspection.ranges.find((r) => r.id === 'basic');
+      const lower = fileName.toLowerCase();
+      const format: GameFontAsset['format'] = lower.endsWith('.otf')
+        ? 'otf'
+        : lower.endsWith('.ufont')
+          ? 'ufont'
+          : lower.endsWith('.uasset')
+            ? 'uasset'
+            : 'ttf';
+      const asset: GameFontAsset = {
+        id: `fnt_${Date.now()}`,
+        projectId: project.id,
+        name: fileName,
+        internalPath,
+        format,
+        sizeBytes,
+        usedInGame: true,
+        hasGeorgianGlyphs: inspection.mkhedruliComplete,
+        georgianCoveragePct: inspection.overallGeorgianPct,
+        missingCharsSample: basic ? basic.missingChars.slice(0, 16) : [],
+        status: inspection.valid ? (inspection.mkhedruliComplete ? 'validated' : 'needs_replacement') : 'unsupported',
+        inspection,
+      };
+      onAddFontAsset(asset);
+      setSelectedFontId(asset.id);
+    }
+  };
+
   const handleDesktopInspect = async () => {
     if (!isDesktop || !window.qartuAPI) return;
     setInspectError(null);
-    const paths = await window.qartuAPI.selectFiles([{ name: 'Fonts', extensions: ['ttf', 'otf'] }]);
-    if (!paths[0]) return;
-    const inspection = await window.qartuAPI.inspectFontFile(paths[0], projectTexts);
+    setInspectStatus(null);
+    const paths = await window.qartuAPI.selectFiles([
+      { name: 'Game & Desktop Fonts', extensions: ['ttf', 'otf', 'ufont', 'uasset'] },
+    ]);
+    const picked = paths[0];
+    if (!picked) return;
+
+    const lower = picked.toLowerCase();
+    let targetFontPath = picked;
+    if (lower.endsWith('.ufont') || lower.endsWith('.uasset')) {
+      const toolsRoot = await window.qartuAPI.getToolsDirectory();
+      const baseName = picked.split(/[\\/]/).pop()?.replace(/\.(ufont|uasset)$/i, '') || `font_${Date.now()}`;
+      const sep = toolsRoot.includes('\\') ? '\\' : '/';
+      const extractedOut = `${toolsRoot}${sep}extracted-fonts${sep}${baseName}_${Date.now()}.ttf`;
+      const extractRes = await window.qartuAPI.runUeHelper({
+        mode: 'extract-font',
+        inputPath: picked,
+        outputPath: extractedOut,
+        jobId: `font_extract_${Date.now()}`,
+      });
+      if (!extractRes.ok) {
+        setInspectError(
+          extractRes.error ||
+            (isKa
+              ? 'QartuUeHelper-ით .ufont-იდან SFNT ფონტის ამოღება ვერ მოხერხდა.'
+              : 'Could not extract embedded SFNT font from .ufont container via QartuUeHelper.'),
+        );
+        return;
+      }
+      targetFontPath = extractedOut;
+      setInspectStatus(
+        isKa
+          ? `ამოღებულია .ttf ფაილი: ${extractedOut}`
+          : `Extracted embedded SFNT font to: ${extractedOut}`,
+      );
+    }
+
+    const inspection = await window.qartuAPI.inspectFontFile(targetFontPath, projectTexts);
     setLastInspection(inspection);
     if (!inspection.valid) {
       setInspectError(inspection.error ?? 'Invalid font file');
+      return;
     }
+
+    const fileName = picked.split(/[\\/]/).pop() || 'font.ttf';
+    registerInspectedAsset(fileName, picked, inspection.totalGlyphCount * 128, inspection);
   };
 
   return (
@@ -142,8 +237,8 @@ export function FontsView({
           <p className="mt-1 text-xs text-slate-400">
             {project ? `${project.name} · ` : ''}
             {isKa
-              ? 'კითხულობს რეალურ .ttf/.otf SFNT cmap (Format 4/12) ცხრილებს ქართული დიაპაზონებისთვის.'
-              : 'Reads real .ttf/.otf SFNT cmap (Format 4/12) tables across all Georgian Unicode ranges.'}
+              ? 'კითხულობს რეალურ .ttf/.otf/.ufont SFNT cmap (Format 4/12) ცხრილებს ქართული დიაპაზონებისთვის.'
+              : 'Reads real .ttf/.otf/.ufont SFNT cmap (Format 4/12) tables across all Georgian Unicode ranges.'}
           </p>
         </div>
 
@@ -153,7 +248,7 @@ export function FontsView({
               onClick={() => void handleDesktopInspect()}
               className="rounded-lg border border-[#2E3D5A] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033]"
             >
-              {isKa ? 'დისკიდან შემოწმება' : 'Inspect From Disk'}
+              {isKa ? 'დისკიდან შემოწმება (.ttf/.otf/.ufont)' : 'Inspect From Disk (.ttf/.otf/.ufont)'}
             </button>
           )}
           <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]">
@@ -163,6 +258,12 @@ export function FontsView({
           </label>
         </div>
       </div>
+
+      {inspectStatus && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+          {inspectStatus}
+        </div>
+      )}
 
       {inspectError && (
         <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">

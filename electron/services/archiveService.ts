@@ -9,8 +9,11 @@ import type {
   ArchiveInspectionStatus,
   ArchiveProgressEvent,
   ArchiveToolCapabilities,
+  AssetCategory,
   DiskSpaceInfo,
   OodleConfigState,
+  PakComparisonResult,
+  PakDiffEntry,
   RepakArchiveTestResult,
   ResourceType,
 } from '../../src/shared/types.js';
@@ -1280,4 +1283,175 @@ export async function testRepakWithArchive(params: {
 }
 
 export { getDefaultOodleState };
+
+function toAssetCategoryFromResource(resourceType?: ResourceType, ext?: string): AssetCategory {
+  if (ext === '.srt' || ext === '.vtt') return 'subtitle';
+  switch (resourceType) {
+    case 'LOCALIZATION_RESOURCE':
+    case 'TEXT_RESOURCE':
+    case 'UNREAL_ASSET':
+      return 'text';
+    case 'FONT_RESOURCE':
+      return 'font';
+    case 'AUDIO_RESOURCE':
+      return 'audio';
+    case 'PAK_ARCHIVE':
+    case 'IOSTORE_CONTAINER':
+      return 'archive';
+    default:
+      return 'other';
+  }
+}
+
+function isLocalizationDiffCandidate(entry: PakDiffEntry): boolean {
+  const lower = entry.path.toLowerCase();
+  if (entry.resourceType === 'LOCALIZATION_RESOURCE') return true;
+  if (entry.category === 'subtitle') return true;
+  if (entry.resourceType === 'TEXT_RESOURCE') {
+    return (
+      lower.includes('local') ||
+      lower.includes('dialog') ||
+      lower.includes('subtit') ||
+      lower.includes('string') ||
+      lower.includes('text')
+    );
+  }
+  if (entry.resourceType === 'UNREAL_ASSET') {
+    return (
+      lower.includes('/localization/') ||
+      lower.includes('stringtable') ||
+      lower.includes('datatable') ||
+      lower.includes('dialogue') ||
+      lower.includes('subtitle')
+    );
+  }
+  return false;
+}
+
+export function computePakEntryDiff(
+  entriesA: ArchiveEntry[],
+  entriesB: ArchiveEntry[],
+  archiveA: ArchiveInfo,
+  archiveB: ArchiveInfo,
+  warnings: string[] = [],
+): PakComparisonResult {
+  const mapA = new Map<string, ArchiveEntry>();
+  for (const a of entriesA) {
+    mapA.set(a.path.replace(/\\/g, '/').toLowerCase(), a);
+  }
+  const mapB = new Map<string, ArchiveEntry>();
+  for (const b of entriesB) {
+    mapB.set(b.path.replace(/\\/g, '/').toLowerCase(), b);
+  }
+
+  const added: PakDiffEntry[] = [];
+  const replaced: PakDiffEntry[] = [];
+  const baseOnlyAll: PakDiffEntry[] = [];
+
+  for (const [key, entryB] of mapB.entries()) {
+    const entryA = mapA.get(key);
+    const category = toAssetCategoryFromResource(entryB.resourceType, entryB.extension);
+    if (entryA) {
+      replaced.push({
+        path: entryB.path,
+        name: entryB.name,
+        directory: entryB.directory,
+        status: 'replaced',
+        category,
+        resourceType: entryB.resourceType,
+        sizeA: entryA.uncompressedSizeBytes ?? entryA.sizeBytes,
+        sizeB: entryB.uncompressedSizeBytes ?? entryB.sizeBytes,
+        compressedA: entryA.compressed,
+        compressedB: entryB.compressed,
+      });
+    } else {
+      added.push({
+        path: entryB.path,
+        name: entryB.name,
+        directory: entryB.directory,
+        status: 'added',
+        category,
+        resourceType: entryB.resourceType,
+        sizeB: entryB.uncompressedSizeBytes ?? entryB.sizeBytes,
+        compressedB: entryB.compressed,
+      });
+    }
+  }
+
+  for (const [key, entryA] of mapA.entries()) {
+    if (!mapB.has(key)) {
+      baseOnlyAll.push({
+        path: entryA.path,
+        name: entryA.name,
+        directory: entryA.directory,
+        status: 'unchanged',
+        category: toAssetCategoryFromResource(entryA.resourceType, entryA.extension),
+        resourceType: entryA.resourceType,
+        sizeA: entryA.uncompressedSizeBytes ?? entryA.sizeBytes,
+        compressedA: entryA.compressed,
+      });
+    }
+  }
+
+  const modEntries = [...added, ...replaced];
+  const localizationFiles = modEntries.filter(isLocalizationDiffCandidate);
+  const fontFiles = modEntries.filter((e) => e.category === 'font');
+  const audioFiles = modEntries.filter((e) => e.category === 'audio');
+
+  // Sort baseOnly prioritizing localization/font/text files, capped for safe IPC serialization
+  baseOnlyAll.sort((a, b) => {
+    const aLoc = isLocalizationDiffCandidate(a) || a.category === 'font' ? 0 : 1;
+    const bLoc = isLocalizationDiffCandidate(b) || b.category === 'font' ? 0 : 1;
+    if (aLoc !== bLoc) return aLoc - bLoc;
+    return a.path.localeCompare(b.path);
+  });
+
+  return {
+    archiveA,
+    archiveB,
+    totalEntriesA: entriesA.length,
+    totalEntriesB: entriesB.length,
+    added,
+    replaced,
+    baseOnly: baseOnlyAll.slice(0, 2000),
+    unchangedCount: baseOnlyAll.length,
+    localizationFiles,
+    fontFiles,
+    audioFiles,
+    warnings,
+  };
+}
+
+export async function comparePakArchives(params: {
+  archivePathA: string;
+  archivePathB: string;
+  toolsDir: string;
+  aesKeyA?: string;
+  aesKeyB?: string;
+  jobId?: string;
+  spawnEnv?: NodeJS.ProcessEnv;
+  oodleState?: OodleConfigState;
+}): Promise<PakComparisonResult> {
+  const baseJob = params.jobId ?? `cmp_${Date.now()}`;
+  const resA = await listArchiveEntries(
+    params.archivePathA,
+    params.toolsDir,
+    `${baseJob}_a`,
+    undefined,
+    params.aesKeyA,
+    { spawnEnv: params.spawnEnv, oodleState: params.oodleState },
+  );
+  const resB = await listArchiveEntries(
+    params.archivePathB,
+    params.toolsDir,
+    `${baseJob}_b`,
+    undefined,
+    params.aesKeyB,
+    { spawnEnv: params.spawnEnv, oodleState: params.oodleState },
+  );
+
+  const warnings = [...resA.info.warnings, ...resB.info.warnings];
+  return computePakEntryDiff(resA.entries, resB.entries, resA.info, resB.info, warnings);
+}
+
 

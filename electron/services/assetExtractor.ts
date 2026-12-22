@@ -280,7 +280,7 @@ export function extractAssetsFromDisk(
         });
       } else if (ext === '.pak' || ext === '.utoc' || ext === '.ucas' || ext === '.uasset' || ext === '.uexp' || ext === '.umap') {
         warnings.push(
-          `${fileName}: binary container requires verified RePak/Retoc/UAssetLocalize CLI adapter in Tools to unpack.`,
+          `${fileName}: binary container requires RePak/Retoc or QartuUeHelper (CUE4Parse + UAssetAPI) to extract localization strings.`,
         );
       }
     } catch (err) {

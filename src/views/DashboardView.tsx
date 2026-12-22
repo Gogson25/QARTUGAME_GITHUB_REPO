@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Download, FolderOpen, FolderPlus, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, Download, FolderOpen, FolderPlus, Image as ImageIcon, ShieldCheck, Sparkles } from 'lucide-react';
 import type { GameProject, InterfaceLang, NavSection } from '../shared/types';
 import { PROJECT_STATUS_LABELS, t } from '../shared/i18n';
 import { HERO_BACKDROP_URL } from '../data/catalog';
 import { CoverImage } from '../components/CoverImage';
+import { ArtworkPickerModal } from '../components/ArtworkPickerModal';
 import { buildNotReadyRelease, type WindowsReleaseInfo } from '../shared/releaseConfig';
 
 interface DashboardViewProps {
@@ -12,6 +13,7 @@ interface DashboardViewProps {
   projects: GameProject[];
   activeProjectId: string;
   onSelectProject: (id: string) => void;
+  onUpdateProjectCover: (projectId: string, coverUrl: string, steamAppId?: string) => void;
   onNavigate: (section: NavSection) => void;
   onOpenWizard: () => void;
 }
@@ -27,11 +29,13 @@ export function DashboardView({
   projects,
   activeProjectId,
   onSelectProject,
+  onUpdateProjectCover,
   onNavigate,
   onOpenWizard,
 }: DashboardViewProps) {
   const isKa = lang === 'ka';
   const [release, setRelease] = useState<WindowsReleaseInfo | null>(null);
+  const [coverPickerProject, setCoverPickerProject] = useState<GameProject | null>(null);
 
   useEffect(() => {
     if (isDesktop) return;
@@ -250,7 +254,19 @@ export function DashboardView({
                       title={project.name}
                       className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#111724] via-transparent to-transparent" />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#111724] via-transparent to-transparent" />
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setCoverPickerProject(project);
+                      }}
+                      title={isKa ? 'ოფიციალური ქავერის შეცვლა / ძებნა' : 'Fetch / Change Official Cover'}
+                      className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-md border border-[#2E3D5A] bg-[#0B0F17]/85 px-2 py-1 text-[10px] font-medium text-slate-200 backdrop-blur-sm hover:border-[#38BDF8] hover:text-[#38BDF8]"
+                    >
+                      <ImageIcon className="h-3 w-3" />
+                      <span>{isKa ? 'ქავერი' : 'Cover'}</span>
+                    </button>
                   </div>
 
                   <div className="flex flex-1 flex-col justify-between p-5">
@@ -292,6 +308,15 @@ export function DashboardView({
           </div>
         )}
       </section>
+
+      <ArtworkPickerModal
+        open={Boolean(coverPickerProject)}
+        lang={lang}
+        isDesktop={isDesktop}
+        project={coverPickerProject}
+        onClose={() => setCoverPickerProject(null)}
+        onApplyCover={onUpdateProjectCover}
+      />
     </div>
   );
 }

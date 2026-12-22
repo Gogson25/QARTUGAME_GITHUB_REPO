@@ -13,7 +13,14 @@ export const GEMINI_PRIVACY_NOTICE_EN =
 export const GEMINI_PRIVACY_NOTICE_KA =
   'თარგმნისთვის Google Gemini-ში იგზავნება მხოლოდ თქვენ მიერ არჩეული ტექსტური სტრიქონები (და შესაბამისი მოსაუბრის/ლექსიკონის კონტექსტი). სრული თამაშის არქივები (.pak/.utoc/.ucas) არასოდეს იტვირთება.';
 
-export const GEMINI_DEFAULT_MODEL = 'gemini-helium';
+export const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash';
+
+export const DEFAULT_GEMINI_FALLBACK_ORDER: Array<{ id: string; enabled: boolean }> = [
+  { id: 'gemini-4-argon', enabled: true },
+  { id: 'gemini-3.8-flash', enabled: true },
+  { id: 'gemini-3.5-flash-lite', enabled: true },
+  { id: 'gemini-helium', enabled: true },
+];
 
 export const GEMINI_CANDIDATE_MODELS: Array<{
   id: string;
@@ -40,9 +47,20 @@ export const GEMINI_CANDIDATE_MODELS: Array<{
     displayName: 'Gemini 3.8 Flash',
     role: 'balanced',
     descriptionEn:
-      'Efficient, fast model ideal for large game localization projects with tens of thousands of strings.',
+      'Efficient, balanced model ideal for large game localization projects with tens of thousands of strings.',
     descriptionKa:
-      'ეფექტური და სწრაფი მოდელი დიდი თამაშების ათასობით სტრიქონის სათარგმნად.',
+      'ეფექტური და დაბალანსებული მოდელი დიდი თამაშების ათასობით სტრიქონის სათარგმნად.',
+    requiresPaidKey: false,
+    recommended: false,
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    displayName: 'Gemini 3.5 Flash Lite',
+    role: 'fast',
+    descriptionEn:
+      'Fast, high-throughput Gemini Flash Lite model ideal for UI strings and quota fallback.',
+    descriptionKa:
+      'სწრაფი და მაღალი გამტარუნარიანობის Flash Lite მოდელი UI სტრიქონებისა და ავტომატური რეზერვისთვის.',
     requiresPaidKey: false,
     recommended: false,
   },
@@ -51,9 +69,9 @@ export const GEMINI_CANDIDATE_MODELS: Array<{
     displayName: 'Gemini Helium',
     role: 'fast',
     descriptionEn:
-      'Optional lightweight Gemini model — enabled only when your connected API account has access to it.',
+      'Lightweight fallback Gemini model — enabled when your connected API account supports it.',
     descriptionKa:
-      'დამატებითი მსუბუქი Gemini მოდელი — ხელმისაწვდომია მხოლოდ მაშინ, როცა თქვენს API ანგარიშს აქვს მასზე წვდომა.',
+      'მსუბუქი სარეზერვო Gemini მოდელი — გამოიყენება მაშინ, როცა თქვენს API ანგარიშს აქვს მასზე წვდომა.',
     requiresPaidKey: false,
     recommended: false,
   },

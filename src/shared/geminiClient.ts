@@ -58,6 +58,7 @@ export async function runGeminiModelTest(model: string): Promise<GeminiTestRespo
 export async function runGeminiBatchTranslate(payload: {
   jobId?: string;
   model: string;
+  fallbackModels?: string[];
   thinkingLevel?: GeminiThinkingLevel;
   gameTitle?: string;
   mode: TranslationMode;

@@ -4,6 +4,8 @@ import type {
   GeminiBatchEntryInput,
   GeminiBatchEntryResult,
   GeminiBatchTranslateResponse,
+  GeminiErrorKind,
+  GeminiFallbackEvent,
   GeminiModelInfo,
   GeminiModelsResponse,
   GeminiReviewResult,
@@ -42,7 +44,13 @@ function createClient(apiKey: string): GoogleGenAI {
   });
 }
 
-function extractErrorDetails(err: unknown): { message: string; code: string; rateLimited: boolean; status?: number } {
+export function classifyGeminiError(err: unknown): {
+  message: string;
+  code: string;
+  rateLimited: boolean;
+  errorKind: GeminiErrorKind;
+  status?: number;
+} {
   const raw = err instanceof Error ? err.message : String(err);
   const statusMatch = raw.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
   const status = statusMatch ? Number(statusMatch[1]) : undefined;
@@ -53,6 +61,7 @@ function extractErrorDetails(err: unknown): { message: string; code: string; rat
       message: 'Gemini API key is invalid or unauthorized. Please verify the configured key.',
       code: 'API_KEY_INVALID',
       rateLimited: false,
+      errorKind: 'api_key_invalid',
       status,
     };
   }
@@ -61,15 +70,28 @@ function extractErrorDetails(err: unknown): { message: string; code: string; rat
       message: 'Permission denied for this Gemini model or API key. Verify account access and billing tier.',
       code: 'PERMISSION_DENIED',
       rateLimited: false,
+      errorKind: 'permission_denied',
       status,
     };
   }
-  if (lower.includes('resource_exhausted') || status === 429 || lower.includes('quota')) {
+  if (
+    lower.includes('resource_exhausted') ||
+    status === 429 ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    const isProjectHardExhausted =
+      lower.includes('billing') ||
+      lower.includes('spending cap') ||
+      lower.includes('free_tier_requests') && lower.includes('limit: 0') ||
+      lower.includes('project_quota_exhausted');
     return {
-      message:
-        'Gemini quota or rate limit reached (429). Wait briefly or use a billing-enabled key if accessing a paid model.',
-      code: 'RESOURCE_EXHAUSTED',
+      message: isProjectHardExhausted
+        ? 'Gemini project quota or billing cap is exhausted. Check Google AI Studio billing/quota limits.'
+        : 'Gemini model quota or rate limit reached (429). Switching to next fallback model if enabled.',
+      code: isProjectHardExhausted ? 'PROJECT_QUOTA_EXHAUSTED' : 'RESOURCE_EXHAUSTED',
       rateLimited: true,
+      errorKind: isProjectHardExhausted ? 'project_quota_exhausted' : 'model_quota_or_rate_limit',
       status,
     };
   }
@@ -78,6 +100,7 @@ function extractErrorDetails(err: unknown): { message: string; code: string; rat
       message: 'The selected Gemini model is unavailable for this API key or region (404).',
       code: 'MODEL_NOT_FOUND',
       rateLimited: false,
+      errorKind: 'model_not_found',
       status,
     };
   }
@@ -86,6 +109,22 @@ function extractErrorDetails(err: unknown): { message: string; code: string; rat
       message: 'Translation request cancelled by user.',
       code: 'CANCELLED',
       rateLimited: false,
+      errorKind: 'cancelled',
+    };
+  }
+  if (
+    lower.includes('fetch failed') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('enotfound') ||
+    lower.includes('network')
+  ) {
+    return {
+      message: 'Network connectivity error while reaching Google Gemini API.',
+      code: 'NETWORK_ERROR',
+      rateLimited: false,
+      errorKind: 'network_error',
+      status,
     };
   }
 
@@ -93,8 +132,13 @@ function extractErrorDetails(err: unknown): { message: string; code: string; rat
     message: raw.slice(0, 400),
     code: 'UPSTREAM_ERROR',
     rateLimited: false,
+    errorKind: 'other',
     status,
   };
+}
+
+function extractErrorDetails(err: unknown) {
+  return classifyGeminiError(err);
 }
 
 function extractUsage(interaction: unknown, durationMs: number): GeminiUsageStats {
@@ -219,8 +263,8 @@ export async function listAvailableGeminiModels(
       };
     });
 
-    // Also include other usable general Gemini text models found (e.g. gemini-4-neon, gemini-3.5-flash-lite)
-    const extraOrder = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+    // Also include other usable general Gemini text models found (e.g. gemini-4-neon, gemini-2.5-flash)
+    const extraOrder = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
     for (const extraId of extraOrder) {
       const hit = catalog.get(extraId);
       if (hit && !models.some((m) => m.id === extraId)) {
@@ -317,8 +361,18 @@ export async function testGeminiModelTranslation(
   }
 }
 
-export async function translateBatchWithGemini(
-  apiKey: string | null,
+export function shouldFallbackOnError(kind: GeminiErrorKind): boolean {
+  return (
+    kind === 'model_quota_or_rate_limit' ||
+    kind === 'model_not_found' ||
+    kind === 'permission_denied' ||
+    kind === 'network_error' ||
+    kind === 'other'
+  );
+}
+
+async function translateSingleBatchOnce(
+  apiKey: string,
   params: {
     jobId?: string;
     model: string;
@@ -333,19 +387,6 @@ export async function translateBatchWithGemini(
     approvedExamples: Array<{ sourceText: string; targetText: string; speaker?: string }>;
   },
 ): Promise<GeminiBatchTranslateResponse> {
-  if (!apiKey) {
-    return {
-      ok: false,
-      model: params.model,
-      results: [],
-      error: 'Gemini API key is not configured.',
-      errorCode: 'API_KEY_MISSING',
-    };
-  }
-  if (params.entries.length === 0) {
-    return { ok: true, model: params.model, results: [] };
-  }
-
   const controller = new AbortController();
   if (params.jobId) activeJobs.set(params.jobId, controller);
 
@@ -403,6 +444,7 @@ export async function translateBatchWithGemini(
         usage: extractUsage(interaction, Date.now() - start),
         error: 'Gemini returned an empty batch response.',
         errorCode: 'EMPTY_RESPONSE',
+        rateLimitType: 'other',
       };
     }
 
@@ -462,10 +504,115 @@ export async function translateBatchWithGemini(
       error: details.message,
       errorCode: details.code,
       rateLimited: details.rateLimited,
+      rateLimitType: details.errorKind,
     };
   } finally {
     if (params.jobId) activeJobs.delete(params.jobId);
   }
+}
+
+export async function translateBatchWithAutoFallback(
+  params: {
+    model: string;
+    fallbackModels?: string[];
+  },
+  invoke: (model: string) => Promise<GeminiBatchTranslateResponse>,
+): Promise<GeminiBatchTranslateResponse> {
+  const ordered = Array.from(
+    new Set([params.model, ...(params.fallbackModels ?? [])].map((m) => m.trim()).filter(Boolean)),
+  );
+  const fallbackLog: GeminiFallbackEvent[] = [];
+  let lastRes: GeminiBatchTranslateResponse = {
+    ok: false,
+    model: params.model,
+    results: [],
+    error: 'No Gemini model specified.',
+    rateLimitType: 'other',
+  };
+
+  for (let idx = 0; idx < ordered.length; idx += 1) {
+    const currentModel = ordered[idx];
+    const res = await invoke(currentModel);
+    lastRes = res;
+    if (res.ok) {
+      return {
+        ...res,
+        fallbackUsed: idx > 0,
+        fallbackLog: fallbackLog.length > 0 ? fallbackLog : undefined,
+      };
+    }
+
+    const kind: GeminiErrorKind = res.rateLimitType ?? 'other';
+    if (!shouldFallbackOnError(kind) || idx >= ordered.length - 1) {
+      return {
+        ...res,
+        fallbackUsed: fallbackLog.length > 0,
+        fallbackLog: fallbackLog.length > 0 ? fallbackLog : undefined,
+      };
+    }
+
+    const nextModel = ordered[idx + 1];
+    fallbackLog.push({
+      fromModel: currentModel,
+      toModel: nextModel,
+      reasonKa:
+        kind === 'model_quota_or_rate_limit'
+          ? `Gemini ${currentModel} დროებითი ლიმიტი ამოიწურა — გადაერთო ${nextModel}-ზე.`
+          : `Gemini ${currentModel} დროებით მიუწვდომელია — გადაერთო ${nextModel}-ზე.`,
+      reasonEn:
+        kind === 'model_quota_or_rate_limit'
+          ? `${currentModel} reached its rate limit — switched to ${nextModel}.`
+          : `${currentModel} was unavailable — switched to ${nextModel}.`,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  return {
+    ...lastRes,
+    fallbackUsed: fallbackLog.length > 0,
+    fallbackLog: fallbackLog.length > 0 ? fallbackLog : undefined,
+  };
+}
+
+export async function translateBatchWithGemini(
+  apiKey: string | null,
+  params: {
+    jobId?: string;
+    model: string;
+    fallbackModels?: string[];
+    thinkingLevel?: GeminiThinkingLevel;
+    gameTitle?: string;
+    mode: TranslationMode;
+    profile: string;
+    gameInstructions: string;
+    entries: GeminiBatchEntryInput[];
+    characters: CharacterProfile[];
+    glossary: GlossaryTerm[];
+    approvedExamples: Array<{ sourceText: string; targetText: string; speaker?: string }>;
+  },
+): Promise<GeminiBatchTranslateResponse> {
+  if (!apiKey) {
+    return {
+      ok: false,
+      model: params.model,
+      results: [],
+      error: 'Gemini API key is not configured.',
+      errorCode: 'API_KEY_MISSING',
+      rateLimitType: 'api_key_invalid',
+    };
+  }
+  if (params.entries.length === 0) {
+    return { ok: true, model: params.model, results: [] };
+  }
+
+  return translateBatchWithAutoFallback(
+    { model: params.model, fallbackModels: params.fallbackModels },
+    (candidateModel) =>
+      translateSingleBatchOnce(apiKey, {
+        ...params,
+        model: candidateModel,
+      }),
+  );
 }
 
 export async function reviewTranslationWithGemini(

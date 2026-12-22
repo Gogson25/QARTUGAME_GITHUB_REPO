@@ -1,11 +1,12 @@
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, Download, Mic, Square, Upload } from 'lucide-react';
+import { AlertTriangle, Download, FileAudio2, Mic, Square, Upload } from 'lucide-react';
 import type { AudioAsset, GameProject, InterfaceLang, SubtitleCue } from '../shared/types';
 import { parseSubtitles, serializeSubtitles } from '../shared/parsers/textFormats';
 import { triggerFileDownload } from '../shared/fileFormats';
 
 interface AudioViewProps {
   lang: InterfaceLang;
+  isDesktop?: boolean;
   project: GameProject | null;
   audioAssets: AudioAsset[];
   subtitles: SubtitleCue[];
@@ -17,6 +18,7 @@ const SRT_TS_REGEX = /^\d{2}:\d{2}:\d{2}[.,]\d{3}$/;
 
 export function AudioView({
   lang,
+  isDesktop = false,
   project,
   audioAssets,
   subtitles,
@@ -30,6 +32,10 @@ export function AudioView({
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const [subMsg, setSubMsg] = useState<string | null>(null);
+  const [convertFormat, setConvertFormat] = useState<'wav' | 'ogg' | 'mp3'>('wav');
+  const [audioMsg, setAudioMsg] = useState<string | null>(null);
+  const [audioErr, setAudioErr] = useState<string | null>(null);
+  const [converting, setConverting] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
@@ -92,6 +98,67 @@ export function AudioView({
     }
   };
 
+  const handleFfmpegConvert = async () => {
+    if (!isDesktop || !window.qartuAPI) return;
+    setAudioErr(null);
+    setAudioMsg(null);
+    const picked = await window.qartuAPI.selectFiles([
+      { name: 'Audio Files', extensions: ['wav', 'ogg', 'mp3', 'flac', 'webm', 'm4a'] },
+    ]);
+    const inputPath = picked[0];
+    if (!inputPath) return;
+
+    const outDir = await window.qartuAPI.selectOutputDirectory();
+    if (!outDir) return;
+
+    const baseName = inputPath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'converted_audio';
+    const sep = outDir.includes('\\') ? '\\' : '/';
+    const outputPath = `${outDir}${sep}${baseName}_ka.${convertFormat}`;
+
+    setConverting(true);
+    try {
+      const res = await window.qartuAPI.runFfmpegConvert({
+        inputPath,
+        outputPath,
+        format: convertFormat,
+        jobId: `ffmpeg_${Date.now()}`,
+      });
+      if (!res.ok) {
+        setAudioErr(
+          res.error ||
+            (isKa
+              ? 'FFmpeg კონვერტაცია ვერ შესრულდა. შეამოწმეთ FFmpeg ინსტალაცია Setup / Tools ცენტრში.'
+              : 'FFmpeg conversion failed. Verify FFmpeg is installed in Dependencies / Tools.'),
+        );
+      } else {
+        setAudioMsg(
+          isKa ? `აუდიო ფაილი გადაკონვერტირდა: ${outputPath}` : `Audio converted successfully: ${outputPath}`,
+        );
+      }
+    } catch (err) {
+      setAudioErr(err instanceof Error ? err.message : 'FFmpeg failed.');
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const handleExportScriptsCsv = () => {
+    const escCsv = (s: string) => `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
+    const rows = ['fileName,internalPath,system,status,takesCount,originalTranscript,georgianScript'];
+    for (const a of audioAssets) {
+      rows.push(
+        [a.fileName, a.internalPath, a.system, a.status, String(a.takesCount), a.originalTranscript, a.georgianScript]
+          .map(escCsv)
+          .join(','),
+      );
+    }
+    triggerFileDownload(
+      `${(project?.name ?? 'audio_scripts').replace(/\s+/g, '_')}_audio_ka.csv`,
+      `\uFEFF${rows.join('\n')}`,
+      'text/csv;charset=utf-8',
+    );
+  };
+
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -100,8 +167,8 @@ export function AudioView({
           <p className="mt-1 text-xs text-slate-400">
             {project ? `${project.name} · ` : ''}
             {isKa
-              ? 'რეალური .srt / .vtt იმპორტი, თარგმნა, ტაიმკოდების ვალიდაცია და ექსპორტი.'
-              : 'Real .srt / .vtt import, Georgian editing, timestamp validation, and export.'}
+              ? 'რეალური .srt / .vtt იმპორტი, თარგმნა, ტაიმკოდების ვალიდაცია, FFmpeg კონვერტაცია და ექსპორტი.'
+              : 'Real .srt / .vtt import, Georgian editing, timestamp validation, FFmpeg conversion, and export.'}
           </p>
         </div>
 
@@ -242,72 +309,140 @@ export function AudioView({
       )}
 
       {tab === 'audio' && (
-        audioAssets.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#2E3D5A] bg-[#111724] p-12 text-center text-xs text-slate-400">
-            {isKa
-              ? 'ამ პროექტში აუდიო კლიპები არ არის იმპორტირებული. (ტექსტური პაჩის აგებას აუდიო არ სჭირდება.)'
-              : 'No audio clips imported for this project. (Text-only patches do not require audio.)'}
-          </div>
-        ) : (
-          <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
-            <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-              <div className="border-b border-[#212C42] bg-[#0E131F] px-4 py-3 text-xs font-semibold text-slate-300">
-                {isKa ? `აუდიო კლიპები (${audioAssets.length})` : `Audio Clips (${audioAssets.length})`}
-              </div>
-              <div className="divide-y divide-[#1A2336]">
-                {audioAssets.map((clip) => (
-                  <button
-                    key={clip.id}
-                    onClick={() => setSelectedId(clip.id)}
-                    className={`block w-full px-4 py-3 text-left transition-colors ${
-                      activeClip?.id === clip.id ? 'bg-[#172033]' : 'hover:bg-[#141C2B]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="truncate font-mono text-white">{clip.fileName}</span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">{clip.durationSec}s</span>
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-500">{clip.system}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {activeClip && (
-              <div className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-6">
-                <div>
-                  <h2 className="font-mono text-sm font-semibold text-white">{activeClip.fileName}</h2>
-                  <p className="text-xs text-slate-400">{activeClip.internalPath}</p>
-                </div>
-                <textarea
-                  rows={3}
-                  value={activeClip.georgianScript}
-                  onChange={(e) => onUpdateAudio(activeClip.id, { georgianScript: e.target.value })}
-                  placeholder={isKa ? 'ქართული გახმოვანების ტექსტი…' : 'Georgian dubbing script…'}
-                  className="w-full rounded-lg border border-[#2E3D5A] bg-[#0B0F17] p-3 text-sm text-white focus:border-[#38BDF8] focus:outline-none"
-                />
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    onClick={() => void toggleRecording()}
-                    className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold ${
-                      recording ? 'bg-red-500 text-white' : 'bg-[#38BDF8] text-[#0B0F17]'
-                    }`}
-                  >
-                    {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-                    <span>{recording ? (isKa ? 'გაჩერება' : 'Stop') : (isKa ? 'მიკროფონით ჩაწერა' : 'Record Take')}</span>
-                  </button>
-                  {recordedUrl && <audio controls src={recordedUrl} className="h-9" />}
-                </div>
-                {micError && <p className="text-xs text-red-400">{micError}</p>}
-                <p className="text-[11px] text-slate-500">
-                  {isKa
-                    ? 'შენიშვნა: Wwise/FMOD აუდიოს რე-იმპორტს სჭირდება შესაბამისი გარე SDK/კოდერი.'
-                    : 'Note: Wwise/FMOD re-import requires compatible external SDK/encoder tools.'}
-                </p>
-              </div>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#212C42] bg-[#111724] p-4">
+            {isDesktop && (
+              <>
+                <select
+                  value={convertFormat}
+                  onChange={(e) => setConvertFormat(e.target.value as 'wav' | 'ogg' | 'mp3')}
+                  className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                >
+                  <option value="wav">WAV (PCM 16-bit)</option>
+                  <option value="ogg">OGG (Vorbis)</option>
+                  <option value="mp3">MP3</option>
+                </select>
+                <button
+                  disabled={converting}
+                  onClick={() => void handleFfmpegConvert()}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+                >
+                  <FileAudio2 className="h-3.5 w-3.5" />
+                  <span>
+                    {converting
+                      ? isKa ? 'კონვერტაცია...' : 'Converting...'
+                      : isKa ? 'FFmpeg აუდიო კონვერტაცია' : 'Convert Audio (FFmpeg)'}
+                  </span>
+                </button>
+              </>
             )}
+            <button
+              disabled={audioAssets.length === 0}
+              onClick={handleExportScriptsCsv}
+              className="flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{isKa ? 'სკრიპტების ექსპორტი (.csv)' : 'Export Dub Scripts (.csv)'}</span>
+            </button>
           </div>
-        )
+
+          {audioMsg && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+              {audioMsg}
+            </div>
+          )}
+          {audioErr && (
+            <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+              {audioErr}
+            </div>
+          )}
+
+          {audioAssets.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#2E3D5A] bg-[#111724] p-12 text-center text-xs text-slate-400">
+              {isKa
+                ? 'ამ პროექტში აუდიო კლიპები არ არის იმპორტირებული. (ტექსტური პაჩის აგებას აუდიო არ სჭირდება.)'
+                : 'No audio clips imported for this project. (Text-only patches do not require audio.)'}
+            </div>
+          ) : (
+            <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
+              <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
+                <div className="border-b border-[#212C42] bg-[#0E131F] px-4 py-3 text-xs font-semibold text-slate-300">
+                  {isKa ? `აუდიო კლიპები (${audioAssets.length})` : `Audio Clips (${audioAssets.length})`}
+                </div>
+                <div className="divide-y divide-[#1A2336]">
+                  {audioAssets.map((clip) => (
+                    <button
+                      key={clip.id}
+                      onClick={() => setSelectedId(clip.id)}
+                      className={`block w-full px-4 py-3 text-left transition-colors ${
+                        activeClip?.id === clip.id ? 'bg-[#172033]' : 'hover:bg-[#141C2B]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="truncate font-mono text-white">{clip.fileName}</span>
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">{clip.durationSec}s</span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                        <span>{clip.system}</span>
+                        <span className={clip.status === 'recorded' ? 'text-emerald-400' : 'text-slate-400'}>
+                          {clip.status} ({clip.takesCount})
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {activeClip && (
+                <div className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h2 className="font-mono text-sm font-semibold text-white">{activeClip.fileName}</h2>
+                      <p className="text-xs text-slate-400">{activeClip.internalPath}</p>
+                    </div>
+                    <select
+                      value={activeClip.status}
+                      onChange={(e) =>
+                        onUpdateAudio(activeClip.id, { status: e.target.value as AudioAsset['status'] })
+                      }
+                      className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                    >
+                      <option value="original">original</option>
+                      <option value="script_ready">script_ready</option>
+                      <option value="recorded">recorded</option>
+                      <option value="reimport_unsupported">reimport_unsupported</option>
+                    </select>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={activeClip.georgianScript}
+                    onChange={(e) => onUpdateAudio(activeClip.id, { georgianScript: e.target.value })}
+                    placeholder={isKa ? 'ქართული გახმოვანების ტექსტი…' : 'Georgian dubbing script…'}
+                    className="w-full rounded-lg border border-[#2E3D5A] bg-[#0B0F17] p-3 text-sm text-white focus:border-[#38BDF8] focus:outline-none"
+                  />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => void toggleRecording()}
+                      className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold ${
+                        recording ? 'bg-red-500 text-white' : 'bg-[#38BDF8] text-[#0B0F17]'
+                      }`}
+                    >
+                      {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                      <span>{recording ? (isKa ? 'გაჩერება' : 'Stop') : (isKa ? 'მიკროფონით ჩაწერა' : 'Record Take')}</span>
+                    </button>
+                    {recordedUrl && <audio controls src={recordedUrl} className="h-9" />}
+                  </div>
+                  {micError && <p className="text-xs text-red-400">{micError}</p>}
+                  <p className="text-[11px] text-slate-500">
+                    {isKa
+                      ? 'შენიშვნა: Wwise/FMOD აუდიოს რე-იმპორტს სჭირდება შესაბამისი გარე SDK/კოდერი.'
+                      : 'Note: Wwise/FMOD re-import requires compatible external SDK/encoder tools.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

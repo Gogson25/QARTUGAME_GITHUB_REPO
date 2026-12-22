@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Cpu,
@@ -37,6 +37,7 @@ import type {
 } from './shared/types';
 import { NAV_LABELS, t } from './shared/i18n';
 import { validateTranslationEntry } from './shared/georgianQuality';
+import { DEFAULT_GEMINI_FALLBACK_ORDER, GEMINI_DEFAULT_MODEL } from './shared/geminiPrompts';
 import { CANDIDATE_OLLAMA_MODELS, INITIAL_CHECKLIST, INITIAL_TOOL_REGISTRY } from './data/catalog';
 import { QartuLogo } from './components/QartuLogo';
 import { ImportWizardModal, type ImportCompletePayload } from './components/ImportWizardModal';
@@ -66,9 +67,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiProvider: 'gemini',
   aiEndpoint: 'http://127.0.0.1:11434',
   selectedModelId: 'translategemma:12b',
-  geminiModelId: 'gemini-helium',
-  geminiBackupModelId: 'gemini-3.8-flash',
-  geminiFallbackPolicy: 'ask',
+  geminiModelId: GEMINI_DEFAULT_MODEL,
+  geminiBackupModelId: 'gemini-3.5-flash-lite',
+  geminiFallbackPolicy: 'fallback_to_backup',
+  geminiFallbackOrder: DEFAULT_GEMINI_FALLBACK_ORDER,
   geminiAutoReview: false,
   geminiThinkingLevel: 'medium',
   aiBatchSize: 12,
@@ -152,6 +154,17 @@ export default function App() {
   const [focusFilterErrors, setFocusFilterErrors] = useState(false);
   const [hasExtractedArchive, setHasExtractedArchive] = useState(false);
   const [pendingArchivePath, setPendingArchivePath] = useState<string | null>(null);
+  const entrySaveTimersRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const timers = entrySaveTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const appendLog = (log: Omit<DiagnosticLogEntry, 'id' | 'timestamp'>) => {
     const full: DiagnosticLogEntry = {
@@ -179,20 +192,41 @@ export default function App() {
       void api.dbGetTm().then(setTmEntries);
       void api.dbGetLogs().then(setLogs);
       void api.dbGetProjects().then(async (dbProjects) => {
-        setProjects(dbProjects);
-        if (dbProjects.length > 0) {
-          const first = dbProjects[0];
+        // Hydrate any cached covers from SQLite artwork_cache
+        const hydratedProjects = await Promise.all(
+          dbProjects.map(async (p) => {
+            if (p.coverUrl) return p;
+            try {
+              const cached = await api.artworkGetCached(p.id);
+              if (cached?.dataUrl) {
+                return { ...p, coverUrl: cached.dataUrl, steamAppId: cached.steamAppId || p.steamAppId };
+              }
+            } catch {
+              // ignore
+            }
+            return p;
+          }),
+        );
+        setProjects(hydratedProjects);
+        if (hydratedProjects.length > 0) {
+          const first = hydratedProjects[0];
           setActiveProjectId(first.id);
-          const [pEntries, pGlossary, pChars, pBuilds, pRps] = await Promise.all([
+          const [pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps] = await Promise.all([
             api.dbGetEntries(first.id),
             api.dbGetGlossary(first.id),
             api.dbGetCharacters(first.id),
+            api.dbGetFonts(first.id),
+            api.dbGetAudioAssets(first.id),
+            api.dbGetSubtitles(first.id),
             api.dbGetBuilds(first.id),
             api.dbGetRestorePoints(first.id),
           ]);
           setEntries(pEntries);
           setGlossary(pGlossary);
           setCharacters(pChars);
+          setFonts(pFonts);
+          setAudioAssets(pAudio);
+          setSubtitles(pSubs);
           setBuilds(pBuilds);
           setRestorePoints(pRps);
         }
@@ -340,12 +374,18 @@ export default function App() {
         api.dbGetEntries(id),
         api.dbGetGlossary(id),
         api.dbGetCharacters(id),
+        api.dbGetFonts(id),
+        api.dbGetAudioAssets(id),
+        api.dbGetSubtitles(id),
         api.dbGetBuilds(id),
         api.dbGetRestorePoints(id),
-      ]).then(([pEntries, pGlossary, pChars, pBuilds, pRps]) => {
+      ]).then(([pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps]) => {
         setEntries((prev) => [...prev.filter((e) => e.projectId !== id), ...pEntries]);
         setGlossary((prev) => [...prev.filter((g) => g.projectId !== id), ...pGlossary]);
         setCharacters((prev) => [...prev.filter((c) => c.projectId !== id), ...pChars]);
+        setFonts((prev) => [...prev.filter((f) => f.projectId !== id), ...pFonts]);
+        setAudioAssets((prev) => [...prev.filter((a) => a.projectId !== id), ...pAudio]);
+        setSubtitles(pSubs);
         setBuilds((prev) => [...prev.filter((b) => b.projectId !== id), ...pBuilds]);
         setRestorePoints((prev) => [...prev.filter((r) => r.projectId !== id), ...pRps]);
       });
@@ -354,6 +394,7 @@ export default function App() {
 
   const handleUpdateEntry = (id: string, patch: Partial<TranslationEntry>, recordHistory = false) => {
     setEntries((prev) => {
+      let updatedTarget: TranslationEntry | null = null;
       const next = prev.map((e) => {
         if (e.id !== id) return e;
         const history = recordHistory
@@ -377,16 +418,22 @@ export default function App() {
           merged,
           glossary.filter((g) => g.projectId === e.projectId),
         );
+        updatedTarget = merged;
         return merged;
       });
-      if (isDesktop && window.qartuAPI) {
-        const target = next.find((e) => e.id === id);
-        if (target) {
-          void window.qartuAPI.dbSaveEntries(
-            target.projectId,
-            next.filter((e) => e.projectId === target.projectId),
-          );
+
+      if (isDesktop && window.qartuAPI && updatedTarget) {
+        const entryToSave: TranslationEntry = updatedTarget;
+        const existingTimer = entrySaveTimersRef.current.get(entryToSave.id);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
         }
+        const delayMs = Math.max(120, settings.autoSaveDebounceMs || 300);
+        const timerId = window.setTimeout(() => {
+          entrySaveTimersRef.current.delete(entryToSave.id);
+          void window.qartuAPI?.dbUpsertEntry(entryToSave.projectId, entryToSave);
+        }, delayMs);
+        entrySaveTimersRef.current.set(entryToSave.id, timerId);
       }
       return next;
     });
@@ -406,6 +453,7 @@ export default function App() {
   ) => {
     const map = new Map(updates.map((u) => [u.id, u]));
     setEntries((prev) => {
+      const changedByProject = new Map<string, TranslationEntry[]>();
       const next = prev.map((e) => {
         const u = map.get(e.id);
         if (!u) return e;
@@ -436,13 +484,17 @@ export default function App() {
           merged,
           glossary.filter((g) => g.projectId === e.projectId),
         );
+        const arr = changedByProject.get(merged.projectId) ?? [];
+        arr.push(merged);
+        changedByProject.set(merged.projectId, arr);
         return merged;
       });
-      if (isDesktop && window.qartuAPI && activeProject) {
-        void window.qartuAPI.dbSaveEntries(
-          activeProject.id,
-          next.filter((e) => e.projectId === activeProject.id),
-        );
+      if (isDesktop && window.qartuAPI) {
+        for (const [pid, rows] of changedByProject.entries()) {
+          if (rows.length > 0) {
+            void window.qartuAPI.dbUpsertEntriesBatch(pid, rows);
+          }
+        }
       }
       return next;
     });
@@ -562,32 +614,112 @@ export default function App() {
   };
 
   const handleAssignFont = (fontAssetId: string, replacementFontId: string) => {
-    setFonts((prev) =>
-      prev.map((f) => (f.id === fontAssetId ? { ...f, replacementFontId, status: 'assigned' } : f)),
-    );
+    setFonts((prev) => {
+      const target = prev.find((f) => f.id === fontAssetId);
+      const next = prev.map((f) => (f.id === fontAssetId ? { ...f, replacementFontId, status: 'assigned' as const } : f));
+      if (target && isDesktop && window.qartuAPI) {
+        void window.qartuAPI.dbSaveFonts(
+          target.projectId,
+          next.filter((f) => f.projectId === target.projectId),
+        );
+      }
+      return next;
+    });
   };
 
   const handleAddFontAsset = (font: GameFontAsset) => {
-    setFonts((prev) => [font, ...prev]);
+    setFonts((prev) => {
+      const next = [font, ...prev];
+      if (isDesktop && window.qartuAPI) {
+        void window.qartuAPI.dbSaveFonts(
+          font.projectId,
+          next.filter((f) => f.projectId === font.projectId),
+        );
+      }
+      return next;
+    });
   };
 
   const handleUpdateAudio = (id: string, patch: Partial<AudioAsset>) => {
-    setAudioAssets((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+    setAudioAssets((prev) => {
+      const target = prev.find((a) => a.id === id);
+      const next = prev.map((a) => (a.id === id ? { ...a, ...patch } : a));
+      if (target && isDesktop && window.qartuAPI) {
+        void window.qartuAPI.dbSaveAudioAssets(
+          target.projectId,
+          next.filter((a) => a.projectId === target.projectId),
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleReplaceSubtitles = (nextSubtitles: SubtitleCue[]) => {
+    setSubtitles(nextSubtitles);
+    if (isDesktop && window.qartuAPI && activeProject) {
+      void window.qartuAPI.dbSaveSubtitles(activeProject.id, nextSubtitles);
+    }
+  };
+
+  const handleUpdateProjectCover = (projectId: string, coverUrl: string, steamAppId?: string) => {
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        const next: GameProject = {
+          ...p,
+          coverUrl,
+          steamAppId: steamAppId || p.steamAppId,
+        };
+        if (isDesktop && window.qartuAPI) {
+          void window.qartuAPI.dbSaveProject(next);
+        }
+        return next;
+      }),
+    );
   };
 
   const handleCompleteImport = (payload: ImportCompletePayload) => {
-    const { project, entries: impEntries, fonts: impFonts, subtitles: impSubs, glossary: impGlossary, warnings } = payload;
+    const {
+      project,
+      entries: impEntries,
+      fonts: impFonts,
+      audioAssets: impAudio,
+      subtitles: impSubs,
+      glossary: impGlossary,
+      warnings,
+    } = payload;
     setProjects((prev) => [project, ...prev]);
     setActiveProjectId(project.id);
     if (impEntries.length > 0) setEntries((prev) => [...prev, ...impEntries]);
     if (impFonts.length > 0) setFonts((prev) => [...prev, ...impFonts]);
-    if (impSubs.length > 0) setSubtitles((prev) => [...prev, ...impSubs]);
+    if (impAudio?.length) setAudioAssets((prev) => [...prev, ...impAudio]);
+    if (impSubs.length > 0) setSubtitles(impSubs);
     if (impGlossary?.length) setGlossary((prev) => [...prev, ...impGlossary]);
 
     if (isDesktop && window.qartuAPI) {
       void window.qartuAPI.dbSaveProject(project);
       if (impEntries.length > 0) void window.qartuAPI.dbSaveEntries(project.id, impEntries);
+      if (impFonts.length > 0) void window.qartuAPI.dbSaveFonts(project.id, impFonts);
+      if (impAudio?.length) void window.qartuAPI.dbSaveAudioAssets(project.id, impAudio);
+      if (impSubs.length > 0) void window.qartuAPI.dbSaveSubtitles(project.id, impSubs);
       if (impGlossary?.length) void window.qartuAPI.dbSaveGlossary(project.id, impGlossary);
+      if (!project.coverUrl) {
+        void window.qartuAPI
+          .artworkFetchAuto({
+            projectId: project.id,
+            gameTitle: project.name,
+            steamAppId: project.steamAppId,
+            gameDir: project.gameDir,
+          })
+          .then((meta) => {
+            if (meta?.dataUrl) {
+              handleUpdateProjectCover(project.id, meta.dataUrl, meta.steamAppId);
+            }
+          })
+          .catch(() => {
+            // Non-fatal: keep neutral placeholder until manually chosen
+          });
+      }
     }
 
     appendLog({
@@ -674,16 +806,29 @@ export default function App() {
     const normalizedFonts = impFonts.map((f, i) => ({ ...f, id: `${pid}_afnt_${Date.now()}_${i}`, projectId: pid }));
 
     if (normalizedEntries.length > 0) {
-      setEntries((prev) => {
-        const next = [...prev, ...normalizedEntries];
+      setEntries((prev) => [...prev, ...normalizedEntries]);
+      if (isDesktop && window.qartuAPI) {
+        void window.qartuAPI.dbUpsertEntriesBatch(pid, normalizedEntries);
+      }
+    }
+    if (normalizedFonts.length > 0) {
+      setFonts((prev) => {
+        const next = [...prev, ...normalizedFonts];
         if (isDesktop && window.qartuAPI) {
-          void window.qartuAPI.dbSaveEntries(pid, next.filter((e) => e.projectId === pid));
+          void window.qartuAPI.dbSaveFonts(pid, next.filter((f) => f.projectId === pid));
         }
         return next;
       });
     }
-    if (normalizedFonts.length > 0) setFonts((prev) => [...prev, ...normalizedFonts]);
-    if (impSubs.length > 0) setSubtitles((prev) => [...prev, ...impSubs]);
+    if (impSubs.length > 0) {
+      setSubtitles((prev) => {
+        const next = [...prev, ...impSubs];
+        if (isDesktop && window.qartuAPI) {
+          void window.qartuAPI.dbSaveSubtitles(pid, next);
+        }
+        return next;
+      });
+    }
 
     appendLog({
       projectId: pid,
@@ -901,6 +1046,7 @@ export default function App() {
               projects={projectsWithStats}
               activeProjectId={activeProject?.id ?? ''}
               onSelectProject={handleSelectProject}
+              onUpdateProjectCover={handleUpdateProjectCover}
               onNavigate={setSection}
               onOpenWizard={() => setWizardOpen(true)}
             />
@@ -923,6 +1069,7 @@ export default function App() {
               projects={projectsWithStats}
               onSelectProject={handleSelectProject}
               onDeleteProject={handleDeleteProject}
+              onUpdateProjectCover={handleUpdateProjectCover}
               onNavigate={setSection}
               onOpenWizard={() => setWizardOpen(true)}
             />
@@ -993,11 +1140,12 @@ export default function App() {
           {section === 'audio' && (
             <AudioView
               lang={lang}
+              isDesktop={isDesktop}
               project={activeProject}
               audioAssets={activeAudio}
               subtitles={subtitles}
               onUpdateAudio={handleUpdateAudio}
-              onReplaceSubtitles={setSubtitles}
+              onReplaceSubtitles={handleReplaceSubtitles}
             />
           )}
           {section === 'build' && (

@@ -16,6 +16,8 @@ import {
 import type {
   ArchiveInspectionStatus,
   AssetCategory,
+  AudioAsset,
+  AutoExtractionSummary,
   DiscoveredAsset,
   ExtractionReport,
   GameEngineType,
@@ -34,6 +36,7 @@ export interface ImportCompletePayload {
   assets: DiscoveredAsset[];
   entries: TranslationEntry[];
   fonts: GameFontAsset[];
+  audioAssets?: AudioAsset[];
   subtitles: SubtitleCue[];
   glossary?: GlossaryTerm[];
   warnings: string[];
@@ -121,8 +124,12 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
   const [assets, setAssets] = useState<DiscoveredAsset[]>([]);
   const [extractedEntries, setExtractedEntries] = useState<TranslationEntry[]>([]);
   const [extractedFonts, setExtractedFonts] = useState<GameFontAsset[]>([]);
+  const [extractedAudio, setExtractedAudio] = useState<AudioAsset[]>([]);
   const [extractedSubtitles, setExtractedSubtitles] = useState<SubtitleCue[]>([]);
   const [extractedWarnings, setExtractedWarnings] = useState<string[]>([]);
+  const [autoSummary, setAutoSummary] = useState<AutoExtractionSummary | null>(null);
+  const [steamAppId, setSteamAppId] = useState<string | undefined>(undefined);
+  const [showAdvancedAssets, setShowAdvancedAssets] = useState(false);
   const [report, setReport] = useState<ExtractionReport | null>(null);
   const [totalBytes, setTotalBytes] = useState(0);
 
@@ -153,8 +160,12 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setAssets([]);
       setExtractedEntries([]);
       setExtractedFonts([]);
+      setExtractedAudio([]);
       setExtractedSubtitles([]);
       setExtractedWarnings([]);
+      setAutoSummary(null);
+      setSteamAppId(undefined);
+      setShowAdvancedAssets(false);
       setReport(null);
       setTotalBytes(0);
     }
@@ -277,29 +288,29 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           setElapsedSec(prog.elapsedSeconds);
         });
         try {
-          const scanRes = await window.qartuAPI.scanGameDirectory(projectId, gameDir, aesKeyInput.trim() || undefined);
-          setAssets(scanRes.assets);
-          setReport(scanRes.report);
-          setTotalBytes(scanRes.assets.reduce((sum, a) => sum + a.sizeBytes, 0));
-
-          const supportedRels = scanRes.assets
-            .filter(
-              (a) =>
-                a.supported &&
-                a.category !== 'archive' &&
-                !a.isEngineBuiltIn &&
-                a.supportLevel === 'full',
-            )
-            .map((a) => a.relativePath);
-
-          if (supportedRels.length > 0) {
-            setCurrentFile(isKa ? 'რესურსების ამოღება…' : 'Extracting supported files…');
-            const extRes = await window.qartuAPI.extractAssetsFromGame(projectId, gameDir, supportedRels);
-            setExtractedEntries(extRes.entries);
-            setExtractedFonts(extRes.fonts);
-            setExtractedSubtitles(extRes.subtitles);
-            setExtractedWarnings(extRes.warnings);
-          }
+          setCurrentFile(
+            isKa
+              ? 'თამაშის ანალიზი და ლოკალიზაციის რესურსების ავტომატური ამოღება…'
+              : 'Analyzing game and extracting localization resources…',
+          );
+          const autoRes = await window.qartuAPI.autoAnalyzeAndExtractGame({
+            projectId,
+            gameDir,
+            aesKey: aesKeyInput.trim() || undefined,
+            targetLanguage: targetLang,
+          });
+          setAssets(autoRes.assets);
+          setExtractedEntries(autoRes.entries);
+          setExtractedFonts(autoRes.fonts);
+          setExtractedAudio(autoRes.audioAssets);
+          setExtractedSubtitles(autoRes.subtitles);
+          setExtractedWarnings(autoRes.summary.warnings);
+          setAutoSummary(autoRes.summary);
+          if (autoRes.projectPatch.engine) setEngine(autoRes.projectPatch.engine);
+          if (autoRes.projectPatch.engineVersion) setEngineVersion(autoRes.projectPatch.engineVersion);
+          if (autoRes.projectPatch.steamAppId) setSteamAppId(autoRes.projectPatch.steamAppId);
+          setTotalBytes(autoRes.assets.reduce((sum, a) => sum + a.sizeBytes, 0));
+          setFilesInspected(autoRes.assets.length);
           setElapsedSec(Math.round((Date.now() - startMs) / 1000));
           setScanDone(true);
         } finally {
@@ -420,16 +431,24 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
   const selectedAssets = assets.filter((a) => a.selected);
   const selectedPaths = new Set(selectedAssets.map((a) => a.relativePath));
-  const finalEntries = selectedPaths.size > 0
-    ? extractedEntries.filter((e) => selectedPaths.has(e.filePath))
-    : extractedEntries;
-  const finalFonts = selectedPaths.size > 0
-    ? extractedFonts.filter((f) => selectedPaths.has(f.internalPath))
-    : extractedFonts;
+  const finalEntries =
+    showAdvancedAssets && selectedPaths.size > 0
+      ? extractedEntries.filter((e) => selectedPaths.has(e.filePath) || e.assetType === 'uasset' || e.assetType === 'locres')
+      : extractedEntries;
+  const finalFonts =
+    showAdvancedAssets && selectedPaths.size > 0
+      ? extractedFonts.filter((f) => selectedPaths.has(f.internalPath) || f.internalPath.includes('/'))
+      : extractedFonts;
 
-  const textCount = selectedAssets.filter((a) => a.category === 'text' || a.category === 'subtitle').length;
+  const textCount = Math.max(
+    selectedAssets.filter((a) => a.category === 'text' || a.category === 'subtitle').length,
+    autoSummary?.extractedLocalizationFiles ?? 0,
+  );
   const fontCount = finalFonts.length;
-  const audioCount = selectedAssets.filter((a) => a.category === 'audio').length;
+  const audioCount = Math.max(
+    extractedAudio.length,
+    selectedAssets.filter((a) => a.category === 'audio').length,
+  );
 
   const handleConfirm = () => {
     const now = new Date().toISOString();
@@ -446,7 +465,8 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       engine,
       engineVersion: engineVersion || (engine === 'UE5' ? '5.x' : engine === 'UE4' ? '4.x' : 'Generic'),
       gameDir: gameDir || 'Imported files',
-      platform: importMode === 'files' ? 'file' : 'manual',
+      platform: steamAppId ? 'steam' : importMode === 'files' ? 'file' : 'manual',
+      steamAppId,
       installSizeBytes: totalBytes,
       sourceLanguage: sourceLang,
       targetLanguage: targetLang,
@@ -497,6 +517,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       assets: selectedAssets,
       entries: finalEntries,
       fonts: finalFonts,
+      audioAssets: extractedAudio,
       subtitles: extractedSubtitles,
       warnings: extractedWarnings,
     });
@@ -683,6 +704,31 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   />
                 </div>
               </div>
+
+              {isDesktop && importMode === 'folder' && gameDir.trim().length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/35 bg-[#38BDF8]/10 p-4">
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-semibold text-white">
+                      {isKa ? 'ერთი კლიკით ავტომატური ანალიზი და ამოღება' : 'One-Click Automatic Localization Extraction'}
+                    </div>
+                    <div className="text-slate-300">
+                      {isKa
+                        ? 'ავტომატურად აღმოაჩენს ძრავს, .pak/.utoc არქივებს და ამოიღებს ტექსტებს, ფონტებსა და აუდიოს.'
+                        : 'Automatically detects engine, inspects .pak/.utoc archives selectively, and extracts strings, fonts, and audio.'}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setStep(3);
+                      void handleStartScan();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-bold text-[#0B0F17] hover:bg-[#7DD3FC]"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>{isKa ? 'თამაშის ანალიზი და რესურსების ამოღება' : 'Analyze Game & Extract Localization Resources'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -900,7 +946,41 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                 </div>
               )}
 
-              {assets.length === 0 ? (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-100">
+                <div className="font-semibold text-white">
+                  {isKa ? 'ავტომატური შედეგები მზადაა' : 'Automatic Extraction Summary Ready'}
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
+                  <div>Strings: <strong className="text-[#38BDF8]">{finalEntries.length.toLocaleString()}</strong></div>
+                  <div>Fonts: <strong className="text-white">{finalFonts.length}</strong></div>
+                  <div>Audio: <strong className="text-white">{audioCount}</strong></div>
+                  <div>Subtitles: <strong className="text-white">{extractedSubtitles.length}</strong></div>
+                </div>
+                {autoSummary && (
+                  <div className="mt-2 text-[11px] text-emerald-200/80">
+                    {isKa
+                      ? `არქივები: ${autoSummary.totalArchivesScanned} · CUE4Parse/UAssetAPI: ${autoSummary.ueHelperUsed ? 'გამოყენებულია' : 'ლოდინში'}`
+                      : `Archives inspected: ${autoSummary.totalArchivesScanned} · QartuUeHelper (CUE4Parse/UAssetAPI): ${autoSummary.ueHelperUsed ? 'Used' : 'Standby'}`}
+                  </div>
+                )}
+              </div>
+
+              <button
+                onClick={() => setShowAdvancedAssets((v) => !v)}
+                className="inline-flex items-center gap-2 rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-2 text-xs text-slate-300 hover:bg-[#172033]"
+              >
+                <span>
+                  {showAdvancedAssets
+                    ? isKa
+                      ? 'დეტალური ფაილების სიის დამალვა'
+                      : 'Hide Optional Advanced File Selection'
+                    : isKa
+                      ? `არასავალდებულო დეტალური არჩევა (${assets.length} ფაილი)`
+                      : `Optional Advanced Mode: Inspect Individual Files (${assets.length})`}
+                </span>
+              </button>
+
+              {showAdvancedAssets && (assets.length === 0 ? (
                 <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-8 text-center text-xs text-slate-400">
                   {isKa ? 'მხარდაჭერილი ფაილები ვერ მოიძებნა.' : 'No supported assets discovered in selection.'}
                 </div>
@@ -1018,7 +1098,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     </div>
                   );
                 })
-              )}
+              ))}
             </div>
           )}
 

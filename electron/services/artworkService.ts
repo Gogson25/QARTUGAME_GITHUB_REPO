@@ -1,0 +1,630 @@
+import fs from 'fs';
+import path from 'path';
+import type { ArtworkCandidate, ArtworkMetadata } from '../../src/shared/types.js';
+import type { QartuDatabase } from './database.js';
+
+export const ALLOWED_ARTWORK_API_HOSTS = new Set([
+  'store.steampowered.com',
+  'id.twitch.tv',
+  'api.igdb.com',
+  'api.rawg.io',
+]);
+
+export const ALLOWED_ARTWORK_IMAGE_HOSTS = new Set([
+  'shared.fastly.steamstatic.com',
+  'shared.akamai.steamstatic.com',
+  'cdn.cloudflare.steamstatic.com',
+  'cdn.akamai.steamstatic.com',
+  'steamcdn-a.akamaihd.net',
+  'images.igdb.com',
+  'media.rawg.io',
+]);
+
+export function isAllowedArtworkHost(
+  rawUrl: string,
+  kind: 'api' | 'image' | 'any' = 'any',
+): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (kind === 'api') return ALLOWED_ARTWORK_API_HOSTS.has(host);
+    if (kind === 'image') return ALLOWED_ARTWORK_IMAGE_HOSTS.has(host);
+    return ALLOWED_ARTWORK_API_HOSTS.has(host) || ALLOWED_ARTWORK_IMAGE_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeGameTitleForSearch(rawTitle: string): string {
+  return rawTitle
+    .replace(/\b(win64|win32|shipping|retail|edition|definitive|goty|remastered|build\s*\d+)\b/gi, ' ')
+    .replace(/[_.-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function titleSimilarityScore(query: string, candidate: string): number {
+  const q = normalizeGameTitleForSearch(query).toLowerCase();
+  const c = normalizeGameTitleForSearch(candidate).toLowerCase();
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+  if (c.includes(q) || q.includes(c)) return 85;
+  const qTokens = new Set(q.split(' ').filter((t) => t.length >= 2));
+  const cTokens = new Set(c.split(' ').filter((t) => t.length >= 2));
+  if (qTokens.size === 0 || cTokens.size === 0) return 20;
+  let overlap = 0;
+  for (const t of qTokens) {
+    if (cTokens.has(t)) overlap += 1;
+  }
+  return Math.round((overlap / Math.max(qTokens.size, cTokens.size)) * 80);
+}
+
+async function fetchAllowlistedWithRedirects(
+  url: string,
+  init: RequestInit,
+  kind: 'api' | 'image' | 'any',
+  timeoutMs = 12000,
+): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop < 4; hop += 1) {
+    if (!isAllowedArtworkHost(current, kind)) {
+      throw new Error(`Blocked host outside artwork allowlist: ${current}`);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(current, {
+        ...init,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) return res;
+        const resolved = new URL(location, current).toString();
+        if (!isAllowedArtworkHost(resolved, kind)) {
+          throw new Error(`Blocked redirect target outside allowlist: ${resolved}`);
+        }
+        current = resolved;
+        continue;
+      }
+      return res;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error('Too many redirects while fetching artwork.');
+}
+
+function guessMimeAndExt(filePathOrUrl: string, contentType?: string | null): { mime: string; ext: string } {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('png') || /\.png($|\?)/i.test(filePathOrUrl)) return { mime: 'image/png', ext: '.png' };
+  if (ct.includes('webp') || /\.webp($|\?)/i.test(filePathOrUrl)) return { mime: 'image/webp', ext: '.webp' };
+  return { mime: 'image/jpeg', ext: '.jpg' };
+}
+
+function sanitizeProjectFileId(projectId: string): string {
+  const cleaned = projectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return cleaned || `proj_${Date.now()}`;
+}
+
+export function scanLocalGameCoverAssets(gameDir?: string): ArtworkCandidate[] {
+  if (!gameDir || !fs.existsSync(gameDir)) return [];
+  const results: ArtworkCandidate[] = [];
+  const visitedDirs = new Set<string>();
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 3 || results.length >= 4) return;
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync(dir);
+    } catch {
+      return;
+    }
+    if (visitedDirs.has(resolved)) return;
+    visitedDirs.add(resolved);
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(resolved, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const ent of entries) {
+      if (results.length >= 4) break;
+      const full = path.join(resolved, ent.name);
+      if (ent.isDirectory()) {
+        const lower = ent.name.toLowerCase();
+        if (lower === 'node_modules' || lower === 'intermediate' || lower === 'saved') continue;
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        const lower = ent.name.toLowerCase();
+        if (!/\.(png|jpe?g|webp)$/i.test(lower)) continue;
+        if (!/(cover|capsule|header|splash|banner|poster|boxart|keyart)/i.test(lower)) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.size < 4096 || st.size > 5 * 1024 * 1024) continue;
+          const bytes = fs.readFileSync(full);
+          const { mime } = guessMimeAndExt(full);
+          const dataUrl = `data:${mime};base64,${bytes.toString('base64')}`;
+          results.push({
+            id: `local_${Buffer.from(full).toString('base64url').slice(0, 24)}`,
+            title: path.basename(gameDir),
+            source: 'local_asset',
+            imageUrl: dataUrl,
+            thumbnailUrl: dataUrl,
+            confidence: 55,
+            attribution: `Local game asset (${ent.name})`,
+          });
+        } catch {
+          // ignore unreadable asset
+        }
+      }
+    }
+  };
+
+  walk(gameDir, 0);
+  return results;
+}
+
+async function searchSteamCandidates(gameTitle: string, steamAppId?: string): Promise<ArtworkCandidate[]> {
+  const candidates: ArtworkCandidate[] = [];
+  const seenAppIds = new Set<string>();
+
+  if (steamAppId && /^\d+$/.test(steamAppId.trim())) {
+    const appId = steamAppId.trim();
+    seenAppIds.add(appId);
+    try {
+      const detailUrl = `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english`;
+      const res = await fetchAllowlistedWithRedirects(detailUrl, { method: 'GET' }, 'api');
+      if (res.ok) {
+        const json = (await res.json()) as Record<
+          string,
+          {
+            success?: boolean;
+            data?: {
+              name?: string;
+              developers?: string[];
+              publishers?: string[];
+              release_date?: { date?: string };
+              header_image?: string;
+            };
+          }
+        >;
+        const entry = json[appId];
+        if (entry?.success && entry.data) {
+          const name = entry.data.name || gameTitle;
+          const libraryCover = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900_2x.jpg`;
+          const headerUrl =
+            entry.data.header_image && isAllowedArtworkHost(entry.data.header_image, 'image')
+              ? entry.data.header_image
+              : `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`;
+          candidates.push({
+            id: `steam_${appId}_lib`,
+            title: name,
+            source: 'steam',
+            imageUrl: libraryCover,
+            thumbnailUrl: headerUrl,
+            releaseYear: entry.data.release_date?.date?.match(/\b(19|20)\d{2}\b/)?.[0],
+            developer: entry.data.developers?.[0],
+            publisher: entry.data.publishers?.[0],
+            steamAppId: appId,
+            externalId: appId,
+            confidence: 98,
+            attribution: `Steam Store (AppID ${appId})`,
+          });
+        }
+      }
+    } catch {
+      // fall through to storesearch
+    }
+  }
+
+  const normalized = normalizeGameTitleForSearch(gameTitle);
+  if (!normalized) return candidates;
+
+  try {
+    const searchUrl = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(normalized)}&l=english&cc=US`;
+    const res = await fetchAllowlistedWithRedirects(searchUrl, { method: 'GET' }, 'api');
+    if (res.ok) {
+      const json = (await res.json()) as {
+        items?: Array<{ id?: number; name?: string; tiny_image?: string }>;
+      };
+      for (const item of (json.items ?? []).slice(0, 6)) {
+        if (!item.id || !item.name) continue;
+        const appId = String(item.id);
+        if (seenAppIds.has(appId)) continue;
+        seenAppIds.add(appId);
+        const libraryCover = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900_2x.jpg`;
+        const headerUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`;
+        candidates.push({
+          id: `steam_${appId}`,
+          title: item.name,
+          source: 'steam',
+          imageUrl: libraryCover,
+          thumbnailUrl: headerUrl,
+          steamAppId: appId,
+          externalId: appId,
+          confidence: titleSimilarityScore(normalized, item.name),
+          attribution: `Steam Store (AppID ${appId})`,
+        });
+      }
+    }
+  } catch {
+    // Steam storesearch unavailable
+  }
+
+  return candidates;
+}
+
+let cachedTwitchToken: { token: string; expiresAt: number } | null = null;
+
+async function getTwitchAppToken(clientId: string, clientSecret: string): Promise<string> {
+  if (cachedTwitchToken && cachedTwitchToken.expiresAt > Date.now() + 60_000) {
+    return cachedTwitchToken.token;
+  }
+  const url = `https://id.twitch.tv/oauth2/token?client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}&grant_type=client_credentials`;
+  const res = await fetchAllowlistedWithRedirects(url, { method: 'POST' }, 'api');
+  if (!res.ok) {
+    throw new Error(`Twitch OAuth failed (HTTP ${res.status})`);
+  }
+  const json = (await res.json()) as { access_token?: string; expires_in?: number };
+  if (!json.access_token) {
+    throw new Error('Twitch OAuth returned empty access_token.');
+  }
+  cachedTwitchToken = {
+    token: json.access_token,
+    expiresAt: Date.now() + Math.max(60, json.expires_in ?? 3600) * 1000,
+  };
+  return json.access_token;
+}
+
+async function searchIgdbCandidates(
+  gameTitle: string,
+  clientId?: string,
+  clientSecret?: string,
+): Promise<ArtworkCandidate[]> {
+  if (!clientId || !clientSecret) return [];
+  const normalized = normalizeGameTitleForSearch(gameTitle).replace(/"/g, '');
+  if (!normalized) return [];
+
+  try {
+    const token = await getTwitchAppToken(clientId, clientSecret);
+    const body = `search "${normalized}"; fields name,first_release_date,cover.image_id,involved_companies.company.name,involved_companies.developer; limit 6;`;
+    const res = await fetchAllowlistedWithRedirects(
+      'https://api.igdb.com/v4/games',
+      {
+        method: 'POST',
+        headers: {
+          'Client-ID': clientId,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'text/plain',
+        },
+        body,
+      },
+      'api',
+    );
+    if (!res.ok) return [];
+    const games = (await res.json()) as Array<{
+      id: number;
+      name: string;
+      first_release_date?: number;
+      cover?: { image_id?: string };
+      involved_companies?: Array<{ developer?: boolean; company?: { name?: string } }>;
+    }>;
+
+    const out: ArtworkCandidate[] = [];
+    for (const g of games) {
+      if (!g.cover?.image_id) continue;
+      const imageId = g.cover.image_id.replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!imageId) continue;
+      const dev = g.involved_companies?.find((ic) => ic.developer)?.company?.name;
+      const year = g.first_release_date
+        ? String(new Date(g.first_release_date * 1000).getUTCFullYear())
+        : undefined;
+      out.push({
+        id: `igdb_${g.id}`,
+        title: g.name,
+        source: 'igdb',
+        imageUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${imageId}.jpg`,
+        thumbnailUrl: `https://images.igdb.com/igdb/image/upload/t_cover_small_2x/${imageId}.jpg`,
+        releaseYear: year,
+        developer: dev,
+        externalId: String(g.id),
+        confidence: titleSimilarityScore(normalized, g.name),
+        attribution: 'IGDB Official Cover',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function searchRawgCandidates(gameTitle: string, rawgApiKey?: string): Promise<ArtworkCandidate[]> {
+  if (!rawgApiKey) return [];
+  const normalized = normalizeGameTitleForSearch(gameTitle);
+  if (!normalized) return [];
+
+  try {
+    const url = `https://api.rawg.io/api/games?key=${encodeURIComponent(rawgApiKey)}&search=${encodeURIComponent(normalized)}&page_size=6`;
+    const res = await fetchAllowlistedWithRedirects(url, { method: 'GET' }, 'api');
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{
+        id: number;
+        name: string;
+        released?: string;
+        background_image?: string;
+      }>;
+    };
+    const out: ArtworkCandidate[] = [];
+    for (const g of data.results ?? []) {
+      if (!g.background_image || !isAllowedArtworkHost(g.background_image, 'image')) continue;
+      out.push({
+        id: `rawg_${g.id}`,
+        title: g.name,
+        source: 'rawg',
+        imageUrl: g.background_image,
+        thumbnailUrl: g.background_image,
+        releaseYear: g.released ? g.released.slice(0, 4) : undefined,
+        externalId: String(g.id),
+        confidence: titleSimilarityScore(normalized, g.name),
+        attribution: 'RAWG Games Database',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function searchArtworkCandidates(params: {
+  gameTitle: string;
+  steamAppId?: string;
+  gameDir?: string;
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  rawgApiKey?: string;
+}): Promise<ArtworkCandidate[]> {
+  const [steam, igdb, rawg] = await Promise.all([
+    searchSteamCandidates(params.gameTitle, params.steamAppId),
+    searchIgdbCandidates(params.gameTitle, params.twitchClientId, params.twitchClientSecret),
+    searchRawgCandidates(params.gameTitle, params.rawgApiKey),
+  ]);
+  const localAssets = scanLocalGameCoverAssets(params.gameDir);
+
+  const combined = [...steam, ...igdb, ...rawg, ...localAssets];
+  const seenUrls = new Set<string>();
+  const deduped: ArtworkCandidate[] = [];
+  for (const cand of combined) {
+    if (seenUrls.has(cand.imageUrl)) continue;
+    seenUrls.add(cand.imageUrl);
+    deduped.push(cand);
+  }
+
+  return deduped.sort((a, b) => b.confidence - a.confidence);
+}
+
+async function downloadAndCacheImage(params: {
+  projectId: string;
+  cacheRoot: string;
+  candidate: ArtworkCandidate;
+}): Promise<ArtworkMetadata> {
+  fs.mkdirSync(params.cacheRoot, { recursive: true });
+  const safeId = sanitizeProjectFileId(params.projectId);
+  const now = new Date().toISOString();
+
+  if (params.candidate.imageUrl.startsWith('data:image/')) {
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(params.candidate.imageUrl);
+    if (!match) {
+      throw new Error('Invalid local image data URI.');
+    }
+    const ext = match[1].includes('png') ? '.png' : match[1].includes('webp') ? '.webp' : '.jpg';
+    const localPath = path.join(params.cacheRoot, `${safeId}${ext}`);
+    fs.writeFileSync(localPath, Buffer.from(match[2], 'base64'));
+    return {
+      projectId: params.projectId,
+      source: params.candidate.source,
+      localPath,
+      dataUrl: params.candidate.imageUrl,
+      titleMatched: params.candidate.title,
+      steamAppId: params.candidate.steamAppId,
+      attribution: params.candidate.attribution,
+      verified: true,
+      updatedAt: now,
+    };
+  }
+
+  const urlsToTry = [params.candidate.imageUrl];
+  if (params.candidate.thumbnailUrl && params.candidate.thumbnailUrl !== params.candidate.imageUrl) {
+    urlsToTry.push(params.candidate.thumbnailUrl);
+  }
+
+  let lastErr = 'Unable to download cover image.';
+  for (const targetUrl of urlsToTry) {
+    try {
+      const res = await fetchAllowlistedWithRedirects(targetUrl, { method: 'GET' }, 'image', 12000);
+      if (!res.ok) {
+        lastErr = `HTTP ${res.status} fetching cover`;
+        continue;
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType && !contentType.toLowerCase().startsWith('image/')) {
+        lastErr = `Unexpected content-type: ${contentType}`;
+        continue;
+      }
+      const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength < 1024 || arrayBuf.byteLength > 10 * 1024 * 1024) {
+        lastErr = 'Downloaded image size outside valid bounds (1KB - 10MB).';
+        continue;
+      }
+      const buf = Buffer.from(arrayBuf);
+      const { mime, ext } = guessMimeAndExt(targetUrl, contentType);
+      const localPath = path.join(params.cacheRoot, `${safeId}${ext}`);
+      fs.writeFileSync(localPath, buf);
+      return {
+        projectId: params.projectId,
+        source: params.candidate.source,
+        localPath,
+        remoteUrl: targetUrl,
+        dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+        titleMatched: params.candidate.title,
+        steamAppId: params.candidate.steamAppId,
+        attribution: params.candidate.attribution,
+        verified: true,
+        updatedAt: now,
+      };
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  throw new Error(lastErr);
+}
+
+export async function fetchAndCacheOfficialArtwork(params: {
+  projectId: string;
+  gameTitle: string;
+  steamAppId?: string;
+  gameDir?: string;
+  cacheRoot: string;
+  db: QartuDatabase;
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  rawgApiKey?: string;
+}): Promise<ArtworkMetadata> {
+  const candidates = await searchArtworkCandidates({
+    gameTitle: params.gameTitle,
+    steamAppId: params.steamAppId,
+    gameDir: params.gameDir,
+    twitchClientId: params.twitchClientId,
+    twitchClientSecret: params.twitchClientSecret,
+    rawgApiKey: params.rawgApiKey,
+  });
+
+  for (const cand of candidates) {
+    try {
+      const meta = await downloadAndCacheImage({
+        projectId: params.projectId,
+        cacheRoot: params.cacheRoot,
+        candidate: cand,
+      });
+      params.db.saveArtworkCache(params.projectId, meta);
+      return meta;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  const fallback: ArtworkMetadata = {
+    projectId: params.projectId,
+    source: 'placeholder',
+    titleMatched: params.gameTitle,
+    steamAppId: params.steamAppId,
+    verified: false,
+    updatedAt: new Date().toISOString(),
+  };
+  params.db.saveArtworkCache(params.projectId, fallback);
+  return fallback;
+}
+
+export async function selectArtworkCandidate(params: {
+  projectId: string;
+  candidate: ArtworkCandidate;
+  cacheRoot: string;
+  db: QartuDatabase;
+}): Promise<ArtworkMetadata> {
+  const meta = await downloadAndCacheImage({
+    projectId: params.projectId,
+    cacheRoot: params.cacheRoot,
+    candidate: params.candidate,
+  });
+  params.db.saveArtworkCache(params.projectId, meta);
+  return meta;
+}
+
+export function uploadCustomArtworkFile(params: {
+  projectId: string;
+  sourceFilePath: string;
+  cacheRoot: string;
+  db: QartuDatabase;
+}): ArtworkMetadata {
+  if (!fs.existsSync(params.sourceFilePath)) {
+    throw new Error('Selected cover image does not exist.');
+  }
+  const st = fs.statSync(params.sourceFilePath);
+  if (st.size > 10 * 1024 * 1024) {
+    throw new Error('Cover image exceeds 10 MB limit.');
+  }
+  const buf = fs.readFileSync(params.sourceFilePath);
+  const { mime, ext } = guessMimeAndExt(params.sourceFilePath);
+  fs.mkdirSync(params.cacheRoot, { recursive: true });
+  const localPath = path.join(params.cacheRoot, `${sanitizeProjectFileId(params.projectId)}${ext}`);
+  fs.writeFileSync(localPath, buf);
+  const meta: ArtworkMetadata = {
+    projectId: params.projectId,
+    source: 'custom_upload',
+    localPath,
+    dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+    attribution: `Custom upload (${path.basename(params.sourceFilePath)})`,
+    verified: true,
+    updatedAt: new Date().toISOString(),
+  };
+  params.db.saveArtworkCache(params.projectId, meta);
+  return meta;
+}
+
+export async function testExternalArtworkProviders(params: {
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  rawgApiKey?: string;
+}): Promise<{
+  steamOk: boolean;
+  igdbOk: boolean | null;
+  rawgOk: boolean | null;
+  details: string[];
+}> {
+  const details: string[] = [];
+  let steamOk = false;
+  try {
+    const res = await fetchAllowlistedWithRedirects(
+      'https://store.steampowered.com/api/storesearch/?term=Portal&l=english&cc=US',
+      { method: 'GET' },
+      'api',
+      8000,
+    );
+    steamOk = res.ok;
+    details.push(steamOk ? 'Steam Store API: OK (no key required)' : `Steam Store API: HTTP ${res.status}`);
+  } catch (err) {
+    details.push(`Steam Store API: ${err instanceof Error ? err.message : 'unreachable'}`);
+  }
+
+  let igdbOk: boolean | null = null;
+  if (params.twitchClientId && params.twitchClientSecret) {
+    try {
+      const items = await searchIgdbCandidates('Portal', params.twitchClientId, params.twitchClientSecret);
+      igdbOk = items.length > 0;
+      details.push(igdbOk ? 'IGDB (Twitch OAuth): OK' : 'IGDB (Twitch OAuth): failed or empty');
+    } catch (err) {
+      igdbOk = false;
+      details.push(`IGDB: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+
+  let rawgOk: boolean | null = null;
+  if (params.rawgApiKey) {
+    try {
+      const items = await searchRawgCandidates('Portal', params.rawgApiKey);
+      rawgOk = items.length > 0;
+      details.push(rawgOk ? 'RAWG API: OK' : 'RAWG API: invalid key or empty response');
+    } catch (err) {
+      rawgOk = false;
+      details.push(`RAWG API: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+
+  return { steamOk, igdbOk, rawgOk, details };
+}

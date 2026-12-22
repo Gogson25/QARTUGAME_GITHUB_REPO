@@ -32,6 +32,14 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build QartuUeHelper (CUE4Parse + UAssetAPI)
+        run: dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 

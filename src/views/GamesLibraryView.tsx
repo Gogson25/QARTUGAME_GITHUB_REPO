@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { FolderOpen, FolderPlus, RefreshCw, Search, ShieldAlert, Trash2 } from 'lucide-react';
+import { FolderOpen, FolderPlus, Image as ImageIcon, RefreshCw, Search, ShieldAlert, Trash2 } from 'lucide-react';
 import type { GameProject, InterfaceLang, NavSection } from '../shared/types';
 import { PROJECT_STATUS_LABELS, t } from '../shared/i18n';
 import { CoverImage } from '../components/CoverImage';
+import { ArtworkPickerModal } from '../components/ArtworkPickerModal';
 
 interface GamesLibraryViewProps {
   lang: InterfaceLang;
@@ -10,6 +11,7 @@ interface GamesLibraryViewProps {
   projects: GameProject[];
   onSelectProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
+  onUpdateProjectCover: (projectId: string, coverUrl: string, steamAppId?: string) => void;
   onNavigate: (section: NavSection) => void;
   onOpenWizard: () => void;
 }
@@ -20,6 +22,7 @@ export function GamesLibraryView({
   projects,
   onSelectProject,
   onDeleteProject,
+  onUpdateProjectCover,
   onNavigate,
   onOpenWizard,
 }: GamesLibraryViewProps) {
@@ -27,6 +30,7 @@ export function GamesLibraryView({
   const [query, setQuery] = useState('');
   const [engineFilter, setEngineFilter] = useState<'ALL' | 'UE4' | 'UE5'>('ALL');
   const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const [coverPickerProject, setCoverPickerProject] = useState<GameProject | null>(null);
 
   const filtered = projects.filter((p) => {
     const matchesEngine = engineFilter === 'ALL' || p.engine === engineFilter;
@@ -201,6 +205,14 @@ export function GamesLibraryView({
                       {isKa ? 'სამუშაო სივრცის გახსნა' : 'Open Workspace'}
                     </button>
                     <button
+                      onClick={() => setCoverPickerProject(project)}
+                      className="rounded-lg border border-[#232F46] p-1.5 text-slate-300 transition-colors hover:border-[#38BDF8] hover:text-[#38BDF8]"
+                      title={isKa ? 'ქავერის შეცვლა / ძებნა' : 'Change / Fetch Cover'}
+                      aria-label={`Change cover for ${project.name}`}
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                    </button>
+                    <button
                       onClick={() => onDeleteProject(project.id)}
                       className="rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-400"
                       aria-label={`Remove ${project.name}`}
@@ -214,6 +226,15 @@ export function GamesLibraryView({
           })
         )}
       </div>
+
+      <ArtworkPickerModal
+        open={Boolean(coverPickerProject)}
+        lang={lang}
+        isDesktop={isDesktop}
+        project={coverPickerProject}
+        onClose={() => setCoverPickerProject(null)}
+        onApplyCover={onUpdateProjectCover}
+      />
     </div>
   );
 }

@@ -33,6 +33,7 @@ interface ToolDefinition {
   license: string;
   licenseUrl: string;
   oodleNote?: string;
+  bundledBuiltin?: boolean;
   assetMatcher: (assetName: string) => boolean;
 }
 
@@ -98,24 +99,22 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     },
   },
   {
-    id: 'uassetlocalize',
-    name: 'UAssetLocalize',
-    fallbackVersion: '0.9.4',
-    executableName: 'UassetLocalize.exe',
-    healthArgs: ['--help'],
-    purposeKa: 'StringTable, DataTable და .uasset/.uexp/.umap ფაილებიდან FText/FString ამოღება და ჩაწერა',
-    purposeEn: 'Extract and write back FText/FString in supported cooked .uasset/.uexp/.umap assets',
+    id: 'uehelper',
+    name: 'QartuUeHelper (CUE4Parse + UAssetAPI)',
+    fallbackVersion: '1.0.0',
+    executableName: 'QartuUeHelper.exe',
+    healthArgs: ['--version'],
+    purposeKa: 'CUE4Parse (Apache-2.0) და UAssetAPI (MIT) — StringTable, DataTable, .uasset/.uexp ტექსტებისა და .ufont ფონტების ამოღება',
+    purposeEn: 'CUE4Parse (Apache-2.0) + UAssetAPI (MIT) — Extract & update StringTable, DataTable, .uasset strings, and .ufont fonts',
     required: false,
-    supportedFormats: ['.uasset', '.uexp', '.umap'],
-    compatibilityNote: 'Selected UE4/UE5 cooked assets (game mappings may be required)',
-    sourceUrl: 'https://github.com/rm-NoobInCoding/UassetLocalize',
-    releaseApiUrl: 'https://api.github.com/repos/rm-NoobInCoding/UassetLocalize/releases/latest',
-    license: 'GPL-3.0',
-    licenseUrl: 'https://github.com/rm-NoobInCoding/UassetLocalize/blob/main/LICENSE',
-    assetMatcher: (name) => {
-      const n = name.toLowerCase();
-      return n.endsWith('.zip') && !n.includes('source');
-    },
+    supportedFormats: ['.uasset', '.uexp', '.umap', '.ufont', 'IoStore / PAK'],
+    compatibilityNote: 'Built-in QartuGame .NET 8 helper powered by CUE4Parse (Apache-2.0) & UAssetAPI (MIT)',
+    sourceUrl: 'https://github.com/CUE4Parse/CUE4Parse',
+    releaseApiUrl: 'https://api.github.com/repos/atenfyr/UAssetAPI/releases/latest',
+    license: 'Apache-2.0 / MIT',
+    licenseUrl: 'https://github.com/FabianFG/CUE4Parse/blob/master/LICENSE',
+    bundledBuiltin: true,
+    assetMatcher: () => false,
   },
   {
     id: 'ffmpeg',
@@ -265,6 +264,26 @@ function getCandidateExeNames(def: ToolDefinition): string[] {
   return [base, def.id, def.executableName];
 }
 
+function findBundledToolExecutable(def: ToolDefinition): string | null {
+  if (!def.bundledBuiltin) return null;
+  const candidates = getCandidateExeNames(def);
+  const searchDirs: string[] = [];
+  const resourcesPath = (process as { resourcesPath?: string }).resourcesPath;
+  if (typeof resourcesPath === 'string' && resourcesPath) {
+    searchDirs.push(path.join(resourcesPath, 'tools', def.id));
+    searchDirs.push(path.join(resourcesPath, 'tools-bundle', def.id));
+  }
+  searchDirs.push(path.resolve('tools-bundle', def.id));
+  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net8.0', 'win-x64', 'publish'));
+  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net8.0', 'win-x64'));
+
+  for (const dir of searchDirs) {
+    const found = findExecutableRecursively(dir, candidates, 3);
+    if (found) return found;
+  }
+  return null;
+}
+
 export function getInstalledToolExecutable(toolsDir: string, toolId: string): string | null {
   const def = TOOL_DEFINITIONS.find((t) => t.id === toolId);
   if (!def) return null;
@@ -274,7 +293,9 @@ export function getInstalledToolExecutable(toolsDir: string, toolId: string): st
     return record.executablePath;
   }
   const toolSubdir = path.join(toolsDir, toolId);
-  return findExecutableRecursively(toolSubdir, getCandidateExeNames(def));
+  const installed = findExecutableRecursively(toolSubdir, getCandidateExeNames(def));
+  if (installed) return installed;
+  return findBundledToolExecutable(def);
 }
 
 export function runExecutableHealthCheck(
@@ -739,6 +760,18 @@ export async function checkDependencyUpdates(
     const record = manifest[def.id];
     const now = new Date().toISOString();
 
+    if (def.bundledBuiltin) {
+      results.push(
+        buildEntryFromDef(def, record, exePath, {
+          latestVersion: def.fallbackVersion,
+          dependencyStatus: exePath ? 'installed' : 'not_installed',
+          updateStatus: exePath ? 'up_to_date' : 'not_installed',
+          lastCheckedAt: now,
+        }),
+      );
+      continue;
+    }
+
     try {
       const release = await fetchLatestRelease(def);
       const latestVersion = release.tag_name ? normalizeVersion(release.tag_name) : undefined;
@@ -787,6 +820,52 @@ export async function installDependency(
   const def = TOOL_DEFINITIONS.find((t) => t.id === toolId);
   if (!def) {
     throw new Error(`Unknown dependency ID: ${toolId}`);
+  }
+
+  if (def.bundledBuiltin) {
+    const bundledExe = findBundledToolExecutable(def);
+    if (!bundledExe) {
+      const existingExe = getInstalledToolExecutable(toolsDir, toolId);
+      const msg =
+        'QartuUeHelper.exe (CUE4Parse + UAssetAPI) is built inside the Windows release package. If missing in dev mode, compile tools/QartuUeHelper with .NET 8 SDK.';
+      const tool = buildEntryFromDef(def, loadToolManifest(toolsDir)[toolId], existingExe, {
+        dependencyStatus: existingExe ? 'installed' : 'not_installed',
+        lastError: existingExe ? undefined : msg,
+      });
+      onProgress?.({ toolId, status: tool.dependencyStatus, message: msg, error: existingExe ? undefined : msg });
+      return { ok: Boolean(existingExe), tool, error: existingExe ? undefined : msg };
+    }
+    const targetDir = path.join(toolsDir, toolId);
+    fs.mkdirSync(targetDir, { recursive: true });
+    const destExe = assertPathInside(targetDir, path.join(targetDir, path.basename(bundledExe)));
+    if (path.resolve(bundledExe) !== path.resolve(destExe)) {
+      fs.copyFileSync(bundledExe, destExe);
+    }
+    const health = await runExecutableHealthCheck(destExe, def.healthArgs);
+    const checksum = await computeFileSha256(destExe);
+    const now = new Date().toISOString();
+    const manifest = loadToolManifest(toolsDir);
+    manifest[toolId] = {
+      id: toolId,
+      installedVersion: def.fallbackVersion,
+      executablePath: destExe,
+      installedAt: now,
+      lastCheckedAt: now,
+      checksumSha256: checksum,
+      sourceUrl: def.sourceUrl,
+      healthCheckOutput: health.output,
+    };
+    saveToolManifest(toolsDir, manifest);
+    const tool = buildEntryFromDef(def, manifest[toolId], destExe, {
+      dependencyStatus: health.ok ? 'installed' : 'failed',
+      installed: health.ok,
+      integrityStatus: 'verified',
+      healthCheckOutput: health.output,
+      lastCheckedAt: now,
+      lastError: health.error,
+    });
+    onProgress?.({ toolId, status: tool.dependencyStatus, message: health.ok ? `${def.name} ready.` : health.error ?? 'Check failed.' });
+    return { ok: health.ok, tool, error: health.error };
   }
 
   if (process.platform !== 'win32') {

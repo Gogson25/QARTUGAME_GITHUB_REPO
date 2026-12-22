@@ -93,6 +93,7 @@ async function startServer() {
     const body = (req.body ?? {}) as {
       jobId?: unknown;
       model?: unknown;
+      fallbackModels?: unknown;
       thinkingLevel?: unknown;
       gameTitle?: unknown;
       mode?: unknown;
@@ -131,9 +132,14 @@ async function startServer() {
         ? body.thinkingLevel
         : undefined;
 
+    const fallbackModels = Array.isArray(body.fallbackModels)
+      ? body.fallbackModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+      : undefined;
+
     const result = await translateBatchWithGemini(getServerGeminiKey(), {
       jobId: typeof body.jobId === 'string' ? body.jobId : undefined,
       model,
+      fallbackModels,
       thinkingLevel,
       gameTitle: typeof body.gameTitle === 'string' ? body.gameTitle : undefined,
       mode,

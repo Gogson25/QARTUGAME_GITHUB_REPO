@@ -11,7 +11,8 @@
 - **RePak** (`https://github.com/DaKao823/repak`) — MIT / Apache-2.0
 - **Retoc** (`https://github.com/trumank/retoc`) — MIT
 - **UnrealLocres** (`https://github.com/akintos/UnrealLocres`) — MIT
-- **UAssetLocalize** (`https://github.com/rm-NoobInCoding/UassetLocalize`) — GPL-3.0
+- **CUE4Parse** (`https://github.com/FabianFG/CUE4Parse`) — Apache-2.0 (used in `QartuUeHelper`)
+- **UAssetAPI** (`https://github.com/atenfyr/UAssetAPI`) — MIT (used in `QartuUeHelper`)
 - **FFmpeg** (`https://github.com/FFmpeg/FFmpeg`) — LGPL-2.1+
 
 ## Georgian Fonts

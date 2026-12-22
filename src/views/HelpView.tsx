@@ -32,8 +32,8 @@ const GUIDE_SECTIONS = [
   {
     titleKa: '5. ტექნიკური შეზღუდვები (.pak / .utoc / .uasset)',
     titleEn: '5. Technical Limitations (.pak / .utoc / .uasset)',
-    bodyKa: 'QartuGame ამუშავებს .locres, .po, .manifest, .csv, .json, .xml, .ini, .srt/.vtt და .ttf/.otf ფაილებს ჩაშენებული პარსერებით. შეკუმშული .pak, UE5 IoStore (.utoc/.ucas) და cooked .uasset კონტეინერებისთვის საჭიროა გარე CLI ინსტრუმენტები (RePak, Retoc, UAssetLocalize) Windows დესკტოპ ვერსიაში.',
-    bodyEn: 'QartuGame parses .locres, .po, .manifest, .csv, .json, .xml, .ini, .srt/.vtt, and .ttf/.otf natively. Cooked .pak, UE5 IoStore (.utoc/.ucas), and .uasset archives require external CLI adapters (RePak, Retoc, UAssetLocalize) in the Windows desktop app.',
+    bodyKa: 'QartuGame ამუშავებს .locres, .po, .manifest, .csv, .json, .xml, .ini, .srt/.vtt და .ttf/.otf ფაილებს ჩაშენებული პარსერებით. შეკუმშული .pak, UE5 IoStore (.utoc/.ucas) და cooked .uasset კონტეინერებისთვის გამოიყენება RePak, Retoc და ჩაშენებული QartuUeHelper (CUE4Parse + UAssetAPI) Windows დესკტოპ ვერსიაში.',
+    bodyEn: 'QartuGame parses .locres, .po, .manifest, .csv, .json, .xml, .ini, .srt/.vtt, and .ttf/.otf natively. Cooked .pak, UE5 IoStore (.utoc/.ucas), and .uasset archives use RePak, Retoc, and the bundled QartuUeHelper (CUE4Parse + UAssetAPI) in the Windows desktop app.',
   },
 ];
 

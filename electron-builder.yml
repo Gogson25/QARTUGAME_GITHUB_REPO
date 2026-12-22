@@ -11,6 +11,8 @@ files:
 extraResources:
   - from: build/icon.svg
     to: icon.svg
+  - from: tools-bundle/uehelper
+    to: tools/uehelper
 win:
   target:
     - target: nsis

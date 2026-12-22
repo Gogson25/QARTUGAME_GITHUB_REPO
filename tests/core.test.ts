@@ -56,7 +56,7 @@ import {
   parseRetocListOutput,
   validateArchiveEntryPath,
 } from '../electron/services/archiveService.ts';
-import { runFfmpegConvert, runUAssetLocalize, runUnrealLocres } from '../electron/services/locToolService.ts';
+import { runFfmpegConvert, runUeHelper, runUnrealLocres } from '../electron/services/locToolService.ts';
 import { isAllowedOllamaDownloadUrl } from '../electron/services/ollamaSetup.ts';
 import {
   isValidGitHubRepoSlug,
@@ -657,14 +657,14 @@ test('locToolService: reports missing tools honestly instead of faking success',
     assert.equal(locRes.ok, false);
     assert.ok(locRes.error?.includes('UnrealLocres is not installed'));
 
-    const uassetRes = await runUAssetLocalize({
+    const ueRes = await runUeHelper({
       toolsDir: emptyToolsDir,
-      mode: 'extract',
+      mode: 'extract-strings',
       inputPath: path.join(emptyToolsDir, 'a.uasset'),
       outputPath: path.join(emptyToolsDir, 'a.json'),
     });
-    assert.equal(uassetRes.ok, false);
-    assert.ok(uassetRes.error?.includes('UAssetLocalize is not installed'));
+    assert.equal(ueRes.ok, false);
+    assert.ok(ueRes.error?.includes('QartuUeHelper'));
 
     const ffmpegRes = await runFfmpegConvert({
       toolsDir: emptyToolsDir,

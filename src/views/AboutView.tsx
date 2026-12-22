@@ -50,7 +50,8 @@ export function AboutView({ lang }: AboutViewProps) {
           <div>· RePak — MIT / Apache-2.0 (external adapter)</div>
           <div>· Retoc — MIT (external adapter)</div>
           <div>· UnrealLocres — MIT (external adapter)</div>
-          <div>· UAssetLocalize — GPL-3.0 (external adapter)</div>
+          <div>· CUE4Parse — Apache-2.0 (QartuUeHelper)</div>
+          <div>· UAssetAPI — MIT (QartuUeHelper)</div>
           <div>· Noto Sans / Serif Georgian — SIL OFL 1.1</div>
           <div>· Ollama — MIT (optional local fallback)</div>
         </div>

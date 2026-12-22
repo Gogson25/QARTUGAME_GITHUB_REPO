@@ -180,7 +180,7 @@ export interface TranslationEntry {
   sourceLang: string;
   targetLang: string;
   filePath: string;
-  assetType: 'locres' | 'string_table' | 'data_table' | 'dialogue' | 'ui' | 'subtitle' | 'po' | 'csv' | 'json' | 'xml' | 'ini' | 'manifest';
+  assetType: 'locres' | 'string_table' | 'data_table' | 'dialogue' | 'ui' | 'subtitle' | 'uasset' | 'po' | 'csv' | 'json' | 'xml' | 'ini' | 'manifest';
   category: 'dialogue' | 'ui' | 'quest' | 'item' | 'tutorial' | 'subtitle' | 'system' | 'achievement';
   speaker?: string;
   contextNote?: string;
@@ -620,6 +620,129 @@ export interface GeminiBatchEntryResult {
   error?: string;
 }
 
+export type GeminiErrorKind =
+  | 'model_quota_or_rate_limit'
+  | 'project_quota_exhausted'
+  | 'api_key_invalid'
+  | 'permission_denied'
+  | 'model_not_found'
+  | 'network_error'
+  | 'cancelled'
+  | 'other';
+
+export interface GeminiFallbackModelPriority {
+  id: string;
+  enabled: boolean;
+}
+
+export interface GeminiFallbackEvent {
+  fromModel: string;
+  toModel: string;
+  reasonKa: string;
+  reasonEn: string;
+  timestamp: string;
+}
+
+export interface TranslationCheckpoint {
+  projectId: string;
+  jobId: string;
+  queueIds: string[];
+  completedIds: string[];
+  failedIds: string[];
+  activeModel: string;
+  paused: boolean;
+  updatedAt: string;
+}
+
+export type PakDiffStatus = 'added' | 'replaced' | 'removed' | 'unchanged';
+
+export interface PakDiffEntry {
+  path: string;
+  name: string;
+  directory: string;
+  status: PakDiffStatus;
+  category: AssetCategory;
+  resourceType?: ResourceType;
+  sizeA?: number;
+  sizeB?: number;
+  compressedA?: boolean;
+  compressedB?: boolean;
+}
+
+export interface PakComparisonResult {
+  archiveA: ArchiveInfo;
+  archiveB: ArchiveInfo;
+  totalEntriesA: number;
+  totalEntriesB: number;
+  added: PakDiffEntry[];
+  replaced: PakDiffEntry[];
+  baseOnly: PakDiffEntry[];
+  unchangedCount: number;
+  localizationFiles: PakDiffEntry[];
+  fontFiles: PakDiffEntry[];
+  audioFiles: PakDiffEntry[];
+  warnings: string[];
+}
+
+export interface AutoExtractionSummary {
+  gameName: string;
+  engine: GameEngineType;
+  steamAppId?: string;
+  totalArchivesScanned: number;
+  extractedLocalizationFiles: number;
+  extractedFontFiles: number;
+  extractedAudioFiles: number;
+  extractedTextStrings: number;
+  unstructuredCandidateStrings: number;
+  ueHelperUsed: boolean;
+  warnings: string[];
+}
+
+export type ArtworkSource =
+  | 'steam'
+  | 'igdb'
+  | 'rawg'
+  | 'official_site'
+  | 'local_asset'
+  | 'custom_upload'
+  | 'placeholder';
+
+export interface ArtworkCandidate {
+  id: string;
+  title: string;
+  source: ArtworkSource;
+  imageUrl: string;
+  thumbnailUrl?: string;
+  releaseYear?: string;
+  developer?: string;
+  publisher?: string;
+  steamAppId?: string;
+  externalId?: string;
+  confidence: number;
+  attribution: string;
+}
+
+export interface ArtworkMetadata {
+  projectId: string;
+  source: ArtworkSource;
+  localPath?: string;
+  remoteUrl?: string;
+  dataUrl?: string;
+  titleMatched?: string;
+  steamAppId?: string;
+  attribution?: string;
+  verified: boolean;
+  updatedAt: string;
+}
+
+export interface ExternalMetadataProviderStatus {
+  twitchConfigured: boolean;
+  twitchClientIdHint?: string;
+  rawgConfigured: boolean;
+  rawgKeyHint?: string;
+  encryptionAvailable: boolean;
+}
+
 export interface GeminiBatchTranslateResponse {
   ok: boolean;
   model: string;
@@ -628,6 +751,9 @@ export interface GeminiBatchTranslateResponse {
   error?: string;
   errorCode?: string;
   rateLimited?: boolean;
+  rateLimitType?: GeminiErrorKind;
+  fallbackUsed?: boolean;
+  fallbackLog?: GeminiFallbackEvent[];
 }
 
 export interface GeminiReviewResult {
@@ -740,6 +866,9 @@ export interface AppSettings {
   geminiModelId: string;
   geminiBackupModelId: string;
   geminiFallbackPolicy: GeminiFallbackPolicy;
+  geminiFallbackOrder: GeminiFallbackModelPriority[];
+  geminiLastTestedAt?: string;
+  geminiLastTestedModel?: string;
   geminiAutoReview: boolean;
   geminiThinkingLevel: GeminiThinkingLevel;
   aiBatchSize: number;
@@ -787,6 +916,20 @@ export interface ElectronQartuAPI {
     subtitles: SubtitleCue[];
     warnings: string[];
   }>;
+  autoAnalyzeAndExtractGame: (params: {
+    projectId: string;
+    gameDir: string;
+    aesKey?: string;
+    targetLanguage?: string;
+  }) => Promise<{
+    projectPatch: Partial<GameProject>;
+    assets: DiscoveredAsset[];
+    entries: TranslationEntry[];
+    fonts: GameFontAsset[];
+    audioAssets: AudioAsset[];
+    subtitles: SubtitleCue[];
+    summary: AutoExtractionSummary;
+  }>;
   inspectFontFile: (fontPath: string, projectTexts?: string[]) => Promise<FontInspectionResult>;
   onScanProgress: (callback: (progress: ScanProgressEvent) => void) => () => void;
   getHardwareInfo: () => Promise<HardwareInfo>;
@@ -810,6 +953,7 @@ export interface ElectronQartuAPI {
   geminiTranslateBatch: (payload: {
     jobId?: string;
     model: string;
+    fallbackModels?: string[];
     thinkingLevel?: GeminiThinkingLevel;
     gameTitle?: string;
     mode: TranslationMode;
@@ -877,6 +1021,13 @@ export interface ElectronQartuAPI {
     jobId: string;
   }) => Promise<{ ok: boolean; outputPakPath: string; stdoutTail: string; stderrTail: string; error?: string }>;
   cancelArchiveJob: (jobId: string) => Promise<boolean>;
+  comparePakArchives: (params: {
+    archivePathA: string;
+    archivePathB: string;
+    aesKeyA?: string;
+    aesKeyB?: string;
+    jobId?: string;
+  }) => Promise<PakComparisonResult>;
   onArchiveProgress: (callback: (event: ArchiveProgressEvent) => void) => () => void;
   oodleGetState: () => Promise<OodleConfigState>;
   oodleDetectLibraries: (gameDir?: string) => Promise<{ candidates: OodleDllCandidate[]; searchedDirs: string[] }>;
@@ -890,11 +1041,13 @@ export interface ElectronQartuAPI {
     targetPath: string;
     jobId: string;
   }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
-  runUAssetLocalize: (params: {
-    mode: 'extract' | 'import';
+  runUeHelper: (params: {
+    mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font';
     inputPath: string;
-    outputPath: string;
-    jobId: string;
+    outputPath?: string;
+    extraJsonPath?: string;
+    aesKey?: string;
+    jobId?: string;
   }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
   runFfmpegConvert: (params: {
     inputPath: string;
@@ -903,7 +1056,12 @@ export interface ElectronQartuAPI {
     jobId: string;
   }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
   showItemInFolder: (targetPath: string) => Promise<boolean>;
-  buildPatch: (projectId: string, entries: TranslationEntry[], format: 'locres' | 'po' | 'csv' | 'json', dryRun: boolean) => Promise<BuildHistoryEntry>;
+  buildPatch: (
+    projectId: string,
+    entries: TranslationEntry[],
+    format: 'locres' | 'po' | 'csv' | 'json' | 'pak',
+    dryRun: boolean,
+  ) => Promise<BuildHistoryEntry>;
   installPatch: (projectId: string, buildId: string) => Promise<{ installed: boolean; restorePoint?: RestorePoint; error?: string }>;
   restoreOriginalGame: (projectId: string, restorePointId: string) => Promise<{ restored: boolean; filesRemoved: number; filesRestored: number; error?: string }>;
   openExternalSafe: (url: string) => Promise<boolean>;
@@ -915,16 +1073,66 @@ export interface ElectronQartuAPI {
   dbDeleteProject: (projectId: string) => Promise<boolean>;
   dbGetEntries: (projectId: string) => Promise<TranslationEntry[]>;
   dbSaveEntries: (projectId: string, entries: TranslationEntry[]) => Promise<boolean>;
+  dbUpsertEntry: (projectId: string, entry: TranslationEntry) => Promise<boolean>;
+  dbUpsertEntriesBatch: (projectId: string, entries: TranslationEntry[]) => Promise<boolean>;
   dbGetGlossary: (projectId: string) => Promise<GlossaryTerm[]>;
   dbSaveGlossary: (projectId: string, terms: GlossaryTerm[]) => Promise<boolean>;
   dbGetCharacters: (projectId: string) => Promise<CharacterProfile[]>;
   dbSaveCharacters: (projectId: string, characters: CharacterProfile[]) => Promise<boolean>;
   dbGetTm: () => Promise<TranslationMemoryEntry[]>;
   dbSaveTm: (entries: TranslationMemoryEntry[]) => Promise<boolean>;
+  dbGetFonts: (projectId: string) => Promise<GameFontAsset[]>;
+  dbSaveFonts: (projectId: string, fonts: GameFontAsset[]) => Promise<boolean>;
+  dbGetAudioAssets: (projectId: string) => Promise<AudioAsset[]>;
+  dbSaveAudioAssets: (projectId: string, assets: AudioAsset[]) => Promise<boolean>;
+  dbGetSubtitles: (projectId: string) => Promise<SubtitleCue[]>;
+  dbSaveSubtitles: (projectId: string, subtitles: SubtitleCue[]) => Promise<boolean>;
+  dbGetCheckpoint: (projectId: string) => Promise<TranslationCheckpoint | null>;
+  dbSaveCheckpoint: (projectId: string, checkpoint: TranslationCheckpoint) => Promise<boolean>;
+  dbClearCheckpoint: (projectId: string) => Promise<boolean>;
+  dbGetArtworkCache: (projectId: string) => Promise<ArtworkMetadata | null>;
+  dbSaveArtworkCache: (projectId: string, metadata: ArtworkMetadata) => Promise<boolean>;
+  artworkFetchAuto: (params: {
+    projectId: string;
+    gameTitle: string;
+    steamAppId?: string;
+    gameDir?: string;
+  }) => Promise<ArtworkMetadata>;
+  artworkSearchCandidates: (params: {
+    gameTitle: string;
+    steamAppId?: string;
+    gameDir?: string;
+  }) => Promise<ArtworkCandidate[]>;
+  artworkSelectCandidate: (params: {
+    projectId: string;
+    candidate: ArtworkCandidate;
+  }) => Promise<ArtworkMetadata>;
+  artworkUploadCustom: (projectId: string) => Promise<ArtworkMetadata | null>;
+  artworkGetCached: (projectId: string) => Promise<ArtworkMetadata | null>;
+  externalCredsGetStatus: () => Promise<ExternalMetadataProviderStatus>;
+  externalCredsSaveTwitch: (clientId: string, clientSecret: string) => Promise<{
+    ok: boolean;
+    status: ExternalMetadataProviderStatus;
+    error?: string;
+  }>;
+  externalCredsSaveRawg: (apiKey: string) => Promise<{
+    ok: boolean;
+    status: ExternalMetadataProviderStatus;
+    error?: string;
+  }>;
+  externalCredsClear: () => Promise<{ ok: boolean; status: ExternalMetadataProviderStatus }>;
+  externalCredsTest: () => Promise<{
+    steamOk: boolean;
+    igdbOk: boolean | null;
+    rawgOk: boolean | null;
+    details: string[];
+  }>;
   dbGetBuilds: (projectId: string) => Promise<BuildHistoryEntry[]>;
   dbGetRestorePoints: (projectId: string) => Promise<RestorePoint[]>;
   dbGetLogs: (projectId?: string) => Promise<DiagnosticLogEntry[]>;
   dbSaveLog: (log: DiagnosticLogEntry) => Promise<boolean>;
+  clipboardReadText: () => Promise<string>;
+  clipboardWriteText: (text: string) => Promise<boolean>;
 }
 
 declare global {

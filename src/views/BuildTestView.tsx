@@ -33,7 +33,7 @@ interface BuildTestViewProps {
   onNavigateToFonts: () => void;
 }
 
-type BuildFormat = 'locres' | 'po' | 'csv' | 'json';
+type BuildFormat = 'locres' | 'po' | 'csv' | 'json' | 'pak';
 
 function downloadBytes(filename: string, bytes: Uint8Array, mime: string) {
   const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: mime });
@@ -439,6 +439,7 @@ export function BuildTestView({
           className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2.5 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
         >
           <option value="locres">Unreal Binary .locres (Compact v1 UTF-16LE)</option>
+          {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
           <option value="po">Gettext .po (UTF-8)</option>
           <option value="csv">Spreadsheet .csv (Formula-safe)</option>
           <option value="json">Structured .json</option>
@@ -543,7 +544,10 @@ export function BuildTestView({
                     <span className="text-[11px] text-slate-500">{(b.sizeBytes / 1024).toFixed(1)} KB</span>
                   </div>
                   <div className="truncate font-mono text-[11px] text-slate-400">{b.outputPath}</div>
-                  {isDesktop && !b.dryRun && !project.antiCheatDetected && project.patchInstallPath && (
+                  {isDesktop &&
+                    !b.dryRun &&
+                    !project.antiCheatDetected &&
+                    (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && b.outputFormat === 'pak')) && (
                     <button
                       onClick={() =>
                         requireInstallConfirmation

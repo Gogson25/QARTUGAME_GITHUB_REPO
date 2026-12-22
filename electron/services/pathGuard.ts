@@ -32,6 +32,7 @@ export function assertExistingDirectory(dirPath: string): string {
 }
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
+  'aistudio.google.com',
   'github.com',
   'tranzio.studio',
   'fonts.google.com',
@@ -39,6 +40,13 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'dejavu-fonts.github.io',
   'ollama.com',
   'store.steampowered.com',
+  'shared.fastly.steamstatic.com',
+  'cdn.cloudflare.steamstatic.com',
+  'api.igdb.com',
+  'id.twitch.tv',
+  'images.igdb.com',
+  'api.rawg.io',
+  'media.rawg.io',
 ]);
 
 export function isSafeExternalUrl(rawUrl: string): boolean {

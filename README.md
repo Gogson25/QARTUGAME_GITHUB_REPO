@@ -34,7 +34,7 @@
     - **RePak**: `https://github.com/trumank/repak`
     - **Retoc**: `https://github.com/trumank/retoc`
     - **UnrealLocres**: `https://github.com/akintos/UnrealLocres`
-    - **UAssetLocalize**: `https://github.com/rm-NoobInCoding/UassetLocalize`
+    - **QartuUeHelper**: `tools/QartuUeHelper` (.NET 8 helper built with CUE4Parse [Apache-2.0] + UAssetAPI [MIT])
     - **FFmpeg (LGPL)**: `https://github.com/BtbN/FFmpeg-Builds` (optional audio conversion only)
   - HTTPS host allowlist, SHA-256 verification when published, Zip-Slip protection, persisted `tools-manifest.json`, and real binary health checks (`spawn`, `shell: false`). Proprietary Oodle DLLs (`oo2core_*.dll`) are **never** downloaded automatically.
 

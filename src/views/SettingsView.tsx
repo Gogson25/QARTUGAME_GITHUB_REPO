@@ -3,6 +3,10 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Play,
@@ -15,6 +19,7 @@ import {
 import type {
   AppSettings,
   DiagnosticLogEntry,
+  ExternalMetadataProviderStatus,
   GeminiFallbackPolicy,
   GeminiKeyStatus,
   GeminiTestResponse,
@@ -53,6 +58,7 @@ export function SettingsView({
   const isKa = lang === 'ka';
   const [keyStatus, setKeyStatus] = useState<GeminiKeyStatus | null>(null);
   const [desktopKeyInput, setDesktopKeyInput] = useState('');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMsg, setKeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -62,13 +68,26 @@ export function SettingsView({
   const [ollamaResult, setOllamaResult] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  const [extStatus, setExtStatus] = useState<ExternalMetadataProviderStatus | null>(null);
+  const [twitchIdInput, setTwitchIdInput] = useState('');
+  const [twitchSecretInput, setTwitchSecretInput] = useState('');
+  const [rawgKeyInput, setRawgKeyInput] = useState('');
+  const [showExtSecrets, setShowExtSecrets] = useState(false);
+  const [extMsg, setExtMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingExt, setTestingExt] = useState(false);
+
   const refreshKeyStatus = async () => {
     const ks = await getGeminiKeyStatus();
     setKeyStatus(ks);
+    if (isDesktop && window.qartuAPI?.externalCredsGetStatus) {
+      const es = await window.qartuAPI.externalCredsGetStatus();
+      setExtStatus(es);
+    }
   };
 
   useEffect(() => {
     void refreshKeyStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSaveDesktopKey = async () => {
@@ -80,6 +99,7 @@ export function SettingsView({
     setKeyBusy(false);
     if (res.ok) {
       setDesktopKeyInput('');
+      setShowGeminiKey(false);
       setKeyMsg({
         ok: true,
         text: isKa
@@ -113,8 +133,15 @@ export function SettingsView({
     setTestingGemini(true);
     setGeminiTestResult(null);
     try {
-      const res = await runGeminiModelTest(settings.geminiModelId || 'gemini-helium');
+      const targetModel = settings.geminiModelId || 'gemini-3.8-flash';
+      const res = await runGeminiModelTest(targetModel);
       setGeminiTestResult(res);
+      if (res.ok) {
+        onUpdateSettings({
+          geminiLastTestedAt: new Date().toISOString(),
+          geminiLastTestedModel: res.model || targetModel,
+        });
+      }
     } catch (e) {
       setGeminiTestResult({
         ok: false,
@@ -162,6 +189,51 @@ export function SettingsView({
     );
   };
 
+  const handleSaveExternalArtworkCreds = async () => {
+    if (!isDesktop || !window.qartuAPI) return;
+    setExtMsg(null);
+    let lastStatus = extStatus;
+    if (twitchIdInput.trim() || twitchSecretInput.trim()) {
+      const res = await window.qartuAPI.externalCredsSaveTwitch(twitchIdInput.trim(), twitchSecretInput.trim());
+      if (!res.ok) {
+        setExtMsg({ ok: false, text: res.error ?? 'Failed to save Twitch/IGDB credentials.' });
+        return;
+      }
+      lastStatus = res.status;
+      setTwitchIdInput('');
+      setTwitchSecretInput('');
+    }
+    if (rawgKeyInput.trim()) {
+      const res = await window.qartuAPI.externalCredsSaveRawg(rawgKeyInput.trim());
+      if (!res.ok) {
+        setExtMsg({ ok: false, text: res.error ?? 'Failed to save RAWG API key.' });
+        return;
+      }
+      lastStatus = res.status;
+      setRawgKeyInput('');
+    }
+    if (lastStatus) setExtStatus(lastStatus);
+    setExtMsg({
+      ok: true,
+      text: isKa ? 'გარე მეტადატა გასაღებები დაშიფრულად შეინახა.' : 'Metadata provider credentials encrypted and saved.',
+    });
+  };
+
+  const handleTestExternalArtworkCreds = async () => {
+    if (!isDesktop || !window.qartuAPI?.externalCredsTest) return;
+    setTestingExt(true);
+    setExtMsg(null);
+    try {
+      const res = await window.qartuAPI.externalCredsTest();
+      const allOk = res.steamOk && res.igdbOk !== false && res.rawgOk !== false;
+      setExtMsg({ ok: allOk, text: res.details.join(' · ') });
+    } catch (err) {
+      setExtMsg({ ok: false, text: err instanceof Error ? err.message : 'Test failed.' });
+    } finally {
+      setTestingExt(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-[1100px] space-y-6 p-6 lg:p-8">
       <div>
@@ -207,30 +279,78 @@ export function SettingsView({
               <KeyRound className="h-3.5 w-3.5 text-[#38BDF8]" />
               <span>{isKa ? 'Gemini API გასაღების სტატუსი' : 'Gemini API Key Status'}</span>
             </div>
-            <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${keyStatus?.configured ? 'text-emerald-400' : 'text-amber-400'}`}>
-              {keyStatus?.configured ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-              {keyStatus?.configured
-                ? isKa ? `კონფიგურირებულია ${keyStatus.maskedHint ? `(${keyStatus.maskedHint})` : ''}` : `Configured ${keyStatus.maskedHint ? `(${keyStatus.maskedHint})` : ''}`
-                : isKa ? 'არ არის კონფიგურირებული' : 'Not configured'}
+            <div className="flex flex-wrap items-center gap-3">
+              {settings.geminiLastTestedAt && (
+                <span className="text-[11px] text-slate-400">
+                  {isKa ? 'ბოლო ტესტი:' : 'Last connected:'}{' '}
+                  {new Date(settings.geminiLastTestedAt).toLocaleString()}
+                  {settings.geminiLastTestedModel ? ` (${settings.geminiLastTestedModel})` : ''}
+                </span>
+              )}
+              <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${keyStatus?.configured ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {keyStatus?.configured ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+                {keyStatus?.configured
+                  ? isKa ? `კონფიგურირებულია ${keyStatus.maskedHint ? `(${keyStatus.maskedHint})` : ''}` : `Configured ${keyStatus.maskedHint ? `(${keyStatus.maskedHint})` : ''}`
+                  : isKa ? 'არ არის კონფიგურირებული' : 'Not configured'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#1E2A42] bg-[#111724] px-3 py-2">
+            <span className="text-xs text-slate-200">
+              {isKa
+                ? 'შექმენი ან აიღე შენი Gemini API Key, დააკოპირე და ჩასვი აქ.'
+                : 'Create or obtain your Gemini API Key, copy it, and paste it here.'}
             </span>
+            {isDesktop && window.qartuAPI ? (
+              <button
+                type="button"
+                onClick={() => void window.qartuAPI?.openExternalSafe('https://aistudio.google.com/app/apikey')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2.5 py-1 text-[11px] font-medium text-[#38BDF8] hover:bg-[#38BDF8]/20"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>{isKa ? 'Gemini API Key-ს მიღება' : 'Get Gemini API Key'}</span>
+              </button>
+            ) : (
+              <a
+                href="https://aistudio.google.com/app/apikey"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2.5 py-1 text-[11px] font-medium text-[#38BDF8] hover:bg-[#38BDF8]/20"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>{isKa ? 'Gemini API Key-ს მიღება' : 'Get Gemini API Key'}</span>
+              </a>
+            )}
           </div>
 
           {isDesktop ? (
             <div className="space-y-2">
               <div className="flex flex-wrap gap-2">
-                <input
-                  type="password"
-                  value={desktopKeyInput}
-                  onChange={(e) => setDesktopKeyInput(e.target.value)}
-                  placeholder={isKa ? 'ჩასვი Gemini API გასაღები (დაიშიფრება DPAPI-ით)' : 'Enter Gemini API key (encrypted via Windows DPAPI)'}
-                  className="min-w-[260px] flex-1 rounded-lg border border-[#232F46] bg-[#111724] px-3 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
-                />
+                <div className="relative flex min-w-[260px] flex-1">
+                  <input
+                    type={showGeminiKey ? 'text' : 'password'}
+                    value={desktopKeyInput}
+                    onChange={(e) => setDesktopKeyInput(e.target.value)}
+                    placeholder={isKa ? 'ჩასვი Gemini API Key…' : 'Paste Gemini API key (encrypted via Windows DPAPI)'}
+                    className="w-full rounded-lg border border-[#232F46] bg-[#111724] py-1.5 pl-3 pr-9 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiKey((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-white"
+                    aria-label={showGeminiKey ? 'Hide API key' : 'Show API key'}
+                    title={showGeminiKey ? (isKa ? 'დამალვა' : 'Hide key') : (isKa ? 'ჩვენება' : 'Show key')}
+                  >
+                    {showGeminiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
                 <button
                   onClick={() => void handleSaveDesktopKey()}
                   disabled={keyBusy || !desktopKeyInput.trim()}
                   className="rounded-lg bg-[#38BDF8] px-3 py-1.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
                 >
-                  {isKa ? 'დაშიფრულად შენახვა' : 'Save Encrypted'}
+                  {isKa ? 'შენახვა' : 'Save'}
                 </button>
                 {keyStatus?.source === 'windows_dpapi' && (
                   <button
@@ -238,7 +358,7 @@ export function SettingsView({
                     disabled={keyBusy}
                     className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/10"
                   >
-                    {isKa ? 'წაშლა' : 'Clear'}
+                    {isKa ? 'წაშლა' : 'Remove'}
                   </button>
                 )}
               </div>
@@ -512,6 +632,115 @@ export function SettingsView({
           <p className="font-mono text-xs text-slate-400">
             Hardware: {hardware.cpuModel} ({hardware.cpuCores} cores) · {hardware.totalRamGb} GB RAM ({hardware.freeRamGb} GB free)
           </p>
+        )}
+      </section>
+
+      {/* Official Game Cover Providers (Steam automatic + optional IGDB / RAWG) */}
+      <section className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-[#38BDF8]" />
+            <h2 className="text-sm font-semibold text-white">
+              {isKa ? 'თამაშის ოფიციალური ქავერები (Steam · IGDB · RAWG)' : 'Official Game Cover Providers (Steam · IGDB · RAWG)'}
+            </h2>
+          </div>
+          {isDesktop && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTestExternalArtworkCreds()}
+                disabled={testingExt}
+                className="flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+              >
+                {testingExt ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                <span>{isKa ? 'პროვაიდერების ტესტი' : 'Test Cover APIs'}</span>
+              </button>
+              {(extStatus?.twitchConfigured || extStatus?.rawgConfigured) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const cleared = await window.qartuAPI?.externalCredsClear();
+                    if (cleared) setExtStatus(cleared.status);
+                    setExtMsg({ ok: true, text: isKa ? 'გასაღებები გასუფთავდა.' : 'Metadata credentials cleared.' });
+                  }}
+                  className="rounded-lg border border-red-500/35 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/10"
+                >
+                  {isKa ? 'წაშლა' : 'Clear'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-400">
+          {isKa
+            ? 'Steam Store ქავერები მუშაობს ავტომატურად API გასაღების გარეშე. Non-Steam თამაშებისთვის სურვილისამებრ შეგიძლიათ დაამატოთ IGDB (Twitch) ან RAWG გასაღებები.'
+            : 'Steam Store official covers work automatically with zero API keys. For non-Steam / Epic games, you may optionally configure IGDB (Twitch) or RAWG credentials below.'}
+        </p>
+
+        {isDesktop && (
+          <div className="space-y-3 rounded-lg border border-[#212C42] bg-[#0B0F17] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className={extStatus?.twitchConfigured ? 'text-emerald-400' : 'text-slate-400'}>
+                IGDB: {extStatus?.twitchConfigured ? `Configured (${extStatus.twitchClientIdHint})` : 'Optional / not set'}
+              </span>
+              <span className={extStatus?.rawgConfigured ? 'text-emerald-400' : 'text-slate-400'}>
+                RAWG: {extStatus?.rawgConfigured ? `Configured (${extStatus.rawgKeyHint})` : 'Optional / not set'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowExtSecrets((v) => !v)}
+                className="flex items-center gap-1 text-slate-400 hover:text-white"
+              >
+                {showExtSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                <span>{showExtSecrets ? (isKa ? 'დამალვა' : 'Hide') : (isKa ? 'ჩვენება' : 'Show')}</span>
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <input
+                type={showExtSecrets ? 'text' : 'password'}
+                value={twitchIdInput}
+                onChange={(e) => setTwitchIdInput(e.target.value)}
+                placeholder="Twitch Client ID (IGDB)"
+                className="rounded-lg border border-[#232F46] bg-[#111724] px-3 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+              />
+              <input
+                type={showExtSecrets ? 'text' : 'password'}
+                value={twitchSecretInput}
+                onChange={(e) => setTwitchSecretInput(e.target.value)}
+                placeholder="Twitch Client Secret (IGDB)"
+                className="rounded-lg border border-[#232F46] bg-[#111724] px-3 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+              />
+              <input
+                type={showExtSecrets ? 'text' : 'password'}
+                value={rawgKeyInput}
+                onChange={(e) => setRawgKeyInput(e.target.value)}
+                placeholder="RAWG API Key"
+                className="rounded-lg border border-[#232F46] bg-[#111724] px-3 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                {isKa
+                  ? 'გასაღებები ინახება დაშიფრულად Windows DPAPI-ით.'
+                  : 'Stored encrypted via Windows DPAPI.'}
+              </span>
+              <button
+                type="button"
+                disabled={!twitchIdInput.trim() && !twitchSecretInput.trim() && !rawgKeyInput.trim()}
+                onClick={() => void handleSaveExternalArtworkCreds()}
+                className="rounded-lg bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+              >
+                {isKa ? 'გასაღებების შენახვა' : 'Save Cover Keys'}
+              </button>
+            </div>
+
+            {extMsg && (
+              <p className={`text-[11px] ${extMsg.ok ? 'text-emerald-300' : 'text-red-300'}`}>{extMsg.text}</p>
+            )}
+          </div>
         )}
       </section>
 

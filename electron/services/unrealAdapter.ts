@@ -60,7 +60,7 @@ export interface ExtensionClassification {
 
 export function classifyExtension(
   ext: string,
-  toolAvailability?: { repakInstalled?: boolean; retocInstalled?: boolean },
+  toolAvailability?: { repakInstalled?: boolean; retocInstalled?: boolean; ueHelperInstalled?: boolean },
 ): ExtensionClassification {
   switch (ext.toLowerCase()) {
     case '.locres':
@@ -114,18 +114,22 @@ export function classifyExtension(
         resourceType: 'FONT_RESOURCE',
         supported: true,
         supportLevel: 'partial',
-        diagnosticReason: 'Wrapped Unreal font container (.ufont). Use UAssetAPI/RePak to extract embedded TTF/OTF.',
+        diagnosticReason: 'Wrapped Unreal font container (.ufont). Use QartuUeHelper (CUE4Parse / UAssetAPI) or RePak to extract embedded TTF/OTF.',
       };
     case '.uasset':
     case '.uexp':
-    case '.umap':
+    case '.umap': {
+      const helperReady = toolAvailability?.ueHelperInstalled === true;
       return {
         category: 'text',
         resourceType: 'UNREAL_ASSET',
-        supported: false,
-        supportLevel: 'partial',
-        diagnosticReason: 'Cooked Unreal binary asset. Extract strings with UAssetLocalize (never sent raw to Gemini).',
+        supported: helperReady,
+        supportLevel: helperReady ? 'full' : 'partial',
+        diagnosticReason: helperReady
+          ? 'Cooked Unreal binary asset — QartuUeHelper (CUE4Parse / UAssetAPI) ready to extract StringTable/DataTable/FText.'
+          : 'Cooked Unreal binary asset. Extract strings with QartuUeHelper (CUE4Parse / UAssetAPI) — never sent raw to Gemini.',
       };
+    }
     case '.wav':
     case '.ogg':
       return {
@@ -204,6 +208,7 @@ export class UnrealEngineAdapter implements EngineAdapter {
       ? {
           repakInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'repak')),
           retocInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'retoc')),
+          ueHelperInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'uehelper')),
         }
       : undefined;
 
