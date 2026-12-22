@@ -11,11 +11,11 @@ on:
       publish_release:
         description: 'Publish QartuGame-Setup.exe and QartuGame-Portable.exe as a GitHub Release'
         required: false
-        default: 'false'
+        default: 'true'
         type: choice
         options:
-          - 'false'
           - 'true'
+          - 'false'
 
 permissions:
   contents: write
@@ -33,33 +33,28 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
-      - name: Install Electron desktop build tooling
-        run: npm install --save-dev electron electron-builder better-sqlite3 @types/better-sqlite3
+      - name: Install Electron desktop packaging tools
+        run: npm install --no-save --no-audit --no-fund electron electron-builder
 
-      - name: Run type checks & automated tests
+      - name: Run type checks, lint & automated tests
         run: |
+          npm run lint
           npx tsc -p tsconfig.electron.json --noEmit
           npm test
 
-      - name: Generate Windows application icon
-        run: npm run generate:icon
+      - name: Build icon, renderer, Electron bundle & Windows executables
+        run: npm run package:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
 
-      - name: Build renderer & Electron backend
+      - name: Verify generated Windows executables
+        shell: pwsh
         run: |
-          npm run build
-          npm run build:electron
-
-      - name: Build Windows Installer (NSIS)
-        run: npm run dist:win
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-
-      - name: Build Windows Portable Executable
-        run: npm run dist:portable
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
+          if (!(Test-Path "release/QartuGame-Setup.exe")) { throw "Missing release/QartuGame-Setup.exe" }
+          if (!(Test-Path "release/QartuGame-Portable.exe")) { throw "Missing release/QartuGame-Portable.exe" }
+          Get-Item release/QartuGame-*.exe | Format-Table Name, Length
 
       - name: Upload Windows Installer Artifacts
         uses: actions/upload-artifact@v4
@@ -80,4 +75,3 @@ jobs:
           files: |
             release/QartuGame-Setup.exe
             release/QartuGame-Portable.exe
-

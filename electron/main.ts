@@ -75,7 +75,7 @@ function createWindow() {
     title: 'QartuGame — თამაშების ლოკალიზაციის სტუდია',
     autoHideMenuBar: true,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
