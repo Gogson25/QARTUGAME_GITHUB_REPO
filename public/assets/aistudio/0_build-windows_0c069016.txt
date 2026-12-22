@@ -1,0 +1,152 @@
+﻿2026-12-22T16:46:31.3833403Z Current runner version: '2.338.2'
+2026-12-22T16:46:31.3857557Z ##[group]Runner Image Provisioner
+2026-12-22T16:46:31.3858236Z Hosted Compute Agent
+2026-12-22T16:46:31.3858725Z Version: 20261207.648
+2026-12-22T16:46:31.3859226Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-22T16:46:31.3859889Z Build Date: 2026-12-07T12:11:09Z
+2026-12-22T16:46:31.3860550Z Worker ID: {6bc4bfed-d080-4492-8a2b-2085d10b824e}
+2026-12-22T16:46:31.3861127Z Region: centralus
+2026-12-22T16:46:31.3861565Z Cloud: Azure
+2026-12-22T16:46:31.3862203Z ##[endgroup]
+2026-12-22T16:46:31.3863319Z ##[group]Operating System
+2026-12-22T16:46:31.3863875Z Microsoft Windows Server 2025
+2026-12-22T16:46:31.3864445Z 10.0.26100
+2026-12-22T16:46:31.3864891Z Datacenter
+2026-12-22T16:46:31.3865312Z ##[endgroup]
+2026-12-22T16:46:31.3865758Z ##[group]Runner Image
+2026-12-22T16:46:31.3866253Z Image: windows-2025-vs2026
+2026-12-22T16:46:31.3866736Z Version: 20261213.340.1
+2026-12-22T16:46:31.3868065Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md
+2026-12-22T16:46:31.3869490Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261213.340
+2026-12-22T16:46:31.3870349Z ##[endgroup]
+2026-12-22T16:46:31.3871232Z ##[group]GITHUB_TOKEN Permissions
+2026-12-22T16:46:31.3873071Z Contents: write
+2026-12-22T16:46:31.3873541Z Metadata: read
+2026-12-22T16:46:31.3873966Z ##[endgroup]
+2026-12-22T16:46:31.3875830Z Secret source: Actions
+2026-12-22T16:46:31.3876584Z Cache mode: write
+2026-12-22T16:46:31.3877285Z Prepare workflow directory
+2026-12-22T16:46:31.4243681Z Prepare all required actions
+2026-12-22T16:46:31.4311049Z Getting action download info
+2026-12-22T16:46:31.8163640Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-22T16:46:31.9113178Z Download action repository 'actions/setup-node@v5' (SHA:a0853c24544627f65ddf259abe73b1d18a591444)
+2026-12-22T16:46:32.0450592Z Download action repository 'actions/setup-dotnet@v4' (SHA:67a3573c9a986a3f9c594539f4ab511d57bb3ce9)
+2026-12-22T16:46:32.4828929Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-22T16:46:32.7138251Z Download action repository 'softprops/action-gh-release@v2' (SHA:3bb12739c298aeb8a4eeaf626c5b8d85266b0e65)
+2026-12-22T16:46:33.1068151Z Complete job name: build-windows
+2026-12-22T16:46:33.2356739Z ##[group]Run actions/checkout@v4
+2026-12-22T16:46:33.2357696Z with:
+2026-12-22T16:46:33.2358151Z   repository: Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-22T16:46:33.2362064Z   token: ***
+2026-12-22T16:46:33.2362476Z   ssh-strict: true
+2026-12-22T16:46:33.2362886Z   ssh-user: git
+2026-12-22T16:46:33.2363312Z   persist-credentials: true
+2026-12-22T16:46:33.2363789Z   clean: true
+2026-12-22T16:46:33.2364211Z   sparse-checkout-cone-mode: true
+2026-12-22T16:46:33.2364708Z   fetch-depth: 1
+2026-12-22T16:46:33.2365133Z   fetch-tags: false
+2026-12-22T16:46:33.2365603Z   show-progress: true
+2026-12-22T16:46:33.2366021Z   lfs: false
+2026-12-22T16:46:33.2366404Z   submodules: false
+2026-12-22T16:46:33.2366834Z   set-safe-directory: true
+2026-12-22T16:46:33.2367324Z   allow-unsafe-pr-checkout: false
+2026-12-22T16:46:33.2368387Z ##[endgroup]
+2026-12-22T16:46:34.2369570Z Syncing repository: Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-22T16:46:34.2371004Z ##[group]Getting Git version info
+2026-12-22T16:46:34.2371506Z Working directory is 'D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO'
+2026-12-22T16:46:34.2372260Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-22T16:46:34.2372662Z git version 2.56.1.windows.2
+2026-12-22T16:46:34.2373856Z ##[endgroup]
+2026-12-22T16:46:34.2378233Z Temporarily overriding HOME='D:\a\_temp\d326da1b-0c06-4667-9823-2effe4014746' before making global git config changes
+2026-12-22T16:46:34.2379009Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-22T16:46:34.2379826Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-22T16:46:34.2383416Z Deleting the contents of 'D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO'
+2026-12-22T16:46:34.2384072Z ##[group]Initializing the repository
+2026-12-22T16:46:34.2384596Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-22T16:46:34.2385298Z Initialized empty Git repository in D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/
+2026-12-22T16:46:34.2386702Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-22T16:46:34.2387891Z ##[endgroup]
+2026-12-22T16:46:34.2388409Z ##[group]Disabling automatic garbage collection
+2026-12-22T16:46:34.2388871Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-22T16:46:34.2389801Z ##[endgroup]
+2026-12-22T16:46:34.2390199Z ##[group]Setting up auth
+2026-12-22T16:46:34.2390732Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-22T16:46:34.2392519Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-22T16:46:35.5685522Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-22T16:46:36.2351663Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-22T16:46:36.2352957Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-22T16:46:36.2353886Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-22T16:46:36.4780955Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-22T16:46:36.5044952Z ##[endgroup]
+2026-12-22T16:46:36.5045542Z ##[group]Fetching the repository
+2026-12-22T16:46:36.5064775Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +9e6480f6a60aaca4d87d73290cc19bd8e176f758:refs/remotes/origin/main
+2026-12-22T16:46:37.9050695Z From https://github.com/Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-22T16:46:37.9058781Z  * [new ref]         9e6480f6a60aaca4d87d73290cc19bd8e176f758 -> origin/main
+2026-12-22T16:46:37.9085702Z ##[endgroup]
+2026-12-22T16:46:37.9094412Z ##[group]Determining the checkout info
+2026-12-22T16:46:37.9095839Z ##[endgroup]
+2026-12-22T16:46:37.9102765Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-22T16:46:37.9538873Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-22T16:46:37.9849449Z ##[group]Checking out the ref
+2026-12-22T16:46:37.9850138Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+2026-12-22T16:46:38.0762835Z Switched to a new branch 'main'
+2026-12-22T16:46:38.0821313Z branch 'main' set up to track 'origin/main'.
+2026-12-22T16:46:38.1193958Z ##[endgroup]
+2026-12-22T16:46:38.1509418Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-22T16:46:38.1750356Z 9e6480f6a60aaca4d87d73290cc19bd8e176f758
+2026-12-22T16:46:38.2110176Z ##[group]Run actions/setup-node@v5
+2026-12-22T16:46:38.2110387Z with:
+2026-12-22T16:46:38.2110498Z   node-version: 22
+2026-12-22T16:46:38.2110605Z   always-auth: false
+2026-12-22T16:46:38.2110726Z   check-latest: false
+2026-12-22T16:46:38.2112178Z   token: ***
+2026-12-22T16:46:38.2112296Z   package-manager-cache: true
+2026-12-22T16:46:38.2112975Z ##[endgroup]
+2026-12-22T16:46:38.3818692Z Found in cache @ C:\hostedtoolcache\windows\node\22.24.0\x64
+2026-12-22T16:46:38.3825539Z (node:9060) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-22T16:46:38.3826291Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-22T16:46:38.3829893Z ##[group]Environment details
+2026-12-22T16:46:42.8666917Z node: v22.24.0
+2026-12-22T16:46:42.8667355Z npm: 10.9.9
+2026-12-22T16:46:42.8667627Z yarn: 1.22.22
+2026-12-22T16:46:42.8668609Z ##[endgroup]
+2026-12-22T16:46:42.8918545Z ##[group]Run actions/setup-dotnet@v4
+2026-12-22T16:46:42.8918744Z with:
+2026-12-22T16:46:42.8918860Z   dotnet-version: 8.0.x
+2026-12-22T16:46:42.8918977Z   cache: false
+2026-12-22T16:46:42.8919083Z ##[endgroup]
+2026-12-22T16:46:43.0096940Z (node:2260) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-22T16:46:43.0098171Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-22T16:46:43.0717549Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Sta -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command & 'D:\a\_actions\actions\setup-dotnet\v4\externals\install-dotnet.ps1' -SkipNonVersionedFiles -Runtime dotnet -Channel LTS
+2026-12-22T16:46:44.3970831Z dotnet-install: .NET Core Runtime with version '10.0.16' is already installed.
+2026-12-22T16:46:44.4981197Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Sta -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command & 'D:\a\_actions\actions\setup-dotnet\v4\externals\install-dotnet.ps1' -SkipNonVersionedFiles -Channel 8.0
+2026-12-22T16:46:45.3830235Z dotnet-install: .NET Core SDK with version '8.0.428' is already installed.
+2026-12-22T16:46:45.4694851Z ##[group]Run dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
+2026-12-22T16:46:45.4695617Z [36;1mdotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper[0m
+2026-12-22T16:46:45.5071246Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-22T16:46:45.5071464Z env:
+2026-12-22T16:46:45.5071594Z   DOTNET_ROOT: C:\Program Files\dotnet
+2026-12-22T16:46:45.5071738Z ##[endgroup]
+2026-12-22T16:46:54.3979377Z   Determining projects to restore...
+2026-12-22T16:47:04.0307123Z D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj : error NU1202: Package CUE4Parse 1.2.2.202612 is not compatible with net8.0 (.NETCoreApp,Version=v8.0). Package CUE4Parse 1.2.2.202612 supports: net10.0 (.NETCoreApp,Version=v10.0)
+2026-12-22T16:47:04.0319637Z D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj : error NU1202: Package CUE4Parse 1.2.2.202612 is not compatible with net8.0 (.NETCoreApp,Version=v8.0) / win-x64. Package CUE4Parse 1.2.2.202612 supports: net10.0 (.NETCoreApp,Version=v10.0)
+2026-12-22T16:47:04.0616248Z   Failed to restore D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj (in 8.45 sec).
+2026-12-22T16:47:04.6399006Z ##[error]Process completed with exit code 1.
+2026-12-22T16:47:04.6623019Z Post job cleanup.
+2026-12-22T16:47:04.8155792Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-22T16:47:04.8534629Z git version 2.56.1.windows.2
+2026-12-22T16:47:04.8719124Z Temporarily overriding HOME='D:\a\_temp\1296ce9c-8dd1-4483-94ed-9ecf702c6e28' before making global git config changes
+2026-12-22T16:47:04.8801232Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-22T16:47:04.8826202Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-22T16:47:04.9352540Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-22T16:47:04.9825368Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-22T16:47:05.6213406Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-22T16:47:05.6450365Z http.https://github.com/.extraheader
+2026-12-22T16:47:05.6482422Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+2026-12-22T16:47:05.6750896Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-22T16:47:06.0928097Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-22T16:47:06.1179969Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-22T16:47:06.5906117Z Cleaning up orphan processes
+2026-12-22T16:47:06.6100426Z Terminate orphan process: pid (6380) (MSBuild)
+2026-12-22T16:47:06.6145541Z Terminate orphan process: pid (7460) (conhost)
+2026-12-22T16:47:06.6247254Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-dotnet@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

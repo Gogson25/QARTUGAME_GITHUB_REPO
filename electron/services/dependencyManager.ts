@@ -274,6 +274,8 @@ function findBundledToolExecutable(def: ToolDefinition): string | null {
     searchDirs.push(path.join(resourcesPath, 'tools-bundle', def.id));
   }
   searchDirs.push(path.resolve('tools-bundle', def.id));
+  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net10.0', 'win-x64', 'publish'));
+  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net10.0', 'win-x64'));
   searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net8.0', 'win-x64', 'publish'));
   searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net8.0', 'win-x64'));
 
@@ -827,7 +829,7 @@ export async function installDependency(
     if (!bundledExe) {
       const existingExe = getInstalledToolExecutable(toolsDir, toolId);
       const msg =
-        'QartuUeHelper.exe (CUE4Parse + UAssetAPI) is built inside the Windows release package. If missing in dev mode, compile tools/QartuUeHelper with .NET 8 SDK.';
+        'QartuUeHelper.exe (CUE4Parse + UAssetAPI) is built inside the Windows release package. If missing in dev mode, compile tools/QartuUeHelper with .NET 10 SDK.';
       const tool = buildEntryFromDef(def, loadToolManifest(toolsDir)[toolId], existingExe, {
         dependencyStatus: existingExe ? 'installed' : 'not_installed',
         lastError: existingExe ? undefined : msg,
