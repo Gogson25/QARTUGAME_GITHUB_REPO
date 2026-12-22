@@ -151,6 +151,7 @@ export default function App() {
   const [focusEntryId, setFocusEntryId] = useState<string | null>(null);
   const [focusFilterErrors, setFocusFilterErrors] = useState(false);
   const [hasExtractedArchive, setHasExtractedArchive] = useState(false);
+  const [pendingArchivePath, setPendingArchivePath] = useState<string | null>(null);
 
   const appendLog = (log: Omit<DiagnosticLogEntry, 'id' | 'timestamp'>) => {
     const full: DiagnosticLogEntry = {
@@ -168,6 +169,11 @@ export default function App() {
   useEffect(() => {
     if (isDesktop && window.qartuAPI) {
       const api = window.qartuAPI;
+      void api.dbGetSettings().then((saved) => {
+        if (saved && Object.keys(saved).length > 0) {
+          setSettings((prev) => ({ ...prev, ...saved }));
+        }
+      });
       void api.checkToolRegistry().then(setTools);
       void api.getHardwareInfo().then(setHardware);
       void api.dbGetTm().then(setTmEntries);
@@ -280,6 +286,16 @@ export default function App() {
   ]);
 
   const lang = settings.interfaceLang;
+
+  const updateSettings = (patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (isDesktop && window.qartuAPI) {
+        void window.qartuAPI.dbSaveSettings(patch);
+      }
+      return next;
+    });
+  };
 
   const projectsWithStats = useMemo(
     () => projects.map((p) => recomputeStats(p, entries, fonts, audioAssets)),
@@ -897,6 +913,7 @@ export default function App() {
               hardware={hardware}
               ollamaEndpoint={settings.aiEndpoint}
               onToolsChange={setTools}
+              onNavigate={setSection}
             />
           )}
           {section === 'games' && (
@@ -916,6 +933,9 @@ export default function App() {
               isDesktop={isDesktop}
               tools={tools}
               activeProject={activeProject}
+              initialArchivePath={pendingArchivePath}
+              onInitialArchiveHandled={() => setPendingArchivePath(null)}
+              onToolsChange={setTools}
               onNavigate={setSection}
               onImportedFromArchive={handleImportedFromArchive}
             />
@@ -956,7 +976,7 @@ export default function App() {
               settings={settings}
               candidates={CANDIDATE_OLLAMA_MODELS}
               hardware={hardware}
-              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onUpdateSettings={updateSettings}
             />
           )}
           {section === 'fonts' && (
@@ -1012,7 +1032,14 @@ export default function App() {
             />
           )}
           {section === 'tools' && (
-            <ToolsView lang={lang} isDesktop={isDesktop} tools={tools} onToolsChange={setTools} />
+            <ToolsView
+              lang={lang}
+              isDesktop={isDesktop}
+              tools={tools}
+              activeGameDir={activeProject?.gameDir}
+              onToolsChange={setTools}
+              onUpdateSettings={updateSettings}
+            />
           )}
           {section === 'settings' && (
             <SettingsView
@@ -1021,7 +1048,7 @@ export default function App() {
               settings={settings}
               hardware={hardware}
               logs={logs}
-              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onUpdateSettings={updateSettings}
               onNavigate={setSection}
               onClearBrowserData={handleClearBrowserData}
             />
@@ -1037,6 +1064,10 @@ export default function App() {
         isDesktop={isDesktop}
         onClose={() => setWizardOpen(false)}
         onComplete={handleCompleteImport}
+        onOpenArchive={(archivePath) => {
+          setPendingArchivePath(archivePath);
+          setSection('archives');
+        }}
       />
     </div>
   );

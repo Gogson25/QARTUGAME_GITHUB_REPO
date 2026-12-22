@@ -1,14 +1,33 @@
 import { spawn, type ChildProcess } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import readline from 'readline';
-import type { ArchiveEntry, ArchiveInfo, ArchiveProgressEvent, DiskSpaceInfo } from '../../src/shared/types.js';
+import type {
+  ArchiveEntry,
+  ArchiveInfo,
+  ArchiveInspectionStatus,
+  ArchiveProgressEvent,
+  ArchiveToolCapabilities,
+  DiskSpaceInfo,
+  OodleConfigState,
+  RepakArchiveTestResult,
+  ResourceType,
+} from '../../src/shared/types.js';
 import { inspectPakFooter, validateLocalAesKeyFormat } from './aesKeyService.js';
+import type { QartuDatabase } from './database.js';
 import { getInstalledToolExecutable } from './dependencyManager.js';
+import {
+  buildRepakSpawnEnv,
+  getDefaultOodleState,
+  getOodleConfigState,
+  saveOodleTestOutcome,
+} from './oodleService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 
 const activeArchiveJobs = new Map<string, ChildProcess>();
 const MAX_TAIL_CHARS = 16_000;
+const capabilityCache = new Map<string, { mtimeMs: number; caps: ArchiveToolCapabilities }>();
 
 function appendTail(current: string, chunk: string): string {
   const next = current + chunk;
@@ -75,6 +94,115 @@ export function validateArchiveEntryPath(baseDir: string, entryPath: string): st
   return assertPathInside(baseDir, path.join(baseDir, ...segments));
 }
 
+export function classifyArchiveEntryType(ext: string): ResourceType {
+  switch (ext.toLowerCase()) {
+    case '.locres':
+    case '.locmeta':
+    case '.po':
+    case '.pot':
+    case '.manifest':
+      return 'LOCALIZATION_RESOURCE';
+    case '.ttf':
+    case '.otf':
+    case '.ufont':
+      return 'FONT_RESOURCE';
+    case '.wav':
+    case '.ogg':
+    case '.mp3':
+    case '.bnk':
+    case '.wem':
+      return 'AUDIO_RESOURCE';
+    case '.csv':
+    case '.json':
+    case '.xml':
+    case '.ini':
+    case '.txt':
+    case '.srt':
+    case '.vtt':
+      return 'TEXT_RESOURCE';
+    case '.uasset':
+    case '.uexp':
+    case '.umap':
+    case '.ubulk':
+      return 'UNREAL_ASSET';
+    case '.pak':
+      return 'PAK_ARCHIVE';
+    case '.utoc':
+    case '.ucas':
+      return 'IOSTORE_CONTAINER';
+    default:
+      return 'OTHER';
+  }
+}
+
+export function classifyArchiveError(
+  stderr: string,
+  stdout: string,
+  exitCode: number | null,
+  toolInstalled: boolean,
+  toolName = 'RePak',
+): { status: ArchiveInspectionStatus; diagnosticReason: string } {
+  if (!toolInstalled) {
+    return {
+      status: 'repak_not_installed',
+      diagnosticReason: `${toolName} is not installed. Install ${toolName} from QartuGame Setup Center or Tools to inspect and extract this archive.`,
+    };
+  }
+  const combined = `${stderr}\n${stdout}`.toLowerCase();
+  if (
+    /aes|encrypted|encryption key|no key|wrong key|invalid key|missing key|requires.*key|decrypt/.test(combined)
+  ) {
+    return {
+      status: 'encryption_key_required',
+      diagnosticReason:
+        'This archive appears to be AES-encrypted or the provided AES-256 key was rejected. Enter a valid 64-hex AES key and retry.',
+    };
+  }
+  if (/oodle|oo2core|compression.*not.*found|missing.*dll|decompress.*oodle/.test(combined)) {
+    return {
+      status: 'missing_compression_dependency',
+      diagnosticReason:
+        'Archive uses Oodle compression and requires a legitimately obtained oo2core_*.dll placed beside the tool or game executable.',
+    };
+  }
+  if (
+    /unsupported.*version|unknown.*version|pak version|version.*not supported|invalid version/.test(combined)
+  ) {
+    return {
+      status: 'unsupported_version',
+      diagnosticReason: `${toolName} reported an unsupported Unreal archive format version.`,
+    };
+  }
+  if (
+    /corrupt|truncated|unexpected eof|failed to fill whole buffer|bad magic|not a pak|invalid pak|invalid magic|checksum|hash mismatch/.test(
+      combined,
+    )
+  ) {
+    return {
+      status: 'corrupted_archive',
+      diagnosticReason: 'Archive appears corrupted, truncated, or is not a valid Unreal container.',
+    };
+  }
+  const detail = stderr.trim().split(/\r?\n/)[0] || stdout.trim().split(/\r?\n/)[0];
+  return {
+    status: 'inspection_failed',
+    diagnosticReason: detail
+      ? `${toolName} failed (exit ${exitCode ?? 'unknown'}): ${detail.slice(0, 220)}`
+      : `${toolName} exited with code ${exitCode ?? 'unknown'}.`,
+  };
+}
+
+function formatSafeCommand(exePath: string, args: string[]): string {
+  const safeArgs = args.map((arg, idx) => {
+    const prev = idx > 0 ? args[idx - 1] : '';
+    if (prev === '--aes-key' || prev === '-a') {
+      return '<AES_KEY_REDACTED>';
+    }
+    return /\s/.test(arg) ? `"${arg}"` : arg;
+  });
+  return `${path.basename(exePath)} ${safeArgs.join(' ')}`.trim();
+}
+
 export function toArchiveEntry(rawPath: string): ArchiveEntry | null {
   const cleaned = rawPath.trim().replace(/^"+|"+$/g, '').replace(/\\/g, '/');
   if (!cleaned || cleaned.endsWith('/')) return null;
@@ -91,11 +219,15 @@ export function toArchiveEntry(rawPath: string): ArchiveEntry | null {
     name,
     directory,
     extension,
+    resourceType: classifyArchiveEntryType(extension),
   };
 }
 
-export function parseRepakInfoOutput(stdout: string): Partial<ArchiveInfo> & { warnings: string[] } {
-  const result: Partial<ArchiveInfo> & { warnings: string[] } = { warnings: [] };
+export function parseRepakInfoOutput(stdout: string): Partial<ArchiveInfo> & { warnings: string[]; requiresOodle: boolean } {
+  const result: Partial<ArchiveInfo> & { warnings: string[]; requiresOodle: boolean } = {
+    warnings: [],
+    requiresOodle: false,
+  };
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -112,7 +244,8 @@ export function parseRepakInfoOutput(stdout: string): Partial<ArchiveInfo> & { w
     if (compMatch) {
       result.compression = compMatch[1].trim();
       if (/oodle/i.test(result.compression)) {
-        result.warnings.push('Oodle compression detected. Ensure a legitimately obtained oo2core_*.dll is present alongside the tool or game.');
+        result.requiresOodle = true;
+        result.warnings.push('Oodle compression detected.');
       }
     }
 
@@ -158,11 +291,13 @@ function runSpawnCapture(
   exePath: string,
   args: string[],
   jobId?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(exePath, args, {
       shell: false,
       windowsHide: true,
+      env: env ?? process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (jobId) activeArchiveJobs.set(jobId, child);
@@ -214,18 +349,86 @@ function resolveIoStoreUtocPath(resolvedPath: string, ext: string): string {
   return resolvedPath;
 }
 
+export async function probeArchiveToolCapabilities(
+  toolsDir: string,
+  tool: 'repak' | 'retoc',
+): Promise<ArchiveToolCapabilities> {
+  const exePath = getInstalledToolExecutable(toolsDir, tool);
+  if (!exePath) {
+    return {
+      tool,
+      installed: false,
+      supportsIncludeFlag: false,
+      supportsOutputFlag: false,
+      supportsAesKeyFlag: false,
+      error: `${tool === 'repak' ? 'RePak' : 'Retoc'} is not installed.`,
+    };
+  }
+
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(exePath).mtimeMs;
+  } catch {
+    mtimeMs = 0;
+  }
+
+  const cached = capabilityCache.get(exePath);
+  if (cached && cached.mtimeMs === mtimeMs) {
+    return cached.caps;
+  }
+
+  try {
+    const [verRes, helpRes, unpackHelpRes] = await Promise.all([
+      runSpawnCapture(exePath, ['--version']),
+      runSpawnCapture(exePath, ['--help']),
+      runSpawnCapture(exePath, ['unpack', '--help']),
+    ]);
+    const version = (verRes.stdout || verRes.stderr).trim().split(/\r?\n/)[0]?.slice(0, 100);
+    const rootHelp = `${helpRes.stdout}\n${helpRes.stderr}`;
+    const unpackHelp = `${unpackHelpRes.stdout}\n${unpackHelpRes.stderr}`;
+    const combinedHelp = `${rootHelp}\n${unpackHelp}`;
+
+    const caps: ArchiveToolCapabilities = {
+      tool,
+      installed: true,
+      executablePath: exePath,
+      version: version || undefined,
+      supportsAesKeyFlag: /--aes-key|\s-a[\s,]/.test(rootHelp),
+      supportsOutputFlag: /--output|\s-o[\s,]/.test(unpackHelp),
+      supportsIncludeFlag: /--include|\s-i[\s,]/.test(unpackHelp),
+      rawHelp: combinedHelp.slice(0, 4000),
+    };
+    capabilityCache.set(exePath, { mtimeMs, caps });
+    return caps;
+  } catch (err) {
+    return {
+      tool,
+      installed: true,
+      executablePath: exePath,
+      supportsIncludeFlag: false,
+      supportsOutputFlag: false,
+      supportsAesKeyFlag: false,
+      error: err instanceof Error ? err.message : `Failed to probe ${tool}.`,
+    };
+  }
+}
+
 export async function inspectArchive(
   archivePath: string,
   toolsDir: string,
   aesKey?: string,
+  options?: { spawnEnv?: NodeJS.ProcessEnv; oodleState?: OodleConfigState },
 ): Promise<ArchiveInfo> {
   const { resolved, ext, sizeBytes } = assertArchiveFile(archivePath);
   const validKey = normalizeAesKey(aesKey);
+  const spawnEnv = options?.spawnEnv;
+  const oodleConfigured = Boolean(options?.oodleState?.configured && options?.oodleState?.compatible);
 
   if (ext === '.utoc' || ext === '.ucas') {
     const utocPath = resolveIoStoreUtocPath(resolved, ext);
-    const retocExe = getInstalledToolExecutable(toolsDir, 'retoc');
-    if (!retocExe) {
+    const caps = await probeArchiveToolCapabilities(toolsDir, 'retoc');
+    if (!caps.installed || !caps.executablePath) {
+      const diag = classifyArchiveError('', '', null, false, 'Retoc');
       return {
         filePath: utocPath,
         format: 'iostore',
@@ -233,19 +436,41 @@ export async function inspectArchive(
         entryCount: 0,
         engineHint: 'UE5 IoStore',
         backendTool: 'retoc',
-        warnings: [
-          'Retoc is not installed. Install Retoc from Dependencies to inspect and extract UE5 IoStore (.utoc/.ucas) archives.',
-        ],
+        status: diag.status,
+        requiresOodle: false,
+        requiresAesKey: false,
+        diagnosticReason: diag.diagnosticReason,
+        warnings: [diag.diagnosticReason],
       };
     }
 
     const args = validKey ? ['--aes-key', validKey, 'info', utocPath] : ['info', utocPath];
-    const res = await runSpawnCapture(retocExe, args);
+    const command = formatSafeCommand(caps.executablePath, args);
+    const res = await runSpawnCapture(caps.executablePath, args, undefined, spawnEnv);
     const warnings: string[] = [];
-    if (res.code !== 0) {
-      warnings.push(res.stderr.trim() || `retoc info exited with code ${res.code ?? 'unknown'}.`);
-    }
     const countMatch = (res.stdout + '\n' + res.stderr).match(/(\d+)\s+(?:chunks|files|entries)/i);
+    if (res.code !== 0) {
+      const diag = classifyArchiveError(res.stderr, res.stdout, res.code, true, 'Retoc');
+      warnings.push(diag.diagnosticReason);
+      return {
+        filePath: utocPath,
+        format: 'iostore',
+        fileSizeBytes: sizeBytes,
+        entryCount: countMatch ? parseInt(countMatch[1], 10) : 0,
+        engineHint: 'UE5 IoStore',
+        backendTool: 'retoc',
+        status: diag.status,
+        requiresOodle: diag.status === 'missing_compression_dependency',
+        requiresAesKey: diag.status === 'encryption_key_required',
+        diagnosticReason: diag.diagnosticReason,
+        exitCode: res.code,
+        command,
+        stdoutTail: res.stdout,
+        stderrTail: res.stderr,
+        repakVersion: caps.version,
+        warnings,
+      };
+    }
     return {
       filePath: utocPath,
       format: 'iostore',
@@ -253,17 +478,24 @@ export async function inspectArchive(
       entryCount: countMatch ? parseInt(countMatch[1], 10) : 0,
       engineHint: 'UE5 IoStore',
       backendTool: 'retoc',
+      status: 'index_readable',
+      requiresOodle: false,
+      requiresAesKey: false,
+      exitCode: res.code,
+      command,
+      stdoutTail: res.stdout,
+      stderrTail: res.stderr,
+      repakVersion: caps.version,
       warnings,
     };
   }
 
   // .pak archive
-  const repakExe = getInstalledToolExecutable(toolsDir, 'repak');
-  if (!repakExe) {
+  const caps = await probeArchiveToolCapabilities(toolsDir, 'repak');
+  if (!caps.installed || !caps.executablePath) {
     const footer = inspectPakFooter(resolved);
-    const warnings = [
-      'RePak is not installed. Install RePak from Dependencies to list, extract, or repack .pak archives.',
-    ];
+    const diag = classifyArchiveError('', '', null, false, 'RePak');
+    const warnings = [diag.diagnosticReason];
     if (!footer.isPak && footer.reason) {
       warnings.push(`Footer inspection warning: ${footer.reason}`);
     }
@@ -275,26 +507,69 @@ export async function inspectArchive(
       entryCount: 0,
       engineHint: footer.isPak ? 'UE4 / UE5 Pak' : 'Unrecognized Pak footer',
       backendTool: 'footer-only',
+      status: diag.status,
+      requiresOodle: false,
+      requiresAesKey: false,
+      diagnosticReason: diag.diagnosticReason,
       warnings,
     };
   }
 
+  const supportedFlags = [
+    caps.supportsAesKeyFlag ? '--aes-key' : null,
+    caps.supportsOutputFlag ? '--output' : null,
+    caps.supportsIncludeFlag ? '--include' : null,
+  ].filter((f): f is string => Boolean(f));
+
   const args = validKey ? ['--aes-key', validKey, 'info', resolved] : ['info', resolved];
-  const res = await runSpawnCapture(repakExe, args);
+  const command = formatSafeCommand(caps.executablePath, args);
+  const res = await runSpawnCapture(caps.executablePath, args, undefined, spawnEnv);
   if (res.code !== 0) {
     const footer = inspectPakFooter(resolved);
+    const diag = classifyArchiveError(res.stderr, res.stdout, res.code, true, 'RePak');
     return {
       filePath: resolved,
       format: 'pak',
       fileSizeBytes: sizeBytes,
       pakVersion: footer.version,
+      encrypted: diag.status === 'encryption_key_required' ? true : undefined,
       entryCount: 0,
       backendTool: 'repak',
-      warnings: [res.stderr.trim() || `repak info failed with exit code ${res.code ?? 'unknown'}.`],
+      status: diag.status,
+      requiresOodle: diag.status === 'missing_compression_dependency',
+      requiresAesKey: diag.status === 'encryption_key_required',
+      diagnosticReason: diag.diagnosticReason,
+      exitCode: res.code,
+      command,
+      stdoutTail: res.stdout,
+      stderrTail: res.stderr,
+      repakVersion: caps.version,
+      supportedFlags,
+      warnings: [diag.diagnosticReason],
     };
   }
 
   const parsed = parseRepakInfoOutput(res.stdout);
+  const requiresOodle = parsed.requiresOodle;
+  const requiresAesKey = Boolean(parsed.encrypted && !validKey);
+  const warnings = oodleConfigured
+    ? parsed.warnings.filter((w) => !/oodle/i.test(w))
+    : [];
+  const status: ArchiveInspectionStatus = requiresAesKey
+    ? 'encryption_key_required'
+    : 'index_readable';
+
+  let diagnosticReason: string | undefined;
+  if (requiresAesKey) {
+    diagnosticReason =
+      'This archive uses AES encryption and requires a valid 64-hex AES-256 key before entries can be decrypted.';
+    warnings.push(diagnosticReason);
+  } else if (requiresOodle && !oodleConfigured) {
+    diagnosticReason =
+      'This archive uses Oodle compression. Configure a compatible oo2core_*.dll in Dependency Manager before extracting compressed files.';
+    warnings.push(diagnosticReason);
+  }
+
   return {
     filePath: resolved,
     format: 'pak',
@@ -306,7 +581,17 @@ export async function inspectArchive(
     entryCount: parsed.entryCount ?? 0,
     engineHint: parsed.pakVersion && parsed.pakVersion >= 11 ? 'UE4.26+ / UE5 Pak' : 'UE4 Pak',
     backendTool: 'repak',
-    warnings: parsed.warnings,
+    status,
+    requiresOodle,
+    requiresAesKey,
+    diagnosticReason,
+    exitCode: res.code,
+    command,
+    stdoutTail: res.stdout,
+    stderrTail: res.stderr,
+    repakVersion: caps.version,
+    supportedFlags,
+    warnings,
   };
 }
 
@@ -316,10 +601,11 @@ export async function listArchiveEntries(
   jobId: string,
   onProgress?: (event: ArchiveProgressEvent) => void,
   aesKey?: string,
+  options?: { spawnEnv?: NodeJS.ProcessEnv; oodleState?: OodleConfigState },
 ): Promise<{ info: ArchiveInfo; entries: ArchiveEntry[]; stdoutTail: string; stderrTail: string }> {
   const { resolved, ext } = assertArchiveFile(archivePath);
   const validKey = normalizeAesKey(aesKey);
-  const info = await inspectArchive(resolved, toolsDir, validKey);
+  const info = await inspectArchive(resolved, toolsDir, validKey, options);
 
   const isIoStore = ext === '.utoc' || ext === '.ucas';
   const toolId = isIoStore ? 'retoc' : 'repak';
@@ -332,13 +618,8 @@ export async function listArchiveEntries(
     return { info, entries: [], stdoutTail: '', stderrTail: msg };
   }
 
-  const args = isIoStore
-    ? validKey
-      ? ['--aes-key', validKey, 'list', targetPath]
-      : ['list', targetPath]
-    : validKey
-      ? ['--aes-key', validKey, 'list', targetPath]
-      : ['list', targetPath];
+  const args = validKey ? ['--aes-key', validKey, 'list', targetPath] : ['list', targetPath];
+  const command = formatSafeCommand(exePath, args);
 
   onProgress?.({ jobId, operation: 'list', message: `Streaming index from ${path.basename(targetPath)}...`, entriesFound: 0 });
 
@@ -346,6 +627,7 @@ export async function listArchiveEntries(
     const child = spawn(exePath, args, {
       shell: false,
       windowsHide: true,
+      env: options?.spawnEnv ?? process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeArchiveJobs.set(jobId, child);
@@ -388,10 +670,29 @@ export async function listArchiveEntries(
     child.on('close', (code) => {
       activeArchiveJobs.delete(jobId);
       if (code !== 0) {
-        const errMsg = stderrTail.trim() || `${toolId} list exited with code ${code ?? 'unknown'}.`;
-        onProgress?.({ jobId, operation: 'list', message: errMsg, entriesFound: entries.length, done: true, error: errMsg });
+        const diag = classifyArchiveError(stderrTail, stdoutTail, code, true, isIoStore ? 'Retoc' : 'RePak');
+        onProgress?.({
+          jobId,
+          operation: 'list',
+          message: diag.diagnosticReason,
+          entriesFound: entries.length,
+          done: true,
+          error: diag.diagnosticReason,
+        });
         resolve({
-          info: { ...info, entryCount: entries.length, warnings: [...info.warnings, errMsg] },
+          info: {
+            ...info,
+            entryCount: entries.length,
+            status: diag.status,
+            requiresOodle: info.requiresOodle || diag.status === 'missing_compression_dependency',
+            requiresAesKey: diag.status === 'encryption_key_required',
+            diagnosticReason: diag.diagnosticReason,
+            exitCode: code,
+            command,
+            stdoutTail,
+            stderrTail,
+            warnings: Array.from(new Set([...info.warnings, diag.diagnosticReason])),
+          },
           entries,
           stdoutTail,
           stderrTail,
@@ -407,7 +708,15 @@ export async function listArchiveEntries(
         done: true,
       });
       resolve({
-        info: { ...info, entryCount: entries.length },
+        info: {
+          ...info,
+          entryCount: entries.length,
+          status: 'index_readable',
+          exitCode: code,
+          command,
+          stdoutTail,
+          stderrTail,
+        },
         entries,
         stdoutTail,
         stderrTail,
@@ -423,9 +732,10 @@ export async function extractArchive(params: {
   selectedPaths?: string[];
   aesKey?: string;
   jobId: string;
+  spawnEnv?: NodeJS.ProcessEnv;
   onProgress?: (event: ArchiveProgressEvent) => void;
 }): Promise<{ ok: boolean; extractedCount: number; outputDir: string; stdoutTail: string; stderrTail: string; error?: string }> {
-  const { archivePath, outputDir, toolsDir, selectedPaths, aesKey, jobId, onProgress } = params;
+  const { archivePath, outputDir, toolsDir, selectedPaths, aesKey, jobId, spawnEnv, onProgress } = params;
   const { resolved, ext } = assertArchiveFile(archivePath);
   const validKey = normalizeAesKey(aesKey);
   const safeOutputDir = path.resolve(outputDir);
@@ -453,12 +763,23 @@ export async function extractArchive(params: {
   }
 
   const targetPath = isIoStore ? resolveIoStoreUtocPath(resolved, ext) : resolved;
+  const caps = await probeArchiveToolCapabilities(toolsDir, toolId);
   let args: string[];
   if (isIoStore) {
     args = validKey
       ? ['--aes-key', validKey, 'unpack', targetPath, safeOutputDir]
       : ['unpack', targetPath, safeOutputDir];
   } else {
+    if (safeSelected.length > 0 && caps.rawHelp && !caps.supportsIncludeFlag) {
+      return {
+        ok: false,
+        extractedCount: 0,
+        outputDir: safeOutputDir,
+        stdoutTail: '',
+        stderrTail: '',
+        error: `Installed RePak (${caps.version ?? 'unknown'}) does not advertise -i/--include in "repak unpack --help". Refusing to unpack the entire archive automatically.`,
+      };
+    }
     args = validKey ? ['--aes-key', validKey, 'unpack'] : ['unpack'];
     if (safeSelected.length > 0) {
       for (const p of safeSelected) {
@@ -483,6 +804,7 @@ export async function extractArchive(params: {
     const child = spawn(exePath, args, {
       shell: false,
       windowsHide: true,
+      env: spawnEnv ?? process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeArchiveJobs.set(jobId, child);
@@ -549,9 +871,10 @@ export async function packArchive(params: {
   version?: string;
   mountPoint?: string;
   jobId: string;
+  spawnEnv?: NodeJS.ProcessEnv;
   onProgress?: (event: ArchiveProgressEvent) => void;
 }): Promise<{ ok: boolean; outputPakPath: string; stdoutTail: string; stderrTail: string; error?: string }> {
-  const { inputDir, outputPakPath, toolsDir, version, mountPoint, jobId, onProgress } = params;
+  const { inputDir, outputPakPath, toolsDir, version, mountPoint, jobId, spawnEnv, onProgress } = params;
   const safeInputDir = assertExistingDirectory(inputDir);
   const safeOutputPak = path.resolve(outputPakPath);
   if (path.extname(safeOutputPak).toLowerCase() !== '.pak') {
@@ -586,7 +909,7 @@ export async function packArchive(params: {
   args.push(safeInputDir, safeOutputPak);
 
   onProgress?.({ jobId, operation: 'pack', message: `Packing ${path.basename(safeOutputPak)}...` });
-  const res = await runSpawnCapture(exePath, args, jobId);
+  const res = await runSpawnCapture(exePath, args, jobId, spawnEnv);
   if (res.code !== 0 || !fs.existsSync(safeOutputPak) || fs.statSync(safeOutputPak).size === 0) {
     const error = res.stderr.trim() || `repak pack failed (exit ${res.code ?? 'unknown'}).`;
     onProgress?.({ jobId, operation: 'pack', message: error, done: true, error });
@@ -596,3 +919,365 @@ export async function packArchive(params: {
   onProgress?.({ jobId, operation: 'pack', message: `Created ${safeOutputPak}`, done: true });
   return { ok: true, outputPakPath: safeOutputPak, stdoutTail: res.stdout, stderrTail: res.stderr };
 }
+
+function countFilesInDirRecursive(dir: string): number {
+  if (!fs.existsSync(dir)) return 0;
+  let total = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += countFilesInDirRecursive(full);
+    else if (entry.isFile()) total += 1;
+  }
+  return total;
+}
+
+/**
+ * Runs a real end-to-end RePak test on a user-selected .pak archive:
+ * 1. Runs `repak info` to inspect encryption & compression methods cleanly.
+ * 2. Distinguishes AES encryption failure from Oodle compression requirements.
+ * 3. Runs `repak list` to verify index readability and choose one small test entry.
+ * 4. Runs `repak unpack -i <entry>` into an isolated temp directory (cleaned immediately)
+ *    to genuinely test decompression before marking RePak/Oodle as verified.
+ */
+export async function testRepakWithArchive(params: {
+  archivePath: string;
+  toolsDir: string;
+  db: QartuDatabase;
+  aesKey?: string;
+}): Promise<RepakArchiveTestResult> {
+  const { archivePath, toolsDir, db, aesKey } = params;
+  const currentOodle = getOodleConfigState(toolsDir, db);
+  const spawnEnv = buildRepakSpawnEnv(toolsDir, currentOodle);
+  const now = new Date().toISOString();
+
+  let resolved: string;
+  let ext: string;
+  try {
+    const validated = assertArchiveFile(archivePath);
+    resolved = validated.resolved;
+    ext = validated.ext;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid archive path.';
+    return {
+      ok: false,
+      archivePath,
+      repakInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'repak')),
+      requiresOodle: false,
+      requiresAesKey: false,
+      entryCount: 0,
+      decompressionTested: false,
+      stepFailed: 'info',
+      diagnosticReason: msg,
+      oodleState: currentOodle,
+      stdoutTail: '',
+      stderrTail: msg,
+    };
+  }
+
+  if (ext !== '.pak') {
+    const msg = 'Archive test with RePak requires a .pak archive (.utoc/.ucas IoStore containers use Retoc).';
+    return {
+      ok: false,
+      archivePath: resolved,
+      repakInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'repak')),
+      requiresOodle: false,
+      requiresAesKey: false,
+      entryCount: 0,
+      decompressionTested: false,
+      stepFailed: 'info',
+      diagnosticReason: msg,
+      oodleState: currentOodle,
+      stdoutTail: '',
+      stderrTail: '',
+    };
+  }
+
+  let validKey: string | undefined;
+  try {
+    validKey = normalizeAesKey(aesKey);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid AES key format.';
+    return {
+      ok: false,
+      archivePath: resolved,
+      repakInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'repak')),
+      requiresOodle: false,
+      requiresAesKey: true,
+      entryCount: 0,
+      decompressionTested: false,
+      stepFailed: 'info',
+      diagnosticReason: msg,
+      oodleState: currentOodle,
+      stdoutTail: '',
+      stderrTail: msg,
+    };
+  }
+
+  const caps = await probeArchiveToolCapabilities(toolsDir, 'repak');
+  if (!caps.installed || !caps.executablePath) {
+    const msg = 'RePak executable is not installed. Install RePak before testing a .pak archive.';
+    return {
+      ok: false,
+      archivePath: resolved,
+      repakInstalled: false,
+      requiresOodle: false,
+      requiresAesKey: false,
+      entryCount: 0,
+      decompressionTested: false,
+      stepFailed: 'repak_missing',
+      diagnosticReason: msg,
+      oodleState: currentOodle,
+      stdoutTail: '',
+      stderrTail: msg,
+    };
+  }
+
+  const repakExe = caps.executablePath;
+  const infoArgs = validKey ? ['--aes-key', validKey, 'info', resolved] : ['info', resolved];
+  const infoCmd = formatSafeCommand(repakExe, infoArgs);
+  const infoRes = await runSpawnCapture(repakExe, infoArgs, undefined, spawnEnv);
+
+  if (infoRes.code !== 0) {
+    const diag = classifyArchiveError(infoRes.stderr, infoRes.stdout, infoRes.code, true, 'RePak');
+    const isAes = diag.status === 'encryption_key_required';
+    const isOodle = diag.status === 'missing_compression_dependency';
+    const nextOodleState = isOodle
+      ? saveOodleTestOutcome(toolsDir, db, {
+          verificationState: 'validation_failed',
+          lastTestedArchive: resolved,
+          lastTestedAt: now,
+          lastTestError: diag.diagnosticReason,
+        })
+      : currentOodle;
+    return {
+      ok: false,
+      archivePath: resolved,
+      repakInstalled: true,
+      requiresOodle: isOodle,
+      requiresAesKey: isAes,
+      encrypted: isAes ? true : undefined,
+      entryCount: 0,
+      decompressionTested: false,
+      stepFailed: 'info',
+      diagnosticReason: diag.diagnosticReason,
+      oodleState: nextOodleState,
+      exitCode: infoRes.code,
+      command: infoCmd,
+      stdoutTail: infoRes.stdout,
+      stderrTail: infoRes.stderr,
+    };
+  }
+
+  const parsedInfo = parseRepakInfoOutput(infoRes.stdout);
+  const requiresOodle = parsedInfo.requiresOodle;
+  const requiresAesKey = Boolean(parsedInfo.encrypted && !validKey);
+
+  if (requiresAesKey) {
+    const msg = 'Archive is AES-encrypted and requires a valid 64-hex AES-256 key (not an Oodle issue).';
+    return {
+      ok: false,
+      archivePath: resolved,
+      repakInstalled: true,
+      requiresOodle,
+      requiresAesKey: true,
+      compression: parsedInfo.compression,
+      encrypted: true,
+      entryCount: parsedInfo.entryCount ?? 0,
+      decompressionTested: false,
+      stepFailed: 'info',
+      diagnosticReason: msg,
+      oodleState: currentOodle,
+      exitCode: infoRes.code,
+      command: infoCmd,
+      stdoutTail: infoRes.stdout,
+      stderrTail: infoRes.stderr,
+    };
+  }
+
+  // Step 2: Run repak list
+  const listArgs = validKey ? ['--aes-key', validKey, 'list', resolved] : ['list', resolved];
+  const listCmd = formatSafeCommand(repakExe, listArgs);
+  const listRes = await new Promise<{ code: number | null; stdoutTail: string; stderrTail: string; entriesCount: number; sampleEntry?: string }>((resolve) => {
+    const child = spawn(repakExe, listArgs, {
+      shell: false,
+      windowsHide: true,
+      env: spawnEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdoutTail = '';
+    let stderrTail = '';
+    let entriesCount = 0;
+    let firstEntry: string | undefined;
+    let preferredEntry: string | undefined;
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = appendTail(stderrTail, chunk.toString('utf-8'));
+    });
+
+    if (child.stdout) {
+      const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+      rl.on('line', (line) => {
+        stdoutTail = appendTail(stdoutTail, `${line}\n`);
+        const entry = toArchiveEntry(line);
+        if (entry) {
+          entriesCount += 1;
+          if (!firstEntry) firstEntry = entry.path;
+          if (
+            !preferredEntry &&
+            /\.(ini|json|txt|uproject|locmeta|locres|po|csv)$/i.test(entry.name)
+          ) {
+            preferredEntry = entry.path;
+          }
+        }
+      });
+    }
+
+    child.on('error', (err) => {
+      resolve({ code: -1, stdoutTail, stderrTail: err.message, entriesCount, sampleEntry: preferredEntry ?? firstEntry });
+    });
+    child.on('close', (code) => {
+      resolve({ code, stdoutTail, stderrTail, entriesCount, sampleEntry: preferredEntry ?? firstEntry });
+    });
+  });
+
+  if (listRes.code !== 0) {
+    const diag = classifyArchiveError(listRes.stderrTail, listRes.stdoutTail, listRes.code, true, 'RePak');
+    const isAes = diag.status === 'encryption_key_required';
+    const isOodle = !isAes && (requiresOodle || diag.status === 'missing_compression_dependency');
+    const nextOodleState = isOodle
+      ? saveOodleTestOutcome(toolsDir, db, {
+          verificationState: 'validation_failed',
+          lastTestedArchive: resolved,
+          lastTestedAt: now,
+          lastTestError: diag.diagnosticReason,
+        })
+      : currentOodle;
+    return {
+      ok: false,
+      archivePath: resolved,
+      repakInstalled: true,
+      requiresOodle: isOodle,
+      requiresAesKey: isAes,
+      compression: parsedInfo.compression,
+      encrypted: parsedInfo.encrypted,
+      entryCount: listRes.entriesCount || parsedInfo.entryCount || 0,
+      decompressionTested: false,
+      stepFailed: 'list',
+      diagnosticReason: diag.diagnosticReason,
+      oodleState: nextOodleState,
+      exitCode: listRes.code,
+      command: listCmd,
+      stdoutTail: listRes.stdoutTail,
+      stderrTail: listRes.stderrTail,
+    };
+  }
+
+  // Step 3: Exercise real single-entry decompression if possible
+  const sampleEntry = listRes.sampleEntry;
+  if (!sampleEntry) {
+    const msg = 'Archive index is readable but contains 0 extractable file entries to decompression-test.';
+    return {
+      ok: true,
+      archivePath: resolved,
+      repakInstalled: true,
+      requiresOodle,
+      requiresAesKey: false,
+      compression: parsedInfo.compression,
+      encrypted: parsedInfo.encrypted,
+      entryCount: listRes.entriesCount,
+      decompressionTested: false,
+      diagnosticReason: msg,
+      oodleState: currentOodle,
+      exitCode: 0,
+      command: listCmd,
+      stdoutTail: listRes.stdoutTail,
+      stderrTail: listRes.stderrTail,
+    };
+  }
+
+  const tempExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartugame-repak-test-'));
+  try {
+    const unpackArgs = validKey
+      ? ['--aes-key', validKey, 'unpack', '-i', sampleEntry, '-o', tempExtractDir, resolved]
+      : ['unpack', '-i', sampleEntry, '-o', tempExtractDir, resolved];
+    const unpackCmd = formatSafeCommand(repakExe, unpackArgs);
+    const unpackRes = await runSpawnCapture(repakExe, unpackArgs, undefined, spawnEnv);
+    const extractedFiles = countFilesInDirRecursive(tempExtractDir);
+
+    if (unpackRes.code !== 0 || extractedFiles === 0) {
+      const diag = classifyArchiveError(unpackRes.stderr, unpackRes.stdout, unpackRes.code, true, 'RePak');
+      const isAes = diag.status === 'encryption_key_required';
+      const isOodle = !isAes && (requiresOodle || diag.status === 'missing_compression_dependency');
+      let reason = diag.diagnosticReason;
+      if (isOodle && currentOodle.configured && currentOodle.fileName) {
+        reason = `${diag.diagnosticReason} Configured DLL (${currentOodle.fileName}) failed to decompress "${sampleEntry}" — check whether this game requires a different oo2core_* major version.`;
+      }
+      const nextOodleState = isOodle
+        ? saveOodleTestOutcome(toolsDir, db, {
+            verificationState: 'validation_failed',
+            lastTestedArchive: resolved,
+            lastTestedAt: now,
+            lastTestError: reason,
+          })
+        : currentOodle;
+      return {
+        ok: false,
+        archivePath: resolved,
+        repakInstalled: true,
+        requiresOodle: isOodle,
+        requiresAesKey: isAes,
+        compression: parsedInfo.compression,
+        encrypted: parsedInfo.encrypted,
+        entryCount: listRes.entriesCount || parsedInfo.entryCount || 0,
+        testedEntryPath: sampleEntry,
+        decompressionTested: false,
+        stepFailed: 'unpack_sample',
+        diagnosticReason: reason,
+        oodleState: nextOodleState,
+        exitCode: unpackRes.code,
+        command: unpackCmd,
+        stdoutTail: unpackRes.stdout,
+        stderrTail: unpackRes.stderr,
+      };
+    }
+
+    let nextOodleState = currentOodle;
+    let reason: string;
+    if (requiresOodle) {
+      nextOodleState = saveOodleTestOutcome(toolsDir, db, {
+        verificationState: 'verified_on_archive',
+        lastTestedArchive: resolved,
+        lastTestedAt: now,
+        lastTestError: undefined,
+      });
+      reason = `Real Oodle decompression succeeded on "${sampleEntry}" using ${currentOodle.fileName ?? 'Oodle DLL'} (${parsedInfo.compression ?? 'Oodle'}).`;
+    } else {
+      const compLabel = parsedInfo.compression || 'Uncompressed / Standard';
+      reason = `Real archive test succeeded on "${sampleEntry}" (Compression: ${compLabel}). This archive does not use Oodle compression.`;
+    }
+
+    return {
+      ok: true,
+      archivePath: resolved,
+      repakInstalled: true,
+      requiresOodle,
+      requiresAesKey: false,
+      compression: parsedInfo.compression,
+      encrypted: parsedInfo.encrypted,
+      entryCount: listRes.entriesCount || parsedInfo.entryCount || 0,
+      testedEntryPath: sampleEntry,
+      decompressionTested: true,
+      diagnosticReason: reason,
+      oodleState: nextOodleState,
+      exitCode: 0,
+      command: unpackCmd,
+      stdoutTail: unpackRes.stdout,
+      stderrTail: unpackRes.stderr,
+    };
+  } finally {
+    fs.rmSync(tempExtractDir, { recursive: true, force: true });
+  }
+}
+
+export { getDefaultOodleState };
+

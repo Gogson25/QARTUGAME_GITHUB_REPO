@@ -44,7 +44,28 @@ export type TranslationStatus =
 
 export type TranslationMode = 'natural' | 'cinematic' | 'contextual' | 'literary' | 'ui' | 'manual';
 
-export type AssetCategory = 'text' | 'font' | 'audio' | 'subtitle' | 'config' | 'other';
+export type AssetCategory = 'archive' | 'text' | 'font' | 'audio' | 'subtitle' | 'config' | 'other';
+
+export type ResourceType =
+  | 'PAK_ARCHIVE'
+  | 'IOSTORE_CONTAINER'
+  | 'LOCALIZATION_RESOURCE'
+  | 'FONT_RESOURCE'
+  | 'AUDIO_RESOURCE'
+  | 'TEXT_RESOURCE'
+  | 'UNREAL_ASSET'
+  | 'OTHER';
+
+export type ArchiveInspectionStatus =
+  | 'ready_to_inspect'
+  | 'inspecting'
+  | 'index_readable'
+  | 'encryption_key_required'
+  | 'unsupported_version'
+  | 'missing_compression_dependency'
+  | 'repak_not_installed'
+  | 'corrupted_archive'
+  | 'inspection_failed';
 
 export type TranslationProfileId =
   | 'natural_ka'
@@ -126,6 +147,7 @@ export interface DiscoveredAsset {
   relativePath: string;
   format: string;
   category: AssetCategory;
+  resourceType?: ResourceType;
   sizeBytes: number;
   isEngineBuiltIn: boolean;
   encrypted: boolean;
@@ -133,6 +155,10 @@ export interface DiscoveredAsset {
   supportLevel: 'full' | 'partial' | 'unsupported' | 'encrypted';
   selected: boolean;
   itemCount?: number;
+  entryCount?: number;
+  archiveStatus?: ArchiveInspectionStatus;
+  diagnosticReason?: string;
+  archiveInfo?: ArchiveInfo;
   notes?: string;
 }
 
@@ -317,6 +343,68 @@ export interface DependencyProgressEvent {
   error?: string;
 }
 
+export type OodleArchitecture = 'x64' | 'x86' | 'arm64' | 'unknown';
+
+export type OodleVerificationState =
+  | 'not_configured'
+  | 'dll_configured_untested'
+  | 'verified_on_archive'
+  | 'not_required_for_archive'
+  | 'validation_failed';
+
+export interface OodleDllCandidate {
+  filePath: string;
+  fileName: string;
+  source: 'game_dir' | 'unreal_engine' | 'app_runtime' | 'user_selected';
+  sourceLabel: string;
+  architecture: OodleArchitecture;
+  isPE64: boolean;
+  compatible: boolean;
+  incompatibilityReason?: string;
+  fileVersion?: string;
+  oodleMajorVersion?: string;
+  sizeBytes: number;
+  sha256?: string;
+  valid: boolean;
+  validationError?: string;
+}
+
+export interface OodleConfigState {
+  configured: boolean;
+  dllPath?: string;
+  stagedPath?: string;
+  fileName?: string;
+  architecture?: OodleArchitecture;
+  fileVersion?: string;
+  oodleMajorVersion?: string;
+  sha256?: string;
+  compatible: boolean;
+  verificationState: OodleVerificationState;
+  lastTestedArchive?: string;
+  lastTestedAt?: string;
+  lastTestError?: string;
+}
+
+export interface RepakArchiveTestResult {
+  ok: boolean;
+  archivePath: string;
+  repakInstalled: boolean;
+  requiresOodle: boolean;
+  requiresAesKey: boolean;
+  compression?: string;
+  encrypted?: boolean;
+  entryCount: number;
+  testedEntryPath?: string;
+  decompressionTested: boolean;
+  stepFailed?: 'repak_missing' | 'info' | 'list' | 'unpack_sample';
+  diagnosticReason: string;
+  oodleState: OodleConfigState;
+  exitCode?: number | null;
+  command?: string;
+  stdoutTail: string;
+  stderrTail: string;
+}
+
 export interface ToolRegistryEntry {
   id: string;
   name: string;
@@ -343,6 +431,8 @@ export interface ToolRegistryEntry {
   lastError?: string;
   healthCheckOutput?: string;
   oodleNote?: string;
+  archiveVerified?: boolean;
+  oodleState?: OodleConfigState;
 }
 
 export interface ArchiveEntry {
@@ -350,8 +440,12 @@ export interface ArchiveEntry {
   name: string;
   directory: string;
   sizeBytes?: number;
+  uncompressedSizeBytes?: number;
+  compressedSizeBytes?: number;
   compressed?: boolean;
   extension: string;
+  resourceType?: ResourceType;
+  extracted?: boolean;
 }
 
 export interface ArchiveInfo {
@@ -365,7 +459,29 @@ export interface ArchiveInfo {
   entryCount: number;
   engineHint?: string;
   backendTool: 'repak' | 'retoc' | 'footer-only';
+  status?: ArchiveInspectionStatus;
+  requiresOodle?: boolean;
+  requiresAesKey?: boolean;
+  diagnosticReason?: string;
+  exitCode?: number | null;
+  command?: string;
+  stdoutTail?: string;
+  stderrTail?: string;
+  repakVersion?: string;
+  supportedFlags?: string[];
   warnings: string[];
+}
+
+export interface ArchiveToolCapabilities {
+  tool: 'repak' | 'retoc';
+  installed: boolean;
+  executablePath?: string;
+  version?: string;
+  supportsIncludeFlag: boolean;
+  supportsOutputFlag: boolean;
+  supportsAesKeyFlag: boolean;
+  rawHelp?: string;
+  error?: string;
 }
 
 export interface ArchiveProgressEvent {
@@ -636,6 +752,7 @@ export interface AppSettings {
   requireInstallConfirmation: boolean;
   restorePointRetention: number;
   advancedMode: boolean;
+  oodleDllPath?: string;
 }
 
 export interface ScanProgressEvent {
@@ -738,6 +855,7 @@ export interface ElectronQartuAPI {
   selectArchiveFile: () => Promise<string | null>;
   selectOutputDirectory: () => Promise<string | null>;
   getDiskSpace: (targetDir: string) => Promise<DiskSpaceInfo>;
+  probeArchiveTool: (tool: 'repak' | 'retoc') => Promise<ArchiveToolCapabilities>;
   inspectArchive: (archivePath: string, aesKey?: string) => Promise<ArchiveInfo>;
   listArchiveEntries: (
     archivePath: string,
@@ -760,6 +878,12 @@ export interface ElectronQartuAPI {
   }) => Promise<{ ok: boolean; outputPakPath: string; stdoutTail: string; stderrTail: string; error?: string }>;
   cancelArchiveJob: (jobId: string) => Promise<boolean>;
   onArchiveProgress: (callback: (event: ArchiveProgressEvent) => void) => () => void;
+  oodleGetState: () => Promise<OodleConfigState>;
+  oodleDetectLibraries: (gameDir?: string) => Promise<{ candidates: OodleDllCandidate[]; searchedDirs: string[] }>;
+  oodleBrowseDll: () => Promise<string | null>;
+  oodleConfigureDll: (dllPath: string) => Promise<{ ok: boolean; state: OodleConfigState; candidate?: OodleDllCandidate; error?: string }>;
+  oodleClearConfig: () => Promise<OodleConfigState>;
+  oodleTestArchive: (archivePath: string, aesKey?: string) => Promise<RepakArchiveTestResult>;
   runUnrealLocres: (params: {
     mode: 'export' | 'import';
     locresPath: string;
@@ -784,6 +908,8 @@ export interface ElectronQartuAPI {
   restoreOriginalGame: (projectId: string, restorePointId: string) => Promise<{ restored: boolean; filesRemoved: number; filesRestored: number; error?: string }>;
   openExternalSafe: (url: string) => Promise<boolean>;
   exportDiagnosticReport: (projectId?: string) => Promise<{ filePath: string | null }>;
+  dbGetSettings: () => Promise<Partial<AppSettings>>;
+  dbSaveSettings: (settings: Partial<AppSettings>) => Promise<boolean>;
   dbGetProjects: () => Promise<GameProject[]>;
   dbSaveProject: (project: GameProject) => Promise<boolean>;
   dbDeleteProject: (projectId: string) => Promise<boolean>;

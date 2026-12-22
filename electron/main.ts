@@ -3,12 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
+  AppSettings,
   CharacterProfile,
   DiagnosticLogEntry,
   GameProject,
   GeminiBatchEntryInput,
   GeminiThinkingLevel,
   GlossaryTerm,
+  ToolRegistryEntry,
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationMode,
@@ -31,6 +33,8 @@ import {
   inspectArchive,
   listArchiveEntries,
   packArchive,
+  probeArchiveToolCapabilities,
+  testRepakWithArchive,
 } from './services/archiveService.js';
 import { extractAssetsFromDisk } from './services/assetExtractor.js';
 import { QartuDatabase } from './services/database.js';
@@ -43,6 +47,13 @@ import {
   repairDependency,
   verifyDependency,
 } from './services/dependencyManager.js';
+import {
+  buildRepakSpawnEnv,
+  clearOodleConfig,
+  configureOodleDll,
+  detectOodleLibraries,
+  getOodleConfigState,
+} from './services/oodleService.js';
 import { cancelOllamaInstall, installOllamaWindows, verifyOllamaModelResponse } from './services/ollamaSetup.js';
 import { detectEpicInstallations, detectSteamInstallations, inspectGameDirectory } from './services/gameDetector.js';
 import {
@@ -134,9 +145,14 @@ function registerIpcHandlers() {
     if (typeof projectId !== 'string' || typeof gameDir !== 'string') {
       throw new Error('Invalid scan arguments');
     }
-    return ueAdapter.scan(projectId, gameDir, (progress) => {
-      mainWindow?.webContents.send('game:scanProgress', progress);
-    });
+    return ueAdapter.scan(
+      projectId,
+      gameDir,
+      (progress) => {
+        mainWindow?.webContents.send('game:scanProgress', progress);
+      },
+      toolsDir,
+    );
   });
 
   ipcMain.handle(
@@ -284,35 +300,89 @@ function registerIpcHandlers() {
     };
   });
 
-  ipcMain.handle('tools:list', async () => listDependencyStatuses(toolsDir));
+  const attachOodleState = (entry: ToolRegistryEntry): ToolRegistryEntry => {
+    if (entry.id !== 'repak') return entry;
+    const oodleState = getOodleConfigState(toolsDir, db);
+    return {
+      ...entry,
+      oodleState,
+      archiveVerified: oodleState.verificationState === 'verified_on_archive',
+    };
+  };
+
+  ipcMain.handle('tools:list', async () => listDependencyStatuses(toolsDir, getOodleConfigState(toolsDir, db)));
   ipcMain.handle('tools:getDir', async () => toolsDir);
-  ipcMain.handle('tools:checkAll', async () => listDependencyStatuses(toolsDir));
-  ipcMain.handle('tools:checkUpdates', async () =>
-    checkDependencyUpdates(toolsDir, (event) => {
-      mainWindow?.webContents.send('tools:progress', event);
-    }),
-  );
-  ipcMain.handle('tools:install', async (_event, toolId: unknown) => {
-    if (typeof toolId !== 'string') throw new Error('Invalid toolId');
-    return installDependency(toolsDir, toolId, (event) => {
+  ipcMain.handle('tools:checkAll', async () => listDependencyStatuses(toolsDir, getOodleConfigState(toolsDir, db)));
+  ipcMain.handle('tools:checkUpdates', async () => {
+    const list = await checkDependencyUpdates(toolsDir, (event) => {
       mainWindow?.webContents.send('tools:progress', event);
     });
+    return list.map(attachOodleState);
+  });
+  ipcMain.handle('tools:install', async (_event, toolId: unknown) => {
+    if (typeof toolId !== 'string') throw new Error('Invalid toolId');
+    const res = await installDependency(toolsDir, toolId, (event) => {
+      mainWindow?.webContents.send('tools:progress', event);
+    });
+    return { ...res, tool: attachOodleState(res.tool) };
   });
   ipcMain.handle('tools:repair', async (_event, toolId: unknown) => {
     if (typeof toolId !== 'string') throw new Error('Invalid toolId');
-    return repairDependency(toolsDir, toolId, (event) => {
+    const res = await repairDependency(toolsDir, toolId, (event) => {
       mainWindow?.webContents.send('tools:progress', event);
     });
+    return { ...res, tool: attachOodleState(res.tool) };
   });
   ipcMain.handle('tools:verify', async (_event, toolId: unknown) => {
     if (typeof toolId !== 'string') throw new Error('Invalid toolId');
-    return verifyDependency(toolsDir, toolId, (event) => {
+    const res = await verifyDependency(toolsDir, toolId, (event) => {
       mainWindow?.webContents.send('tools:progress', event);
     });
+    return attachOodleState(res);
   });
   ipcMain.handle('tools:cancelInstall', async (_event, toolId: unknown) => {
     if (typeof toolId !== 'string') return false;
     return cancelDependencyInstall(toolId);
+  });
+
+  /* ---- Oodle Library Detection, Validation, Safe Staging & Real PAK Testing ---- */
+  ipcMain.handle('oodle:getState', async () => getOodleConfigState(toolsDir, db));
+  ipcMain.handle('oodle:detect', async (_event, gameDir: unknown) => {
+    const targetDir =
+      typeof gameDir === 'string' && gameDir.trim()
+        ? gameDir.trim()
+        : db.getProjects()[0]?.gameDir;
+    return detectOodleLibraries(targetDir);
+  });
+  ipcMain.handle('oodle:browseDll', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'Oodle Compression Library (oo2core_*.dll)', extensions: ['dll'] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return result.filePaths[0];
+  });
+  ipcMain.handle('oodle:configureDll', async (_event, dllPath: unknown) => {
+    if (typeof dllPath !== 'string' || !dllPath.trim()) {
+      return {
+        ok: false,
+        state: getOodleConfigState(toolsDir, db),
+        error: 'DLL path must be a non-empty string.',
+      };
+    }
+    return configureOodleDll(toolsDir, dllPath, db);
+  });
+  ipcMain.handle('oodle:clear', async () => clearOodleConfig(toolsDir, db));
+  ipcMain.handle('oodle:testArchive', async (_event, archivePath: unknown, aesKey: unknown) => {
+    if (typeof archivePath !== 'string' || !archivePath.trim()) {
+      throw new Error('Archive path is required.');
+    }
+    return testRepakWithArchive({
+      archivePath,
+      toolsDir,
+      db,
+      aesKey: typeof aesKey === 'string' ? aesKey : undefined,
+    });
   });
   ipcMain.handle('ollama:install', async () =>
     installOllamaWindows(toolsDir, (event) => {
@@ -352,20 +422,32 @@ function registerIpcHandlers() {
     }
     return getDiskSpace(targetDir);
   });
+  ipcMain.handle('archive:probeTool', async (_event, tool: unknown) => {
+    const valid = tool === 'retoc' ? 'retoc' : 'repak';
+    return probeArchiveToolCapabilities(toolsDir, valid);
+  });
   ipcMain.handle('archive:inspect', async (_event, archivePath: unknown, aesKey: unknown) => {
     if (typeof archivePath !== 'string') throw new Error('Invalid archive path');
-    return inspectArchive(archivePath, toolsDir, typeof aesKey === 'string' ? aesKey : undefined);
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+    return inspectArchive(archivePath, toolsDir, typeof aesKey === 'string' ? aesKey : undefined, {
+      spawnEnv,
+      oodleState,
+    });
   });
   ipcMain.handle('archive:list', async (_event, archivePath: unknown, jobId: unknown, aesKey: unknown) => {
     if (typeof archivePath !== 'string' || typeof jobId !== 'string') {
       throw new Error('Invalid archive list arguments');
     }
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
     return listArchiveEntries(
       archivePath,
       toolsDir,
       jobId,
       (event) => mainWindow?.webContents.send('archive:progress', event),
       typeof aesKey === 'string' ? aesKey : undefined,
+      { spawnEnv, oodleState },
     );
   });
   ipcMain.handle('archive:extract', async (_event, params: unknown) => {
@@ -377,9 +459,12 @@ function registerIpcHandlers() {
       aesKey?: string;
       jobId: string;
     };
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
     return extractArchive({
       ...p,
       toolsDir,
+      spawnEnv,
       onProgress: (event) => mainWindow?.webContents.send('archive:progress', event),
     });
   });
@@ -392,9 +477,12 @@ function registerIpcHandlers() {
       mountPoint?: string;
       jobId: string;
     };
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
     return packArchive({
       ...p,
       toolsDir,
+      spawnEnv,
       onProgress: (event) => mainWindow?.webContents.send('archive:progress', event),
     });
   });
@@ -527,6 +615,16 @@ function registerIpcHandlers() {
   });
 
   /* ---- Full SQLite persistence ---- */
+  ipcMain.handle('db:getSettings', async () => {
+    const raw = db.getAppSettings();
+    const { oodleConfig: _ignored, ...rest } = raw;
+    return rest as Partial<AppSettings>;
+  });
+  ipcMain.handle('db:saveSettings', async (_event, settings: unknown) => {
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
+    db.saveAppSettings(settings as Record<string, unknown>);
+    return true;
+  });
   ipcMain.handle('db:getProjects', async () => db.getProjects());
   ipcMain.handle('db:saveProject', async (_event, project: unknown) => {
     if (!project || typeof project !== 'object') return false;

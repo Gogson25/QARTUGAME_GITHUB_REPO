@@ -114,6 +114,7 @@ export async function analyzeAndExtractFileList(
       supportLevel: DiscoveredAsset['supportLevel'],
       itemCount?: number,
       notes?: string,
+      extra?: Partial<Pick<DiscoveredAsset, 'resourceType' | 'archiveStatus' | 'diagnosticReason'>>,
     ) => {
       if (supportLevel === 'partial') partialFormats.add(ext);
       if (supportLevel === 'unsupported') unsupportedFormats.add(ext);
@@ -123,11 +124,14 @@ export async function analyzeAndExtractFileList(
         relativePath: relPath,
         format: ext || '(no ext)',
         category,
+        resourceType: extra?.resourceType,
         sizeBytes: file.size,
         isEngineBuiltIn,
         encrypted: false,
         supported,
         supportLevel,
+        archiveStatus: extra?.archiveStatus,
+        diagnosticReason: extra?.diagnosticReason ?? notes,
         selected: !isEngineBuiltIn && supported,
         itemCount,
         notes,
@@ -394,12 +398,55 @@ export async function analyzeAndExtractFileList(
           status: 'unsupported',
           adapterNote: 'Raw .ufont container requires desktop extraction via UAssetAPI/RePak.',
         });
-      } else if (ext === '.pak' || ext === '.utoc' || ext === '.ucas' || ext === '.uasset' || ext === '.uexp' || ext === '.umap') {
-        pushAsset('other', false, 'partial', undefined, 'Binary Unreal container — requires desktop CLI adapter (RePak/Retoc/UAssetLocalize)');
+      } else if (ext === '.pak') {
+        pushAsset(
+          'archive',
+          false,
+          'partial',
+          undefined,
+          'Unreal Engine .pak archive — open in the QartuGame Windows desktop app (RePak) to stream its index without loading into RAM.',
+          {
+            resourceType: 'PAK_ARCHIVE',
+            archiveStatus: 'repak_not_installed',
+            diagnosticReason:
+              'Browser mode cannot execute RePak or read multi-GB .pak archives safely from disk. Open this game in the Windows desktop app.',
+          },
+        );
+      } else if (ext === '.utoc' || ext === '.ucas') {
+        pushAsset(
+          'archive',
+          false,
+          'partial',
+          undefined,
+          'Unreal Engine 5 IoStore container — open in the QartuGame Windows desktop app (Retoc) to browse and extract.',
+          {
+            resourceType: 'IOSTORE_CONTAINER',
+            archiveStatus: 'repak_not_installed',
+            diagnosticReason:
+              'Browser mode cannot execute Retoc for IoStore containers. Open this game in the Windows desktop app.',
+          },
+        );
+      } else if (ext === '.uasset' || ext === '.uexp' || ext === '.umap') {
+        pushAsset(
+          'text',
+          false,
+          'partial',
+          undefined,
+          'Cooked Unreal binary asset — extract strings with UAssetLocalize (never sent raw to Gemini).',
+          {
+            resourceType: 'UNREAL_ASSET',
+            diagnosticReason:
+              'Cooked Unreal binary asset (.uasset/.uexp/.umap). Requires UAssetLocalize in the desktop app.',
+          },
+        );
       } else if (ext === '.wav' || ext === '.ogg') {
-        pushAsset('audio', false, 'partial', undefined, 'Audio clip indexed');
+        pushAsset('audio', false, 'partial', undefined, 'Audio clip indexed', {
+          resourceType: 'AUDIO_RESOURCE',
+        });
       } else if (ext === '.bnk' || ext === '.wem') {
-        pushAsset('audio', false, 'unsupported', undefined, 'Proprietary Wwise container');
+        pushAsset('audio', false, 'unsupported', undefined, 'Proprietary Wwise container', {
+          resourceType: 'AUDIO_RESOURCE',
+        });
       }
     } catch (err) {
       warnings.push(`${file.name}: ${err instanceof Error ? err.message : 'Failed to parse file'}`);

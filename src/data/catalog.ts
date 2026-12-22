@@ -21,7 +21,6 @@ export const INITIAL_TOOL_REGISTRY: ToolRegistryEntry[] = [
     license: 'MIT / Apache-2.0',
     licenseUrl: 'https://github.com/trumank/repak/blob/master/LICENSE-MIT',
     integrityStatus: 'pending',
-    oodleNote: 'Oodle-compressed .pak archives require a legitimately obtained oo2core_*.dll provided by the user or game.',
   },
   {
     id: 'retoc',

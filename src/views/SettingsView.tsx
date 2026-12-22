@@ -433,6 +433,40 @@ export function SettingsView({
             <span>{isKa ? 'თამაშში დაყენებამდე დადასტურების მოთხოვნა' : 'Confirm before installing patches'}</span>
           </label>
         </div>
+
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#212C42] bg-[#0B0F17] px-4 py-3 text-xs">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="font-medium text-slate-200">
+              {isKa ? 'შენახული Oodle ბიბლიოთეკა (oo2core_*.dll)' : 'Configured Oodle Compression Library (oo2core_*.dll)'}
+            </div>
+            <div className="truncate font-mono text-[11px] text-slate-400" title={settings.oodleDllPath || ''}>
+              {settings.oodleDllPath
+                ? settings.oodleDllPath
+                : isKa
+                  ? 'არ არის არჩეული (საჭიროა მხოლოდ Oodle-კომპრესირებული .pak არქივებისთვის)'
+                  : 'Not configured (optional; only needed for Oodle-compressed .pak files)'}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {settings.oodleDllPath && isDesktop && (
+              <button
+                onClick={() => {
+                  void window.qartuAPI?.oodleClearConfig();
+                  onUpdateSettings({ oodleDllPath: undefined });
+                }}
+                className="rounded-lg border border-red-500/35 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-500/10"
+              >
+                {isKa ? 'გასუფთავება' : 'Clear'}
+              </button>
+            )}
+            <button
+              onClick={() => onNavigate('tools')}
+              className="rounded-lg border border-[#2E3D5A] px-3 py-1 text-[11px] text-[#38BDF8] hover:bg-[#172033]"
+            >
+              {isKa ? 'მართვა და ტესტი →' : 'Configure / Test →'}
+            </button>
+          </div>
+        </div>
       </section>
 
       {/* Optional Local AI (Ollama) */}

@@ -91,6 +91,11 @@ export const SQLITE_MIGRATIONS = [
     operation TEXT NOT NULL,
     data_json TEXT NOT NULL
   );`,
+  `CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
 ];
 
 interface JsonStoreShape {
@@ -102,6 +107,7 @@ interface JsonStoreShape {
   builds: Record<string, BuildHistoryEntry>;
   restorePoints: Record<string, RestorePoint>;
   logs: DiagnosticLogEntry[];
+  settings?: Record<string, unknown>;
 }
 
 interface SqliteStatement {
@@ -147,7 +153,7 @@ export class QartuDatabase {
         db.exec(stmt);
       }
       db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
-        2,
+        3,
         new Date().toISOString(),
       );
       this.sqliteDb = db;
@@ -163,6 +169,7 @@ export class QartuDatabase {
           builds: {},
           restorePoints: {},
           logs: [],
+          settings: {},
         });
       }
       return { driver: 'json-atomic' };
@@ -181,6 +188,7 @@ export class QartuDatabase {
         builds: raw.builds ?? {},
         restorePoints: raw.restorePoints ?? {},
         logs: raw.logs ?? [],
+        settings: raw.settings ?? {},
       };
     } catch {
       return {
@@ -192,6 +200,7 @@ export class QartuDatabase {
         builds: {},
         restorePoints: {},
         logs: [],
+        settings: {},
       };
     }
   }
@@ -516,6 +525,50 @@ export class QartuDatabase {
     const store = this.readJson();
     store.logs.unshift(log);
     store.logs = store.logs.slice(0, 500);
+    this.writeJsonAtomic(store);
+  }
+
+  /* ---- App Settings ---- */
+
+  getAppSettings(): Record<string, unknown> {
+    if (this.sqliteDb) {
+      const row = this.sqliteDb
+        .prepare('SELECT data_json FROM app_settings WHERE key = ?')
+        .get('app_settings') as { data_json: string } | undefined;
+      if (!row) return {};
+      try {
+        return JSON.parse(row.data_json) as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    }
+    return this.readJson().settings ?? {};
+  }
+
+  saveAppSettings(patch: Record<string, unknown>): void {
+    const merged: Record<string, unknown> = { ...this.getAppSettings() };
+    for (const [key, val] of Object.entries(patch)) {
+      if (val === undefined) {
+        delete merged[key];
+      } else {
+        merged[key] = val;
+      }
+    }
+    const updatedAt = new Date().toISOString();
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO app_settings (key, data_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             data_json = excluded.data_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run('app_settings', JSON.stringify(merged), updatedAt);
+      return;
+    }
+    const store = this.readJson();
+    store.settings = merged;
     this.writeJsonAtomic(store);
   }
 

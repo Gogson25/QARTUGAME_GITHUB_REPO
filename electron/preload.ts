@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AppSettings,
   ArchiveProgressEvent,
   CharacterProfile,
   DependencyProgressEvent,
@@ -91,6 +92,8 @@ const api: ElectronQartuAPI = {
   selectArchiveFile: () => ipcRenderer.invoke('archive:selectFile') as Promise<string | null>,
   selectOutputDirectory: () => ipcRenderer.invoke('archive:selectOutputDir') as Promise<string | null>,
   getDiskSpace: (targetDir) => ipcRenderer.invoke('archive:diskSpace', targetDir) as ReturnType<ElectronQartuAPI['getDiskSpace']>,
+  probeArchiveTool: (tool) =>
+    ipcRenderer.invoke('archive:probeTool', tool) as ReturnType<ElectronQartuAPI['probeArchiveTool']>,
   inspectArchive: (archivePath, aesKey) =>
     ipcRenderer.invoke('archive:inspect', archivePath, aesKey) as ReturnType<ElectronQartuAPI['inspectArchive']>,
   listArchiveEntries: (archivePath, jobId, aesKey) =>
@@ -105,6 +108,15 @@ const api: ElectronQartuAPI = {
     ipcRenderer.on('archive:progress', listener);
     return () => ipcRenderer.removeListener('archive:progress', listener);
   },
+  oodleGetState: () => ipcRenderer.invoke('oodle:getState') as ReturnType<ElectronQartuAPI['oodleGetState']>,
+  oodleDetectLibraries: (gameDir) =>
+    ipcRenderer.invoke('oodle:detect', gameDir) as ReturnType<ElectronQartuAPI['oodleDetectLibraries']>,
+  oodleBrowseDll: () => ipcRenderer.invoke('oodle:browseDll') as Promise<string | null>,
+  oodleConfigureDll: (dllPath) =>
+    ipcRenderer.invoke('oodle:configureDll', dllPath) as ReturnType<ElectronQartuAPI['oodleConfigureDll']>,
+  oodleClearConfig: () => ipcRenderer.invoke('oodle:clear') as ReturnType<ElectronQartuAPI['oodleClearConfig']>,
+  oodleTestArchive: (archivePath, aesKey) =>
+    ipcRenderer.invoke('oodle:testArchive', archivePath, aesKey) as ReturnType<ElectronQartuAPI['oodleTestArchive']>,
   runUnrealLocres: (params) =>
     ipcRenderer.invoke('tool:unreallocres', params) as ReturnType<ElectronQartuAPI['runUnrealLocres']>,
   runUAssetLocalize: (params) =>
@@ -121,6 +133,8 @@ const api: ElectronQartuAPI = {
   openExternalSafe: (url) => ipcRenderer.invoke('shell:openExternalSafe', url) as Promise<boolean>,
   exportDiagnosticReport: (projectId) =>
     ipcRenderer.invoke('diag:export', projectId) as ReturnType<ElectronQartuAPI['exportDiagnosticReport']>,
+  dbGetSettings: () => ipcRenderer.invoke('db:getSettings') as Promise<Partial<AppSettings>>,
+  dbSaveSettings: (settings) => ipcRenderer.invoke('db:saveSettings', settings) as Promise<boolean>,
   dbGetProjects: () => ipcRenderer.invoke('db:getProjects') as Promise<GameProject[]>,
   dbSaveProject: (project) => ipcRenderer.invoke('db:saveProject', project) as Promise<boolean>,
   dbDeleteProject: (projectId) => ipcRenderer.invoke('db:deleteProject', projectId) as Promise<boolean>,

@@ -117,15 +117,29 @@ export function inspectGameDirectory(rawDir: string): Partial<GameProject> {
       const paksPath = path.join(gameDir, entry.name, 'Content', 'Paks');
       if (fs.existsSync(paksPath)) {
         gameSubfolder = entry.name;
-        for (const pf of fs.readdirSync(paksPath)) {
-          const ext = path.extname(pf).toLowerCase();
-          if (ext === '.pak') {
-            hasPak = true;
-            archiveFormats.add('.pak');
+        const pakStack: string[] = [paksPath];
+        while (pakStack.length > 0) {
+          const dir = pakStack.pop()!;
+          let dirEntries: fs.Dirent[];
+          try {
+            dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+          } catch {
+            continue;
           }
-          if (ext === '.utoc' || ext === '.ucas') {
-            hasIoStore = true;
-            archiveFormats.add(ext);
+          for (const pf of dirEntries) {
+            if (pf.isDirectory()) {
+              pakStack.push(path.join(dir, pf.name));
+              continue;
+            }
+            const ext = path.extname(pf.name).toLowerCase();
+            if (ext === '.pak') {
+              hasPak = true;
+              archiveFormats.add('.pak');
+            }
+            if (ext === '.utoc' || ext === '.ucas') {
+              hasIoStore = true;
+              archiveFormats.add(ext);
+            }
           }
         }
       }

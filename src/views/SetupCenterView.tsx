@@ -23,9 +23,11 @@ import type {
   HardwareInfo,
   InterfaceLang,
   LocalAIModel,
+  NavSection,
   OllamaPullProgress,
   OllamaSetupProgressEvent,
   OllamaStatusResult,
+  OodleConfigState,
   ToolRegistryEntry,
 } from '../shared/types';
 import { CANDIDATE_OLLAMA_MODELS } from '../data/catalog';
@@ -37,6 +39,7 @@ interface SetupCenterViewProps {
   hardware: HardwareInfo | null;
   ollamaEndpoint: string;
   onToolsChange: (tools: ToolRegistryEntry[]) => void;
+  onNavigate?: (section: NavSection) => void;
 }
 
 type SetupRowStatus = 'not_installed' | 'checking' | 'downloading' | 'installing' | 'verifying' | 'installed' | 'failed';
@@ -79,6 +82,7 @@ export function SetupCenterView({
   hardware,
   ollamaEndpoint,
   onToolsChange,
+  onNavigate,
 }: SetupCenterViewProps) {
   const isKa = lang === 'ka';
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(['repak', 'retoc', 'unreallocres', 'uassetlocalize', 'ffmpeg']));
@@ -177,7 +181,7 @@ export function SetupCenterView({
         percent: p?.percent,
         required: t.id === 'repak' || t.id === 'unreallocres',
         installed: t.installed,
-        oodleNote: t.oodleNote,
+        oodleState: t.id === 'repak' ? t.oodleState : undefined,
       };
     });
 
@@ -200,7 +204,7 @@ export function SetupCenterView({
       percent: ollamaProgress?.percent,
       required: false,
       installed: Boolean(ollamaStatus?.reachable || ollamaStatus?.cliInstalled),
-      oodleNote: undefined,
+      oodleState: undefined as OodleConfigState | undefined,
     });
 
     return toolRows;
@@ -494,8 +498,36 @@ export function SetupCenterView({
                   <p className="text-xs text-slate-400">{item.purpose}</p>
                   {item.detail && <div className="truncate font-mono text-[10px] text-slate-500">{item.detail}</div>}
                   {item.error && <div className="text-[11px] text-red-300">{item.error}</div>}
-                  {item.oodleNote && (
-                    <div className="text-[10px] text-amber-300/80">{item.oodleNote}</div>
+                  {item.id === 'repak' && (
+                    <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                      {item.oodleState?.verificationState === 'verified_on_archive' ? (
+                        <span className="text-emerald-400">
+                          {isKa
+                            ? `✓ Oodle დადასტურებულია რეალურ .pak-ზე (${item.oodleState.fileName})`
+                            : `✓ Oodle verified on real .pak (${item.oodleState.fileName})`}
+                        </span>
+                      ) : item.oodleState?.configured ? (
+                        <span className="text-sky-300">
+                          {isKa
+                            ? `Oodle DLL (${item.oodleState.fileName}) დაკონფიგურირებულია — გაუშვით არქივის ტესტი`
+                            : `Oodle DLL staged (${item.oodleState.fileName}) — test on a .pak archive in Dependency Manager`}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">
+                          {isKa
+                            ? 'Oodle DLL საჭიროა მხოლოდ Oodle-კომპრესირებული .pak ფაილებისთვის'
+                            : 'Oodle DLL needed only for Oodle-compressed .pak files'}
+                        </span>
+                      )}
+                      {onNavigate && (
+                        <button
+                          onClick={() => onNavigate('tools')}
+                          className="text-[#38BDF8] hover:underline"
+                        >
+                          {isKa ? 'Oodle-ის მართვა →' : 'Configure / Test Oodle →'}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

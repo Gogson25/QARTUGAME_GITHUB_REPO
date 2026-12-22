@@ -2,9 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Download,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   KeyRound,
@@ -18,6 +21,7 @@ import {
 import type {
   ArchiveEntry,
   ArchiveInfo,
+  ArchiveInspectionStatus,
   ArchiveProgressEvent,
   DiskSpaceInfo,
   GameFontAsset,
@@ -43,9 +47,24 @@ interface ArchiveExplorerViewProps {
   isDesktop: boolean;
   tools: ToolRegistryEntry[];
   activeProject: GameProject | null;
+  initialArchivePath?: string | null;
+  onInitialArchiveHandled?: () => void;
+  onToolsChange?: (tools: ToolRegistryEntry[]) => void;
   onNavigate: (section: NavSection) => void;
   onImportedFromArchive: (payload: ArchiveImportPayload) => void;
 }
+
+const ARCHIVE_STATUS_BADGE: Record<ArchiveInspectionStatus, { ka: string; en: string; cls: string }> = {
+  ready_to_inspect: { ka: 'მზადაა შესამოწმებლად', en: 'Ready to inspect', cls: 'border-sky-500/30 bg-sky-500/15 text-sky-300' },
+  inspecting: { ka: 'მოწმდება…', en: 'Inspecting…', cls: 'border-sky-500/30 bg-sky-500/15 text-sky-300' },
+  index_readable: { ka: 'ინდექსი წაკითხვადია', en: 'Index readable', cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300' },
+  encryption_key_required: { ka: 'საჭიროა AES გასაღები', en: 'AES key required', cls: 'border-amber-500/30 bg-amber-500/15 text-amber-300' },
+  unsupported_version: { ka: 'მხარდაუჭერელი ვერსია', en: 'Unsupported version', cls: 'border-red-500/30 bg-red-500/15 text-red-300' },
+  missing_compression_dependency: { ka: 'საჭიროა Oodle DLL', en: 'Missing Oodle DLL', cls: 'border-amber-500/30 bg-amber-500/15 text-amber-300' },
+  repak_not_installed: { ka: 'CLI არ აყენია', en: 'CLI tool missing', cls: 'border-amber-500/30 bg-amber-500/15 text-amber-300' },
+  corrupted_archive: { ka: 'დაზიანებული არქივი', en: 'Corrupted archive', cls: 'border-red-500/30 bg-red-500/15 text-red-300' },
+  inspection_failed: { ka: 'შემოწმება ვერ მოხერხდა', en: 'Inspection failed', cls: 'border-red-500/30 bg-red-500/15 text-red-300' },
+};
 
 const LOCALIZABLE_EXTENSIONS = new Set([
   '.locres',
@@ -81,6 +100,9 @@ export function ArchiveExplorerView({
   isDesktop,
   tools,
   activeProject,
+  initialArchivePath,
+  onInitialArchiveHandled,
+  onToolsChange,
   onNavigate,
   onImportedFromArchive,
 }: ArchiveExplorerViewProps) {
@@ -95,6 +117,7 @@ export function ArchiveExplorerView({
   const [showAes, setShowAes] = useState(false);
   const [info, setInfo] = useState<ArchiveInfo | null>(null);
   const [entries, setEntries] = useState<ArchiveEntry[]>([]);
+  const [extractedSet, setExtractedSet] = useState<Set<string>>(new Set());
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
   const [extFilter, setExtFilter] = useState('all');
@@ -107,6 +130,7 @@ export function ArchiveExplorerView({
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [progress, setProgress] = useState<ArchiveProgressEvent | null>(null);
   const [busy, setBusy] = useState(false);
+  const [installingTool, setInstallingTool] = useState<'repak' | 'retoc' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [stdoutTail, setStdoutTail] = useState('');
@@ -137,6 +161,23 @@ export function ArchiveExplorerView({
     }
     void window.qartuAPI.getDiskSpace(outputDir).then(setDiskSpace).catch(() => setDiskSpace(null));
   }, [isDesktop, outputDir]);
+
+  useEffect(() => {
+    if (!initialArchivePath || !isDesktop || !window.qartuAPI) return;
+    const target = initialArchivePath;
+    onInitialArchiveHandled?.();
+    setArchivePath(target);
+    setEntries([]);
+    setExtractedSet(new Set());
+    setSelectedPaths(new Set());
+    setPage(1);
+    setDirFilter('');
+    setExtFilter('all');
+    setStdoutTail('');
+    setStderrTail('');
+    void handleInspectAndList(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialArchivePath, isDesktop]);
 
   const extensions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -183,6 +224,7 @@ export function ArchiveExplorerView({
     if (!chosen) return;
     setArchivePath(chosen);
     setEntries([]);
+    setExtractedSet(new Set());
     setSelectedPaths(new Set());
     setPage(1);
     setDirFilter('');
@@ -190,6 +232,34 @@ export function ArchiveExplorerView({
     setStdoutTail('');
     setStderrTail('');
     await handleInspectAndList(chosen);
+  };
+
+  const handleInstallTool = async (toolId: 'repak' | 'retoc') => {
+    if (!window.qartuAPI) return;
+    setInstallingTool(toolId);
+    setErrorMsg(null);
+    try {
+      const res = await window.qartuAPI.installDependency(toolId);
+      const updated = await window.qartuAPI.checkToolRegistry();
+      onToolsChange?.(updated);
+      if (!res.ok) {
+        setErrorMsg(res.error ?? `Failed to install ${toolId}.`);
+      } else {
+        setStatusMsg(isKa ? `${toolId} დაყენებულია!` : `${toolId} installed successfully!`);
+        if (archivePath) {
+          await handleInspectAndList(archivePath);
+        }
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : `Failed to install ${toolId}.`);
+    } finally {
+      setInstallingTool(null);
+    }
+  };
+
+  const handleShowInFolder = async (targetPath: string) => {
+    if (!window.qartuAPI || !targetPath) return;
+    await window.qartuAPI.showItemInFolder(targetPath);
   };
 
   const handleInspectAndList = async (pathOverride?: string) => {
@@ -205,10 +275,18 @@ export function ArchiveExplorerView({
       const res = await window.qartuAPI.listArchiveEntries(target, jobId, aesKey.trim() || undefined);
       setInfo(res.info);
       setEntries(res.entries);
-      setStdoutTail(res.stdoutTail);
-      setStderrTail(res.stderrTail);
-      if (res.info.warnings.length > 0 && res.entries.length === 0) {
-        setErrorMsg(res.info.warnings.join(' '));
+      setStdoutTail(res.stdoutTail || res.info.stdoutTail || '');
+      setStderrTail(res.stderrTail || res.info.stderrTail || '');
+      if (res.info.status === 'encryption_key_required' || res.info.requiresAesKey) {
+        setShowAes(true);
+      }
+      if (
+        (res.info.warnings.length > 0 && res.entries.length === 0) ||
+        res.info.status === 'encryption_key_required' ||
+        res.info.status === 'missing_compression_dependency'
+      ) {
+        setErrorMsg(res.info.diagnosticReason ?? res.info.warnings.join(' '));
+        setShowLogs(true);
       } else {
         setStatusMsg(
           isKa
@@ -262,7 +340,17 @@ export function ArchiveExplorerView({
       setStderrTail(res.stderrTail);
       if (!res.ok) {
         setErrorMsg(res.error ?? 'Extraction failed.');
+        setShowLogs(true);
       } else {
+        setExtractedSet((prev) => {
+          const next = new Set(prev);
+          if (selectedOnly) {
+            for (const p of selectedPaths) next.add(p);
+          } else {
+            for (const e of entries) next.add(e.path);
+          }
+          return next;
+        });
         setStatusMsg(
           isKa
             ? `ამოღება დასრულდა (${res.extractedCount.toLocaleString()} ფაილი) -> ${res.outputDir}`
@@ -510,12 +598,34 @@ export function ArchiveExplorerView({
               </strong>
             </span>
           </div>
-          <button
-            onClick={() => onNavigate('tools')}
-            className="text-xs font-medium text-[#38BDF8] hover:underline"
-          >
-            {isKa ? 'დამოკიდებულებების მენეჯერი →' : 'Open Dependency Manager →'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {!repak?.installed && (
+              <button
+                onClick={() => void handleInstallTool('repak')}
+                disabled={installingTool !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3 py-1.5 text-[11px] font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-50"
+              >
+                {installingTool === 'repak' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                <span>{isKa ? 'RePak-ის დაყენება' : 'Install RePak'}</span>
+              </button>
+            )}
+            {!retoc?.installed && (
+              <button
+                onClick={() => void handleInstallTool('retoc')}
+                disabled={installingTool !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#0B0F17] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[#172033] disabled:opacity-50"
+              >
+                {installingTool === 'retoc' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                <span>{isKa ? 'Retoc-ის დაყენება' : 'Install Retoc'}</span>
+              </button>
+            )}
+            <button
+              onClick={() => onNavigate('tools')}
+              className="text-xs font-medium text-slate-300 hover:text-white hover:underline"
+            >
+              {isKa ? 'ხელსაწყოები →' : 'Tools →'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -652,13 +762,31 @@ export function ArchiveExplorerView({
         </div>
       )}
 
-      {/* Archive Metadata Header */}
+      {/* Archive Metadata & Diagnostics Header */}
       {info && (
         <div className="grid gap-3 rounded-xl border border-[#212C42] bg-[#111724] p-4 text-xs sm:grid-cols-2 lg:grid-cols-5">
           <div className="sm:col-span-2">
-            <div className="text-[10px] uppercase text-slate-500">{isKa ? 'ფაილი' : 'Archive File'}</div>
-            <div className="mt-0.5 truncate font-mono text-white" title={info.filePath}>
-              {info.filePath}
+            <div className="flex items-center gap-2">
+              <div className="text-[10px] uppercase text-slate-500">{isKa ? 'ფაილი' : 'Archive File'}</div>
+              {info.status && ARCHIVE_STATUS_BADGE[info.status] && (
+                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${ARCHIVE_STATUS_BADGE[info.status].cls}`}>
+                  {isKa ? ARCHIVE_STATUS_BADGE[info.status].ka : ARCHIVE_STATUS_BADGE[info.status].en}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex items-center gap-2">
+              <span className="truncate font-mono text-white" title={info.filePath}>
+                {info.filePath}
+              </span>
+              {isDesktop && (
+                <button
+                  onClick={() => void handleShowInFolder(info.filePath)}
+                  className="shrink-0 text-sky-300 hover:text-sky-200"
+                  title={isKa ? 'საქაღალდეში გახსნა' : 'Open containing folder'}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </div>
           <div>
@@ -671,6 +799,7 @@ export function ArchiveExplorerView({
             <div className="text-[10px] uppercase text-slate-500">{isKa ? 'ჩანაწერები / ბექენდი' : 'Entries / Backend'}</div>
             <div className="mt-0.5 tabular-nums text-white">
               {info.entryCount.toLocaleString()} · <span className="font-mono text-[#38BDF8]">{info.backendTool}</span>
+              {info.repakVersion ? <span className="ml-1 text-[10px] text-slate-400">({info.repakVersion})</span> : null}
             </div>
           </div>
           <div>
@@ -679,9 +808,56 @@ export function ArchiveExplorerView({
               {info.compression ?? '—'} · {info.encrypted === undefined ? '—' : info.encrypted ? (isKa ? 'კი' : 'Yes') : isKa ? 'არა' : 'No'}
             </div>
           </div>
-          {info.mountPoint && (
-            <div className="sm:col-span-2 lg:col-span-5 border-t border-[#1A2336] pt-2 text-[11px] text-slate-400">
-              Mount Point: <span className="font-mono text-slate-200">{info.mountPoint}</span>
+          {(info.mountPoint || info.command || info.diagnosticReason || info.requiresOodle || info.requiresAesKey) && (
+            <div className="sm:col-span-2 lg:col-span-5 space-y-2 border-t border-[#1A2336] pt-2 text-[11px] text-slate-400">
+              {info.mountPoint && (
+                <div>
+                  Mount Point: <span className="font-mono text-slate-200">{info.mountPoint}</span>
+                </div>
+              )}
+              {info.command && (
+                <div className="truncate font-mono text-slate-500">
+                  CMD: <span className="text-slate-300">{info.command}</span>
+                  {info.exitCode !== undefined && info.exitCode !== null ? (
+                    <span className={info.exitCode === 0 ? 'ml-2 text-emerald-400' : 'ml-2 text-red-400'}>
+                      (exit {info.exitCode})
+                    </span>
+                  ) : null}
+                </div>
+              )}
+              {info.requiresAesKey && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-500/35 bg-violet-500/10 px-3 py-2 text-xs text-violet-100">
+                  <span>
+                    {isKa
+                      ? 'AES დაშიფვრა: ეს არქივი მოითხოვს 64-სიმბოლოიან AES-256 გასაღებს (Oodle პრობლემა არ არის).'
+                      : 'AES Encryption: This archive requires a valid 64-hex AES-256 key (distinct from Oodle compression).'}
+                  </span>
+                  <button
+                    onClick={() => setShowAes(true)}
+                    className="rounded border border-violet-400/40 bg-violet-500/20 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500/30"
+                  >
+                    {isKa ? 'AES გასაღების შეყვანა' : 'Enter AES Key'}
+                  </button>
+                </div>
+              )}
+              {info.requiresOodle && !repak?.oodleState?.configured && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                  <span>
+                    {isKa
+                      ? 'Oodle კომპრესია: ფაილების ამოღებისთვის დააკონფიგურირეთ oo2core_*.dll დამოკიდებულებების მენეჯერში.'
+                      : 'Oodle Compression Detected: Configure your game’s oo2core_*.dll in Dependency Manager to decompress entries.'}
+                  </span>
+                  <button
+                    onClick={() => onNavigate('tools')}
+                    className="rounded border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-500/30"
+                  >
+                    {isKa ? 'Oodle-ის დაყენება →' : 'Configure Oodle →'}
+                  </button>
+                </div>
+              )}
+              {info.diagnosticReason && !info.requiresAesKey && (
+                <div className="text-amber-300">{info.diagnosticReason}</div>
+              )}
             </div>
           )}
         </div>
@@ -701,6 +877,15 @@ export function ArchiveExplorerView({
                   {outputDir || (isKa ? 'ამოღების საქაღალდის არჩევა' : 'Select Output Folder')}
                 </span>
               </button>
+              {outputDir && isDesktop && (
+                <button
+                  onClick={() => void handleShowInFolder(outputDir)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#212C42] bg-[#111724] px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-[#172033]"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>{isKa ? 'საქაღალდე' : 'Open Folder'}</span>
+                </button>
+              )}
               {diskSpace && diskSpace.totalBytes > 0 && (
                 <span className="tabular-nums text-[11px] text-slate-400">
                   {isKa ? 'თავისუფალი ადგილი:' : 'Free space:'}{' '}
@@ -899,13 +1084,17 @@ export function ArchiveExplorerView({
                             )}
                           </button>
                         </th>
-                        <th className="px-2 py-2">{isKa ? 'ფაილის გზა' : 'Entry Path'}</th>
-                        <th className="w-24 px-4 py-2 text-right">{isKa ? 'ტიპი' : 'Ext'}</th>
+                        <th className="px-2 py-2">{isKa ? 'ფაილი / შიდა გზა' : 'Filename / Internal Path'}</th>
+                        <th className="w-40 px-2 py-2">{isKa ? 'კატეგორია' : 'Type'}</th>
+                        <th className="w-24 px-2 py-2 text-right">{isKa ? 'ზომა' : 'Size'}</th>
+                        <th className="w-24 px-4 py-2 text-right">{isKa ? 'სტატუსი' : 'Status'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#1A2336]">
                       {pageItems.map((entry) => {
                         const checked = selectedPaths.has(entry.path);
+                        const isExtracted = extractedSet.has(entry.path) || Boolean(entry.extracted);
+                        const sz = entry.uncompressedSizeBytes ?? entry.sizeBytes;
                         return (
                           <tr
                             key={entry.path}
@@ -915,8 +1104,28 @@ export function ArchiveExplorerView({
                             <td className="px-4 py-1.5">
                               {checked ? <CheckSquare className="h-3.5 w-3.5 text-[#38BDF8]" /> : <Square className="h-3.5 w-3.5 text-slate-600" />}
                             </td>
-                            <td className="px-2 py-1.5 font-mono text-[11px] text-slate-200 break-all">{entry.path}</td>
-                            <td className="px-4 py-1.5 text-right font-mono text-[11px] text-slate-400">{entry.extension || '—'}</td>
+                            <td className="px-2 py-1.5">
+                              <div className="font-mono text-[11px] text-white">{entry.name}</div>
+                              <div className="truncate font-mono text-[10px] text-slate-500" title={entry.path}>{entry.path}</div>
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <span className="rounded border border-[#212C42] bg-[#0B0F17] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                {(entry.resourceType ?? 'OTHER').replace('_RESOURCE', '')}
+                              </span>
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono text-[11px] tabular-nums text-slate-400">
+                              {sz ? formatBytes(sz) : entry.extension || '—'}
+                            </td>
+                            <td className="px-4 py-1.5 text-right text-[11px]">
+                              {isExtracted ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-400">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  <span>{isKa ? 'ამოღებულია' : 'Extracted'}</span>
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">{isKa ? 'ინდექსში' : 'Indexed'}</span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}

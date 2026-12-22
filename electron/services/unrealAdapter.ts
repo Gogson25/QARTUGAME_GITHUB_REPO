@@ -2,14 +2,17 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import type {
+  ArchiveInspectionStatus,
   AssetCategory,
   DiscoveredAsset,
   ExtractionReport,
+  OodleConfigState,
+  ResourceType,
   ScanProgressEvent,
   ToolRegistryEntry,
 } from '../../src/shared/types.js';
 import { assertExistingDirectory } from './pathGuard.js';
-import { listDependencyStatuses } from './dependencyManager.js';
+import { getInstalledToolExecutable, listDependencyStatuses } from './dependencyManager.js';
 
 export interface EngineAdapter {
   id: string;
@@ -19,11 +22,12 @@ export interface EngineAdapter {
     projectId: string,
     gameDir: string,
     onProgress?: (event: ScanProgressEvent) => void,
+    toolsDir?: string,
   ): Promise<{ assets: DiscoveredAsset[]; report: ExtractionReport }>;
 }
 
-export function detectInstalledTools(toolsDir: string): ToolRegistryEntry[] {
-  return listDependencyStatuses(toolsDir);
+export function detectInstalledTools(toolsDir: string, oodleState?: OodleConfigState): ToolRegistryEntry[] {
+  return listDependencyStatuses(toolsDir, oodleState);
 }
 
 /**
@@ -45,48 +49,136 @@ export function runVerifiedTool(
   });
 }
 
-function classifyExtension(ext: string): {
+export interface ExtensionClassification {
   category: AssetCategory;
+  resourceType: ResourceType;
   supported: boolean;
   supportLevel: DiscoveredAsset['supportLevel'];
-} {
-  switch (ext) {
+  archiveStatus?: ArchiveInspectionStatus;
+  diagnosticReason?: string;
+}
+
+export function classifyExtension(
+  ext: string,
+  toolAvailability?: { repakInstalled?: boolean; retocInstalled?: boolean },
+): ExtensionClassification {
+  switch (ext.toLowerCase()) {
     case '.locres':
     case '.po':
     case '.pot':
     case '.manifest':
+      return {
+        category: 'text',
+        resourceType: 'LOCALIZATION_RESOURCE',
+        supported: true,
+        supportLevel: 'full',
+      };
     case '.csv':
     case '.json':
     case '.xml':
     case '.ini':
     case '.txt':
-      return { category: 'text', supported: true, supportLevel: 'full' };
+      return {
+        category: 'text',
+        resourceType: 'TEXT_RESOURCE',
+        supported: true,
+        supportLevel: 'full',
+      };
     case '.locmeta':
-      return { category: 'text', supported: true, supportLevel: 'partial' };
+      return {
+        category: 'text',
+        resourceType: 'LOCALIZATION_RESOURCE',
+        supported: true,
+        supportLevel: 'partial',
+        diagnosticReason: 'Metadata header referencing .locres culture targets; inspect companion .locres files.',
+      };
     case '.srt':
     case '.vtt':
-      return { category: 'subtitle', supported: true, supportLevel: 'full' };
+      return {
+        category: 'subtitle',
+        resourceType: 'TEXT_RESOURCE',
+        supported: true,
+        supportLevel: 'full',
+      };
     case '.ttf':
     case '.otf':
-      return { category: 'font', supported: true, supportLevel: 'full' };
+      return {
+        category: 'font',
+        resourceType: 'FONT_RESOURCE',
+        supported: true,
+        supportLevel: 'full',
+      };
     case '.ufont':
-      return { category: 'font', supported: true, supportLevel: 'partial' };
+      return {
+        category: 'font',
+        resourceType: 'FONT_RESOURCE',
+        supported: true,
+        supportLevel: 'partial',
+        diagnosticReason: 'Wrapped Unreal font container (.ufont). Use UAssetAPI/RePak to extract embedded TTF/OTF.',
+      };
     case '.uasset':
     case '.uexp':
     case '.umap':
-      return { category: 'text', supported: false, supportLevel: 'partial' };
+      return {
+        category: 'text',
+        resourceType: 'UNREAL_ASSET',
+        supported: false,
+        supportLevel: 'partial',
+        diagnosticReason: 'Cooked Unreal binary asset. Extract strings with UAssetLocalize (never sent raw to Gemini).',
+      };
     case '.wav':
     case '.ogg':
-      return { category: 'audio', supported: true, supportLevel: 'partial' };
+      return {
+        category: 'audio',
+        resourceType: 'AUDIO_RESOURCE',
+        supported: true,
+        supportLevel: 'partial',
+        diagnosticReason: 'Audio asset indexed. Use Audio workspace and FFmpeg for localization workflows.',
+      };
     case '.bnk':
     case '.wem':
-      return { category: 'audio', supported: false, supportLevel: 'unsupported' };
-    case '.pak':
+      return {
+        category: 'audio',
+        resourceType: 'AUDIO_RESOURCE',
+        supported: false,
+        supportLevel: 'unsupported',
+        diagnosticReason: 'Proprietary Wwise audio bank container; direct text/voice replacement is not supported.',
+      };
+    case '.pak': {
+      const repakReady = toolAvailability?.repakInstalled !== false;
+      return {
+        category: 'archive',
+        resourceType: 'PAK_ARCHIVE',
+        supported: true,
+        supportLevel: repakReady ? 'full' : 'partial',
+        archiveStatus: repakReady ? 'ready_to_inspect' : 'repak_not_installed',
+        diagnosticReason: repakReady
+          ? 'Unreal Engine .pak archive — open in Archive Explorer to stream index and extract selectively via RePak.'
+          : 'RePak is not installed yet. Select to open in Archive Explorer and install RePak with one click.',
+      };
+    }
     case '.utoc':
-    case '.ucas':
-      return { category: 'other', supported: false, supportLevel: 'partial' };
+    case '.ucas': {
+      const retocReady = toolAvailability?.retocInstalled !== false;
+      return {
+        category: 'archive',
+        resourceType: 'IOSTORE_CONTAINER',
+        supported: true,
+        supportLevel: retocReady ? 'full' : 'partial',
+        archiveStatus: retocReady ? 'ready_to_inspect' : 'repak_not_installed',
+        diagnosticReason: retocReady
+          ? 'Unreal Engine 5 IoStore container — open in Archive Explorer to inspect and extract via Retoc.'
+          : 'Retoc is not installed yet. Open in Archive Explorer or Setup Center to install Retoc.',
+      };
+    }
     default:
-      return { category: 'other', supported: false, supportLevel: 'unsupported' };
+      return {
+        category: 'other',
+        resourceType: 'OTHER',
+        supported: false,
+        supportLevel: 'unsupported',
+        diagnosticReason: `Unsupported file format (${ext}).`,
+      };
   }
 }
 
@@ -99,6 +191,7 @@ export class UnrealEngineAdapter implements EngineAdapter {
     projectId: string,
     rawGameDir: string,
     onProgress?: (event: ScanProgressEvent) => void,
+    toolsDir?: string,
   ): Promise<{ assets: DiscoveredAsset[]; report: ExtractionReport }> {
     const gameDir = assertExistingDirectory(rawGameDir);
     const startTime = Date.now();
@@ -107,10 +200,18 @@ export class UnrealEngineAdapter implements EngineAdapter {
     const unsupported = new Set<string>();
     const encryptedArchives: string[] = [];
 
+    const toolAvailability = toolsDir
+      ? {
+          repakInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'repak')),
+          retocInstalled: Boolean(getInstalledToolExecutable(toolsDir, 'retoc')),
+        }
+      : undefined;
+
     let filesInspected = 0;
     let fontsDiscovered = 0;
     let audioDiscovered = 0;
     let textDiscovered = 0;
+    let archivesDiscovered = 0;
 
     const stack: string[] = [gameDir];
     while (stack.length > 0) {
@@ -148,26 +249,30 @@ export class UnrealEngineAdapter implements EngineAdapter {
 
         const relPath = path.relative(gameDir, fullPath).replace(/\\/g, '/');
         const isEngineBuiltIn = relPath.startsWith('Engine/');
-        const { category, supported, supportLevel } = classifyExtension(ext);
+        const info = classifyExtension(ext, toolAvailability);
 
-        if (category === 'text' || category === 'subtitle') textDiscovered += 1;
-        if (category === 'font') fontsDiscovered += 1;
-        if (category === 'audio') audioDiscovered += 1;
-        if (supportLevel === 'partial') partial.add(ext);
-        if (supportLevel === 'unsupported') unsupported.add(ext);
+        if (info.category === 'archive') archivesDiscovered += 1;
+        if (info.category === 'text' || info.category === 'subtitle') textDiscovered += 1;
+        if (info.category === 'font') fontsDiscovered += 1;
+        if (info.category === 'audio') audioDiscovered += 1;
+        if (info.supportLevel === 'partial') partial.add(ext);
+        if (info.supportLevel === 'unsupported') unsupported.add(ext);
 
         assets.push({
           id: `asset_${assets.length + 1}`,
           projectId,
           relativePath: relPath,
           format: ext,
-          category,
+          category: info.category,
+          resourceType: info.resourceType,
           sizeBytes,
           isEngineBuiltIn,
           encrypted: false,
-          supported,
-          supportLevel,
-          selected: !isEngineBuiltIn && supported,
+          supported: info.supported,
+          supportLevel: info.supportLevel,
+          archiveStatus: info.archiveStatus,
+          diagnosticReason: info.diagnosticReason,
+          selected: !isEngineBuiltIn && info.supported,
         });
 
         if (onProgress && filesInspected % 25 === 0) {
@@ -194,14 +299,16 @@ export class UnrealEngineAdapter implements EngineAdapter {
       extractedTextAssets: textDiscovered,
       extractedFonts: fontsDiscovered,
       extractedAudio: audioDiscovered,
-      supportedNotExtracted: 0,
+      supportedNotExtracted: archivesDiscovered,
       partiallySupportedFormats: Array.from(partial),
       unsupportedFormats: Array.from(unsupported),
       encryptedArchives,
-      requiresGameAdapter: partial.has('.uasset') || partial.has('.utoc'),
+      requiresGameAdapter: archivesDiscovered > 0 || partial.has('.uasset'),
       notes: [
         'Direct parsing supported for .locres, .po, .manifest, .csv, .json, .xml, .ini, .srt, .vtt, .ttf, and .otf.',
-        'Binary containers (.pak/.utoc/.uasset) require verified external CLI adapters in Tools.',
+        archivesDiscovered > 0
+          ? `Detected ${archivesDiscovered} Unreal archive(s) (.pak/.utoc/.ucas). Open them directly in Archive Explorer without loading full archives into RAM.`
+          : 'No Unreal Engine .pak/.utoc/.ucas archives detected in this folder.',
       ],
     };
 

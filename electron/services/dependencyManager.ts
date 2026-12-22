@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import https from 'https';
 import path from 'path';
-import type { DependencyProgressEvent, DependencyStatus, ToolRegistryEntry } from '../../src/shared/types.js';
+import type { DependencyProgressEvent, DependencyStatus, OodleConfigState, ToolRegistryEntry } from '../../src/shared/types.js';
 import { assertPathInside } from './pathGuard.js';
 
 export interface ToolManifestRecord {
@@ -52,7 +52,6 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     releaseApiUrl: 'https://api.github.com/repos/trumank/repak/releases/latest',
     license: 'MIT / Apache-2.0',
     licenseUrl: 'https://github.com/trumank/repak/blob/master/LICENSE-MIT',
-    oodleNote: 'Oodle-compressed .pak archives require a legitimately obtained oo2core_*.dll provided by the user or game.',
     assetMatcher: (name) => {
       const n = name.toLowerCase();
       return n.endsWith('.zip') && (n.includes('pc-windows-msvc') || n.includes('windows') || n.includes('win64')) && !n.includes('arm');
@@ -375,11 +374,21 @@ function buildEntryFromDef(
   };
 }
 
-export function listDependencyStatuses(toolsDir: string): ToolRegistryEntry[] {
+export function listDependencyStatuses(
+  toolsDir: string,
+  oodleState?: OodleConfigState,
+): ToolRegistryEntry[] {
   const manifest = loadToolManifest(toolsDir);
   return TOOL_DEFINITIONS.map((def) => {
     const exePath = getInstalledToolExecutable(toolsDir, def.id);
-    return buildEntryFromDef(def, manifest[def.id], exePath);
+    const overrides: Partial<ToolRegistryEntry> | undefined =
+      def.id === 'repak' && oodleState
+        ? {
+            oodleState,
+            archiveVerified: oodleState.verificationState === 'verified_on_archive',
+          }
+        : undefined;
+    return buildEntryFromDef(def, manifest[def.id], exePath, overrides);
   });
 }
 

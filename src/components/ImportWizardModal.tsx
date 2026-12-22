@@ -1,16 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
+  Download,
   FileText,
   FolderOpen,
   HardDrive,
+  Loader2,
   Play,
   ShieldAlert,
   Upload,
   X,
 } from 'lucide-react';
 import type {
+  ArchiveInspectionStatus,
+  AssetCategory,
   DiscoveredAsset,
   ExtractionReport,
   GameEngineType,
@@ -40,7 +45,39 @@ interface ImportWizardModalProps {
   isDesktop: boolean;
   onClose: () => void;
   onComplete: (payload: ImportCompletePayload) => void;
+  onOpenArchive?: (archivePath: string) => void;
 }
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(idx >= 2 ? 2 : 1)} ${units[idx]}`;
+}
+
+function joinFsPath(baseDir: string, relPath: string): string {
+  const sep = baseDir.includes('\\') ? '\\' : '/';
+  const cleanBase = baseDir.replace(/[\\/]+$/, '');
+  const cleanRel = relPath.replace(/^[\\/]+/, '').replace(/[\\/]+/g, sep);
+  return `${cleanBase}${sep}${cleanRel}`;
+}
+
+const ARCHIVE_STATUS_LABELS: Record<ArchiveInspectionStatus, { ka: string; en: string; cls: string }> = {
+  ready_to_inspect: { ka: 'მზადაა შესამოწმებლად', en: 'Ready to inspect', cls: 'text-sky-300 bg-sky-500/15 border-sky-500/30' },
+  inspecting: { ka: 'მოწმდება…', en: 'Inspecting…', cls: 'text-sky-300 bg-sky-500/15 border-sky-500/30' },
+  index_readable: { ka: 'ინდექსი წაკითხვადია', en: 'Index readable', cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' },
+  encryption_key_required: { ka: 'საჭიროა AES გასაღები', en: 'AES key required', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/30' },
+  unsupported_version: { ka: 'მხარდაუჭერელი ვერსია', en: 'Unsupported version', cls: 'text-red-300 bg-red-500/15 border-red-500/30' },
+  missing_compression_dependency: { ka: 'საჭიროა Oodle DLL', en: 'Missing Oodle DLL', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/30' },
+  repak_not_installed: { ka: 'RePak/Retoc არ აყენია', en: 'CLI tool missing', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/30' },
+  corrupted_archive: { ka: 'დაზიანებული არქივი', en: 'Corrupted archive', cls: 'text-red-300 bg-red-500/15 border-red-500/30' },
+  inspection_failed: { ka: 'შემოწმება ვერ მოხერხდა', en: 'Inspection failed', cls: 'text-red-300 bg-red-500/15 border-red-500/30' },
+};
 
 const STEPS = [
   { num: 1, ka: 'თამაშის / ფაილის არჩევა', en: 'Select Source' },
@@ -54,7 +91,7 @@ const STEPS = [
 const SUPPORTED_FILE_ACCEPT =
   '.locres,.po,.pot,.manifest,.csv,.json,.xml,.ini,.srt,.vtt,.ttf,.otf,.ufont,.qartuproj';
 
-export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete }: ImportWizardModalProps) {
+export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, onOpenArchive }: ImportWizardModalProps) {
   const [step, setStep] = useState(1);
   const [importMode, setImportMode] = useState<'folder' | 'files'>('folder');
   const [gameDir, setGameDir] = useState('');
@@ -78,6 +115,8 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete }
   const [elapsedSec, setElapsedSec] = useState(0);
   const [scanError, setScanError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [inspectingAssetId, setInspectingAssetId] = useState<string | null>(null);
+  const [installingTool, setInstallingTool] = useState<'repak' | 'retoc' | null>(null);
 
   const [assets, setAssets] = useState<DiscoveredAsset[]>([]);
   const [extractedEntries, setExtractedEntries] = useState<TranslationEntry[]>([]);
@@ -244,7 +283,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete }
           setTotalBytes(scanRes.assets.reduce((sum, a) => sum + a.sizeBytes, 0));
 
           const supportedRels = scanRes.assets
-            .filter((a) => a.supported && !a.isEngineBuiltIn && a.supportLevel === 'full')
+            .filter(
+              (a) =>
+                a.supported &&
+                a.category !== 'archive' &&
+                !a.isEngineBuiltIn &&
+                a.supportLevel === 'full',
+            )
             .map((a) => a.relativePath);
 
           if (supportedRels.length > 0) {
@@ -301,6 +346,76 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete }
 
   const toggleAsset = (id: string) => {
     setAssets((prev) => prev.map((a) => (a.id === id ? { ...a, selected: !a.selected } : a)));
+  };
+
+  const handleInspectSingleArchive = async (asset: DiscoveredAsset) => {
+    if (!isDesktop || !window.qartuAPI || !gameDir) return;
+    setInspectingAssetId(asset.id);
+    setAssets((prev) =>
+      prev.map((a) => (a.id === asset.id ? { ...a, archiveStatus: 'inspecting' } : a)),
+    );
+    try {
+      const fullPath = joinFsPath(gameDir, asset.relativePath);
+      const info = await window.qartuAPI.inspectArchive(fullPath, aesKeyInput.trim() || undefined);
+      setAssets((prev) =>
+        prev.map((a) =>
+          a.id === asset.id
+            ? {
+                ...a,
+                archiveInfo: info,
+                archiveStatus: info.status ?? 'inspection_failed',
+                encrypted: Boolean(info.encrypted),
+                entryCount: info.entryCount || undefined,
+                diagnosticReason: info.diagnosticReason ?? info.warnings[0],
+                supportLevel: info.status === 'index_readable' ? 'full' : info.status === 'encryption_key_required' ? 'encrypted' : 'partial',
+              }
+            : a,
+        ),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Archive inspection failed.';
+      setAssets((prev) =>
+        prev.map((a) =>
+          a.id === asset.id
+            ? { ...a, archiveStatus: 'inspection_failed', diagnosticReason: msg }
+            : a,
+        ),
+      );
+    } finally {
+      setInspectingAssetId(null);
+    }
+  };
+
+  const handleInstallArchiveTool = async (toolId: 'repak' | 'retoc') => {
+    if (!isDesktop || !window.qartuAPI) return;
+    setInstallingTool(toolId);
+    setScanError(null);
+    try {
+      const res = await window.qartuAPI.installDependency(toolId);
+      if (!res.ok) {
+        setScanError(res.error ?? `Failed to install ${toolId}.`);
+        return;
+      }
+      setAssets((prev) =>
+        prev.map((a) => {
+          const isMatch =
+            (toolId === 'repak' && a.resourceType === 'PAK_ARCHIVE') ||
+            (toolId === 'retoc' && a.resourceType === 'IOSTORE_CONTAINER');
+          if (!isMatch) return a;
+          return {
+            ...a,
+            supported: true,
+            supportLevel: 'full',
+            archiveStatus: 'ready_to_inspect',
+            diagnosticReason: `${toolId === 'repak' ? 'RePak' : 'Retoc'} installed. Click Inspect or Open Archive Browser.`,
+          };
+        }),
+      );
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : `Failed to install ${toolId}.`);
+    } finally {
+      setInstallingTool(null);
+    }
   };
 
   const selectedAssets = assets.filter((a) => a.selected);
@@ -744,62 +859,161 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete }
 
           {step === 5 && (
             <div className="space-y-4">
+              {isDesktop && assets.some((a) => a.category === 'archive' && a.archiveStatus === 'repak_not_installed') && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+                  <div className="flex items-center gap-2">
+                    <Archive className="h-4 w-4 shrink-0 text-amber-400" />
+                    <span>
+                      {isKa
+                        ? 'აღმოჩენილია .pak/.utoc არქივები, თუმცა RePak/Retoc ჯერ არ აყენია.'
+                        : 'Unreal archives detected, but RePak/Retoc is not installed yet.'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {assets.some((a) => a.resourceType === 'PAK_ARCHIVE' && a.archiveStatus === 'repak_not_installed') && (
+                      <button
+                        onClick={() => void handleInstallArchiveTool('repak')}
+                        disabled={installingTool !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3 py-1.5 text-[11px] font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-50"
+                      >
+                        {installingTool === 'repak' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                        <span>{isKa ? 'RePak-ის დაყენება' : 'Install RePak'}</span>
+                      </button>
+                    )}
+                    {assets.some((a) => a.resourceType === 'IOSTORE_CONTAINER' && a.archiveStatus === 'repak_not_installed') && (
+                      <button
+                        onClick={() => void handleInstallArchiveTool('retoc')}
+                        disabled={installingTool !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#0B0F17] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[#172033] disabled:opacity-50"
+                      >
+                        {installingTool === 'retoc' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                        <span>{isKa ? 'Retoc-ის დაყენება' : 'Install Retoc'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {scanError && (
+                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+                  {scanError}
+                </div>
+              )}
+
               {assets.length === 0 ? (
                 <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-8 text-center text-xs text-slate-400">
                   {isKa ? 'მხარდაჭერილი ფაილები ვერ მოიძებნა.' : 'No supported assets discovered in selection.'}
                 </div>
               ) : (
-                (['text', 'subtitle', 'font', 'audio', 'other'] as const).map((cat) => {
+                (['archive', 'text', 'subtitle', 'font', 'audio', 'other'] as AssetCategory[]).map((cat) => {
                   const list = assets.filter((a) => a.category === cat);
                   if (list.length === 0) return null;
+                  const catTitle =
+                    cat === 'archive'
+                      ? isKa
+                        ? 'არქივები (.pak / .utoc / .ucas)'
+                        : 'Archives (.pak / .utoc / .ucas)'
+                      : cat;
                   return (
                     <div key={cat} className="overflow-hidden rounded-xl border border-[#212C42] bg-[#0B0F17]">
                       <div className="flex items-center justify-between border-b border-[#212C42] bg-[#111724] px-4 py-2.5">
-                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-200">{cat}</span>
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-200">{catTitle}</span>
                         <span className="text-xs tabular-nums text-slate-400">
                           {list.filter((a) => a.selected).length} / {list.length}
                         </span>
                       </div>
-                      <div className="max-h-60 divide-y divide-[#1A2336] overflow-y-auto">
-                        {list.map((asset) => (
-                          <label
-                            key={asset.id}
-                            className="flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-[#141C2B]"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={asset.selected}
-                              disabled={!asset.supported}
-                              onChange={() => toggleAsset(asset.id)}
-                              className="h-4 w-4 rounded border-[#2E3D5A] accent-[#38BDF8]"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate font-mono text-slate-200">{asset.relativePath}</div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                                <span>{asset.format}</span>
-                                <span>·</span>
-                                <span className="tabular-nums">{(asset.sizeBytes / 1024).toFixed(1)} KB</span>
-                                {asset.itemCount !== undefined && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="text-[#38BDF8] tabular-nums">{asset.itemCount} items</span>
-                                  </>
+                      <div className="max-h-72 divide-y divide-[#1A2336] overflow-y-auto">
+                        {list.map((asset) => {
+                          const isArchive = asset.category === 'archive';
+                          const statusMeta = asset.archiveStatus ? ARCHIVE_STATUS_LABELS[asset.archiveStatus] : null;
+                          const canOpenInExplorer = isArchive && isDesktop && Boolean(gameDir) && Boolean(onOpenArchive);
+                          return (
+                            <div
+                              key={asset.id}
+                              className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-[#141C2B]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={asset.selected}
+                                disabled={!asset.supported && !isArchive}
+                                onChange={() => toggleAsset(asset.id)}
+                                className="h-4 w-4 shrink-0 rounded border-[#2E3D5A] accent-[#38BDF8]"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="truncate font-mono text-slate-200">{asset.relativePath}</span>
+                                  {asset.resourceType && asset.resourceType !== 'OTHER' && (
+                                    <span className="rounded border border-[#2E3D5A] bg-[#111724] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                      {asset.resourceType}
+                                    </span>
+                                  )}
+                                  {statusMeta && (
+                                    <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusMeta.cls}`}>
+                                      {isKa ? statusMeta.ka : statusMeta.en}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                                  <span>{asset.format}</span>
+                                  <span>·</span>
+                                  <span className="tabular-nums">{formatFileSize(asset.sizeBytes)}</span>
+                                  {(asset.entryCount ?? asset.itemCount) !== undefined && (
+                                    <>
+                                      <span>·</span>
+                                      <span className="text-[#38BDF8] tabular-nums">
+                                        {(asset.entryCount ?? asset.itemCount)?.toLocaleString()} items
+                                      </span>
+                                    </>
+                                  )}
+                                  {!statusMeta && (
+                                    <span
+                                      className={
+                                        asset.supportLevel === 'full'
+                                          ? 'text-emerald-400'
+                                          : asset.supportLevel === 'partial'
+                                            ? 'text-amber-400'
+                                            : asset.supportLevel === 'encrypted'
+                                              ? 'text-amber-300'
+                                              : 'text-red-400'
+                                      }
+                                    >
+                                      {asset.supportLevel}
+                                    </span>
+                                  )}
+                                </div>
+                                {(asset.diagnosticReason || asset.notes) && (asset.supportLevel !== 'full' || isArchive) && (
+                                  <div className="mt-1 text-[11px] leading-snug text-slate-400">
+                                    {asset.diagnosticReason || asset.notes}
+                                  </div>
                                 )}
-                                <span
-                                  className={
-                                    asset.supportLevel === 'full'
-                                      ? 'text-emerald-400'
-                                      : asset.supportLevel === 'partial'
-                                        ? 'text-amber-400'
-                                        : 'text-red-400'
-                                  }
-                                >
-                                  {asset.supportLevel}
-                                </span>
                               </div>
+                              {isArchive && isDesktop && gameDir && (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    onClick={() => void handleInspectSingleArchive(asset)}
+                                    disabled={inspectingAssetId === asset.id}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#2E3D5A] bg-[#111724] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-50"
+                                  >
+                                    {inspectingAssetId === asset.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                                    <span>{isKa ? 'შემოწმება' : 'Inspect'}</span>
+                                  </button>
+                                  {canOpenInExplorer && (
+                                    <button
+                                      onClick={() => {
+                                        onOpenArchive?.(joinFsPath(gameDir, asset.relativePath));
+                                        onClose();
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#38BDF8]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/25"
+                                    >
+                                      <FolderOpen className="h-3 w-3" />
+                                      <span>{isKa ? 'გახსნა' : 'Open Archive'}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </div>
-                          </label>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -849,7 +1063,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete }
                   </div>
                   <div>
                     <span className="text-slate-500">{isKa ? 'ზომა' : 'Size'}:</span>{' '}
-                    <span className="tabular-nums text-slate-200 font-mono">{(totalBytes / 1024).toFixed(1)} KB</span>
+                    <span className="tabular-nums text-slate-200 font-mono">{formatFileSize(totalBytes)}</span>
                   </div>
                 </div>
               </div>
