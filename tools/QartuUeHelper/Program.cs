@@ -524,7 +524,7 @@ internal static class Program
         {
             try
             {
-                var p = new DefaultFileProvider(sourceDir, SearchOption.AllDirectories, true, new VersionContainer(eGame));
+                var p = new DefaultFileProvider(sourceDir, SearchOption.AllDirectories, new VersionContainer(eGame), StringComparer.OrdinalIgnoreCase);
                 p.Initialize();
                 if (!string.IsNullOrWhiteSpace(aesHex))
                 {

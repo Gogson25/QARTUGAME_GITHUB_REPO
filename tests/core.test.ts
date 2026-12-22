@@ -41,6 +41,7 @@ import type { GameProject, TranslationEntry } from '../src/shared/types.ts';
 import {
   TOOL_DEFINITIONS,
   computeFileSha256,
+  getInstalledToolExecutable,
   isAllowedDownloadUrl,
   isNewerVersion,
   loadToolManifest,
@@ -657,6 +658,7 @@ test('locToolService: reports missing tools honestly instead of faking success',
     assert.equal(locRes.ok, false);
     assert.ok(locRes.error?.includes('UnrealLocres is not installed'));
 
+    const bundledUe = getInstalledToolExecutable(emptyToolsDir, 'uehelper');
     const ueRes = await runUeHelper({
       toolsDir: emptyToolsDir,
       mode: 'extract-strings',
@@ -664,7 +666,20 @@ test('locToolService: reports missing tools honestly instead of faking success',
       outputPath: path.join(emptyToolsDir, 'a.json'),
     });
     assert.equal(ueRes.ok, false);
-    assert.ok(ueRes.error?.includes('QartuUeHelper'));
+    if (bundledUe) {
+      assert.ok(ueRes.error?.includes('Input not found'));
+      if (process.platform === 'win32') {
+        const verRes = await runUeHelper({
+          toolsDir: emptyToolsDir,
+          mode: 'version',
+          inputPath: '',
+        });
+        assert.equal(verRes.ok, true);
+        assert.ok(verRes.stdout.includes('QartuUeHelper') || verRes.stdout.includes('"ok":true'));
+      }
+    } else {
+      assert.ok(ueRes.error?.includes('QartuUeHelper'));
+    }
 
     const ffmpegRes = await runFfmpegConvert({
       toolsDir: emptyToolsDir,
