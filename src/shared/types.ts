@@ -113,6 +113,10 @@ export interface GameProject {
   createdAt: string;
   stats: ProjectStats;
   extractionReport: ExtractionReport;
+  extractionProfile?: ExtractionProfile;
+  lastExtractionCounts?: ExtractionScanCounts;
+  lastExtractionResources?: ExtractionResourceReport[];
+  extractionHistory?: ExtractionRunHistoryEntry[];
 }
 
 export interface ProjectStats {
@@ -127,6 +131,60 @@ export interface ProjectStats {
   replacedFonts: number;
   totalAudio: number;
   localizedAudio: number;
+}
+
+export type ExtractionProfile = 'localization_only' | 'localization_and_fonts' | 'full_advanced';
+
+export interface ExtractionResourceReport {
+  id: string;
+  archivePath: string;
+  internalPath: string;
+  detectedLanguage: string;
+  isEngineResource: boolean;
+  isModResource?: boolean;
+  resourceType: ResourceType;
+  parserUsed:
+    | 'parseLocres'
+    | 'parseLocmeta'
+    | 'parsePo'
+    | 'parseManifest'
+    | 'parseSubtitle'
+    | 'QartuUeHelper'
+    | 'textFormat'
+    | 'fontInspector'
+    | 'none';
+  rawEntriesFound: number;
+  validEntriesCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+  status: 'parsed' | 'skipped' | 'unsupported' | 'error';
+  includedInMainTable: boolean;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface ExtractionScanCounts {
+  archivesInspected: number;
+  locresDiscovered: number;
+  locresParsed: number;
+  rawCandidates: number;
+  locresEntriesParsed: number;
+  validUniqueEntries: number;
+  duplicateEntries: number;
+  invalidRecords: number;
+  unsupportedResources: number;
+  fontsDiscovered: number;
+  audioDiscovered: number;
+  elapsedSeconds: number;
+}
+
+export interface ExtractionRunHistoryEntry {
+  id: string;
+  timestamp: string;
+  profile: ExtractionProfile;
+  counts: ExtractionScanCounts;
+  resources: ExtractionResourceReport[];
+  warnings: string[];
 }
 
 export interface ExtractionReport {
@@ -201,6 +259,10 @@ export interface TranslationEntry {
   history?: TranslationHistoryRevision[];
   lastModified: string;
   maxLength?: number;
+  parserUsed?: string;
+  archivePath?: string;
+  validationStatus?: 'valid' | 'warning' | 'rejected';
+  sourceCulture?: string;
 }
 
 export interface ValidationIssue {
@@ -688,6 +750,7 @@ export interface AutoExtractionSummary {
   gameName: string;
   engine: GameEngineType;
   steamAppId?: string;
+  profile: ExtractionProfile;
   totalArchivesScanned: number;
   extractedLocalizationFiles: number;
   extractedFontFiles: number;
@@ -695,6 +758,11 @@ export interface AutoExtractionSummary {
   extractedTextStrings: number;
   unstructuredCandidateStrings: number;
   ueHelperUsed: boolean;
+  selectedPrimaryCulture?: string;
+  detectedCultures: string[];
+  advancedCandidatesCount: number;
+  counts: ExtractionScanCounts;
+  resources: ExtractionResourceReport[];
   warnings: string[];
 }
 
@@ -898,6 +966,13 @@ export interface ScanProgressEvent {
   errors: number;
   elapsedSeconds: number;
   etaSeconds: number | null;
+  archivesInspected?: number;
+  locresDiscovered?: number;
+  locresParsed?: number;
+  rawCandidates?: number;
+  duplicateStrings?: number;
+  invalidStrings?: number;
+  unsupportedResources?: number;
 }
 
 export type { FontInspectionResult, SubtitleCue };
@@ -920,11 +995,14 @@ export interface ElectronQartuAPI {
     projectId: string;
     gameDir: string;
     aesKey?: string;
+    sourceLanguage?: string;
     targetLanguage?: string;
+    profile?: ExtractionProfile;
   }) => Promise<{
     projectPatch: Partial<GameProject>;
     assets: DiscoveredAsset[];
     entries: TranslationEntry[];
+    advancedCandidates?: TranslationEntry[];
     fonts: GameFontAsset[];
     audioAssets: AudioAsset[];
     subtitles: SubtitleCue[];
@@ -1133,6 +1211,7 @@ export interface ElectronQartuAPI {
   dbSaveLog: (log: DiagnosticLogEntry) => Promise<boolean>;
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<boolean>;
+  contextMenuClaimCustom?: () => boolean;
 }
 
 declare global {

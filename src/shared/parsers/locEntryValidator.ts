@@ -1,0 +1,229 @@
+import type { ExtractionResourceReport, TranslationEntry } from '../types.js';
+
+const CULTURE_SEGMENT_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/;
+
+const CONTROL_GARBAGE_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const UNREAL_INTERNAL_PATH_RE = /^\/(?:Game|Script|Engine|Temp|Niagara|Paper2D)\//i;
+const ASSET_REF_RE = /^(?:Class|BlueprintGeneratedClass|MaterialInstanceConstant|StaticMesh|SoundWave|Texture2D|Font|DataTable|StringTable)'\/(?:Game|Script|Engine)\//i;
+const TECHNICAL_NODE_ID_RE = /^(?:K2Node_|EdGraphPin_|AnimGraphNode_|MaterialExpression|SceneComponent_|Default__)[A-Za-z0-9_]+$/;
+const HEX_GUID_ONLY_RE = /^(?:\{[0-9a-fA-F-]{32,36}\}|[0-9a-fA-F]{32})$/;
+
+export interface CultureDetectionResult {
+  culture: string;
+  isEngineBuiltIn: boolean;
+  isModResource: boolean;
+  localizationTarget?: string;
+}
+
+export function detectLocalizationCulture(filePath: string): CultureDetectionResult {
+  const clean = filePath.replace(/\\/g, '/');
+  const lower = clean.toLowerCase();
+  const isEngineBuiltIn = lower.startsWith('engine/') || lower.includes('/engine/content/localization/');
+  const isModResource = lower.includes('~mods/') || lower.includes('/~mods');
+
+  const segments = clean.split('/').filter(Boolean);
+  const locIdx = segments.findIndex((s) => s.toLowerCase() === 'localization');
+  if (locIdx >= 0) {
+    // Standard Unreal structure:
+    // Content/Localization/<Target>/<culture>/<File>.locres
+    // or Content/Localization/<culture>/<File>.locres
+    const afterLoc = segments.slice(locIdx + 1, -1); // exclude filename
+    if (afterLoc.length >= 2) {
+      const candidateCulture = afterLoc[afterLoc.length - 1];
+      if (CULTURE_SEGMENT_RE.test(candidateCulture)) {
+        return {
+          culture: candidateCulture,
+          isEngineBuiltIn,
+          isModResource,
+          localizationTarget: afterLoc[0],
+        };
+      }
+    }
+    if (afterLoc.length === 1 && CULTURE_SEGMENT_RE.test(afterLoc[0])) {
+      return {
+        culture: afterLoc[0],
+        isEngineBuiltIn,
+        isModResource,
+      };
+    }
+  }
+
+  // Fallback check on filename suffix like Game_en.po, Game_ka.locres
+  const baseName = segments[segments.length - 1] ?? clean;
+  const suffixMatch = baseName.match(/[_.-]([a-z]{2}(?:-[A-Z]{2})?)\.(?:locres|locmeta|po|pot|csv|json|srt|vtt)$/i);
+  if (suffixMatch) {
+    return {
+      culture: suffixMatch[1],
+      isEngineBuiltIn,
+      isModResource,
+    };
+  }
+
+  return {
+    culture: 'unknown',
+    isEngineBuiltIn,
+    isModResource,
+  };
+}
+
+export function isSameCultureFamily(detected: string, preferred: string): boolean {
+  const a = detected.trim().toLowerCase();
+  const b = preferred.trim().toLowerCase();
+  if (!a || !b || a === 'unknown') return false;
+  if (a === b) return true;
+  const baseA = a.split('-')[0];
+  const baseB = b.split('-')[0];
+  return baseA.length >= 2 && baseA === baseB;
+}
+
+/**
+ * Checks whether a loose or archived .csv/.json/.xml/.ini file is actually a genuine
+ * localization file rather than mod installation metadata (.tranzio/installed.json)
+ * or unrelated Unreal engine/game config files.
+ */
+export function isGenuineLocalizationTextFile(relPath: string): boolean {
+  const clean = relPath.replace(/\\/g, '/');
+  const lower = clean.toLowerCase();
+  const base = lower.split('/').pop() ?? lower;
+
+  // Explicitly exclude Tranzio / installer metadata & standard config/manifest files
+  if (
+    lower.includes('.tranzio/') ||
+    base === 'installed.json' ||
+    base === 'package.json' ||
+    base === 'tsconfig.json' ||
+    base === 'build.version' ||
+    base.endsWith('.uproject') ||
+    base.endsWith('.uplugin') ||
+    base === 'build-manifest.json'
+  ) {
+    return false;
+  }
+
+  if (lower.startsWith('engine/')) {
+    return false;
+  }
+
+  // Must explicitly reside under a localization/dialogue/subtitle path or have explicit localization naming
+  return /(?:^|\/)(?:localization|localisation|locales|subtitles|dialogue|dialog|lang)\/|_(?:en|ka|de|fr|es|ru|ja|loc)\.(?:csv|json|xml|ini)$/i.test(
+    lower,
+  );
+}
+
+export interface EntryValidationOutcome {
+  valid: boolean;
+  reason?: string;
+}
+
+/**
+ * Strictly validates an extracted localization entry before admitting it to the translation workspace.
+ * Rejects binary garbage, invalid UTF decoding, raw Unreal asset paths, technical blueprint IDs,
+ * empty/malformed strings, and unparsed metadata while preserving every genuine .locres localization string.
+ */
+export function validateExtractedLocEntry(raw: {
+  namespace?: string;
+  key?: string;
+  sourceText?: string;
+  assetType?: TranslationEntry['assetType'];
+}): EntryValidationOutcome {
+  const text = raw.sourceText ?? '';
+  const key = (raw.key ?? '').trim();
+
+  if (!text || text.trim().length === 0) {
+    return { valid: false, reason: 'empty_text' };
+  }
+
+  if (CONTROL_GARBAGE_RE.test(text)) {
+    return { valid: false, reason: 'binary_control_chars' };
+  }
+
+  // Count Unicode replacement characters (invalid UTF-8/UTF-16 decoding artifact)
+  const replacementCount = (text.match(/\uFFFD/g) ?? []).length;
+  if (replacementCount > 0 && replacementCount >= Math.max(2, Math.ceil(text.length * 0.15))) {
+    return { valid: false, reason: 'corrupt_encoding' };
+  }
+
+  const trimmed = text.trim();
+  if (UNREAL_INTERNAL_PATH_RE.test(trimmed) || ASSET_REF_RE.test(trimmed)) {
+    return { valid: false, reason: 'unreal_internal_path' };
+  }
+
+  if (TECHNICAL_NODE_ID_RE.test(trimmed) || HEX_GUID_ONLY_RE.test(trimmed)) {
+    return { valid: false, reason: 'technical_identifier' };
+  }
+
+  // Guard against unparsed JSON/binary blob dumps accidentally picked up as strings
+  if (raw.assetType !== 'locres') {
+    if (!key) {
+      return { valid: false, reason: 'missing_key' };
+    }
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}') && trimmed.includes('":')) || trimmed.endsWith('.uasset') || trimmed.endsWith('.umap')) {
+      return { valid: false, reason: 'unparsed_metadata_or_asset_ref' };
+    }
+  }
+
+  return { valid: true };
+}
+
+export function deduplicateLocEntries(
+  entries: TranslationEntry[],
+  existingSignatures?: Set<string>,
+): { unique: TranslationEntry[]; duplicateCount: number } {
+  const seen = existingSignatures ?? new Set<string>();
+  const unique: TranslationEntry[] = [];
+  let duplicateCount = 0;
+
+  for (const e of entries) {
+    const culture = (e.sourceCulture ?? e.sourceLang ?? 'unknown').toLowerCase();
+    const sig = `${culture}::${e.namespace}::${e.sourceKey}::${e.sourceText}`;
+    if (seen.has(sig)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(sig);
+    unique.push(e);
+  }
+
+  return { unique, duplicateCount };
+}
+
+/**
+ * Chooses which culture/resource set should populate the main translation table when multiple
+ * languages or Engine built-in .locres files exist, preventing silent cross-language merging.
+ */
+export function selectPrimaryLocresCulture(
+  resources: ExtractionResourceReport[],
+  preferredSourceLang = 'en',
+): string | undefined {
+  const parsedLocres = resources.filter(
+    (r) => r.resourceType === 'LOCALIZATION_RESOURCE' && r.parserUsed === 'parseLocres' && r.status === 'parsed' && r.validEntriesCount > 0,
+  );
+  if (parsedLocres.length === 0) return undefined;
+
+  const gameLocres = parsedLocres.filter((r) => !r.isEngineResource);
+  const pool = gameLocres.length > 0 ? gameLocres : parsedLocres;
+
+  // Prefer non-mod base game .locres matching preferredSourceLang first
+  const nonModMatching = pool.find((r) => !r.isModResource && isSameCultureFamily(r.detectedLanguage, preferredSourceLang));
+  if (nonModMatching) return nonModMatching.detectedLanguage;
+
+  const anyMatching = pool.find((r) => isSameCultureFamily(r.detectedLanguage, preferredSourceLang));
+  if (anyMatching) return anyMatching.detectedLanguage;
+
+  // Otherwise choose the non-mod culture with highest valid entry count
+  const byCultureCount = new Map<string, number>();
+  for (const r of pool) {
+    const bonus = r.isModResource ? 0 : 1000;
+    const prev = byCultureCount.get(r.detectedLanguage) ?? 0;
+    byCultureCount.set(r.detectedLanguage, prev + r.validEntriesCount + bonus);
+  }
+  let bestCulture: string | undefined;
+  let bestScore = -1;
+  for (const [culture, score] of byCultureCount.entries()) {
+    if (score > bestScore) {
+      bestScore = score;
+      bestCulture = culture;
+    }
+  }
+  return bestCulture;
+}

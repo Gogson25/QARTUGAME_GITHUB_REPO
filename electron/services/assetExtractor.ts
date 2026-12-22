@@ -1,8 +1,19 @@
 import fs from 'fs';
 import path from 'path';
-import type { GameFontAsset, SubtitleCue, TranslationEntry } from '../../src/shared/types.js';
+import type {
+  ExtractionResourceReport,
+  GameFontAsset,
+  ResourceType,
+  SubtitleCue,
+  TranslationEntry,
+} from '../../src/shared/types.js';
 import { parseLocres } from '../../src/shared/parsers/locresParser.js';
 import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
+import {
+  deduplicateLocEntries,
+  detectLocalizationCulture,
+  validateExtractedLocEntry,
+} from '../../src/shared/parsers/locEntryValidator.js';
 import {
   parseCsvFull,
   parseIniLocalization,
@@ -18,53 +29,121 @@ export function extractAssetsFromDisk(
   projectId: string,
   rawGameDir: string,
   relativePaths: string[],
+  options?: {
+    archivePath?: string;
+    targetLanguage?: string;
+  },
 ): {
   entries: TranslationEntry[];
   fonts: GameFontAsset[];
   subtitles: SubtitleCue[];
   warnings: string[];
+  resourceReports: ExtractionResourceReport[];
 } {
   const gameDir = assertExistingDirectory(rawGameDir);
   const entries: TranslationEntry[] = [];
   const fonts: GameFontAsset[] = [];
   const subtitles: SubtitleCue[] = [];
   const warnings: string[] = [];
+  const resourceReports: ExtractionResourceReport[] = [];
+  const archiveLabel = options?.archivePath || 'Loose File';
+  const targetLang = options?.targetLanguage || 'ka';
   const now = new Date().toISOString();
 
-  for (const relPath of relativePaths) {
+  for (let pathIdx = 0; pathIdx < relativePaths.length; pathIdx += 1) {
+    const relPath = relativePaths[pathIdx];
+    const cleanRel = relPath.replace(/\\/g, '/');
+    const cultureInfo = detectLocalizationCulture(cleanRel);
+    const isMod = cultureInfo.isModResource || archiveLabel.toLowerCase().includes('~mods');
+    const isEngine = cultureInfo.isEngineBuiltIn;
+
     let absPath: string;
     try {
       absPath = assertPathInside(gameDir, path.join(gameDir, relPath));
     } catch (err) {
-      warnings.push(err instanceof Error ? err.message : `Blocked invalid path: ${relPath}`);
+      const msg = err instanceof Error ? err.message : `Blocked invalid path: ${relPath}`;
+      warnings.push(msg);
+      resourceReports.push({
+        id: `res_${pathIdx}_${Date.now()}`,
+        archivePath: archiveLabel,
+        internalPath: cleanRel,
+        detectedLanguage: cultureInfo.culture,
+        isEngineResource: isEngine,
+        isModResource: isMod,
+        resourceType: 'OTHER',
+        parserUsed: 'none',
+        rawEntriesFound: 0,
+        validEntriesCount: 0,
+        duplicateCount: 0,
+        invalidCount: 0,
+        status: 'error',
+        includedInMainTable: false,
+        warnings: [],
+        errors: [msg],
+      });
       continue;
     }
 
     if (!fs.existsSync(absPath)) {
-      warnings.push(`File missing: ${relPath}`);
+      const msg = `File missing: ${relPath}`;
+      warnings.push(msg);
       continue;
     }
 
     const ext = path.extname(absPath).toLowerCase();
     const fileName = path.basename(absPath);
+    const fileEntries: TranslationEntry[] = [];
+    const fileWarnings: string[] = [];
+    let rawCount = 0;
+    let invalidCount = 0;
+    let parserUsed: ExtractionResourceReport['parserUsed'] = 'none';
+    let resourceType: ResourceType = 'TEXT_RESOURCE';
+
+    const pushValidated = (candidate: Omit<TranslationEntry, 'validationWarnings' | 'lastModified'>) => {
+      rawCount += 1;
+      const check = validateExtractedLocEntry({
+        namespace: candidate.namespace,
+        key: candidate.sourceKey,
+        sourceText: candidate.sourceText,
+        assetType: candidate.assetType,
+      });
+      if (!check.valid) {
+        invalidCount += 1;
+        return;
+      }
+      fileEntries.push({
+        ...candidate,
+        validationWarnings: [],
+        lastModified: now,
+        parserUsed,
+        archivePath: archiveLabel,
+        validationStatus: 'valid',
+        sourceCulture: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : candidate.sourceLang,
+      });
+    };
 
     try {
       if (ext === '.locres') {
+        parserUsed = 'parseLocres';
+        resourceType = 'LOCALIZATION_RESOURCE';
         const buf = fs.readFileSync(absPath);
         const parsed = parseLocres(buf);
-        warnings.push(...parsed.warnings.map((w) => `${fileName}: ${w}`));
+        const pw = parsed.warnings.map((w) => `${fileName}: ${w}`);
+        warnings.push(...pw);
+        fileWarnings.push(...pw);
+        const detectedSourceLang = cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en';
         for (const item of parsed.entries) {
-          entries.push({
-            id: `${projectId}_loc_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_loc_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: item.key,
             namespace: item.namespace || 'Default',
             sourceHash: item.sourceStringHash,
             sourceText: item.value,
             translatedText: '',
-            sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            sourceLang: detectedSourceLang,
+            targetLang,
+            filePath: cleanRel,
             assetType: 'locres',
             category: 'ui',
             status: 'untranslated',
@@ -73,23 +152,45 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
+      } else if (ext === '.locmeta') {
+        parserUsed = 'parseLocmeta';
+        resourceType = 'LOCALIZATION_RESOURCE';
+        resourceReports.push({
+          id: `res_${pathIdx}_${entries.length}`,
+          archivePath: archiveLabel,
+          internalPath: cleanRel,
+          detectedLanguage: cultureInfo.culture,
+          isEngineResource: isEngine,
+          isModResource: isMod,
+          resourceType,
+          parserUsed,
+          rawEntriesFound: 0,
+          validEntriesCount: 0,
+          duplicateCount: 0,
+          invalidCount: 0,
+          status: 'parsed',
+          includedInMainTable: false,
+          warnings: ['Metadata header (.locmeta) referencing companion .locres targets.'],
+          errors: [],
+        });
+        continue;
       } else if (ext === '.po' || ext === '.pot') {
+        parserUsed = 'parsePo';
+        resourceType = 'LOCALIZATION_RESOURCE';
         const text = fs.readFileSync(absPath, 'utf-8');
         for (const r of parsePoFile(text)) {
-          entries.push({
-            id: `${projectId}_po_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_po_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: r.translatedText,
-            sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            sourceLang: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en',
+            targetLang,
+            filePath: cleanRel,
             assetType: 'po',
             category: r.speaker ? 'dialogue' : 'ui',
             speaker: r.speaker,
@@ -100,23 +201,23 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.manifest') {
+        parserUsed = 'parseManifest';
+        resourceType = 'LOCALIZATION_RESOURCE';
         const text = fs.readFileSync(absPath, 'utf-8');
         for (const r of parseUnrealManifest(text)) {
-          entries.push({
-            id: `${projectId}_man_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_man_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: '',
-            sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            sourceLang: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en',
+            targetLang,
+            filePath: cleanRel,
             assetType: 'manifest',
             category: 'ui',
             contextNote: r.contextNote,
@@ -126,23 +227,22 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.csv') {
+        parserUsed = 'textFormat';
         const text = fs.readFileSync(absPath, 'utf-8');
         for (const r of parseCsvFull(text)) {
-          entries.push({
-            id: `${projectId}_csv_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_csv_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: r.translatedText,
             sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            targetLang,
+            filePath: cleanRel,
             assetType: 'csv',
             category: 'ui',
             contextNote: r.contextNote,
@@ -152,23 +252,22 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.json') {
+        parserUsed = 'textFormat';
         const text = fs.readFileSync(absPath, 'utf-8');
         for (const r of parseJsonLocalization(text)) {
-          entries.push({
-            id: `${projectId}_json_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_json_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: '',
             sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            targetLang,
+            filePath: cleanRel,
             assetType: 'json',
             category: 'ui',
             status: 'untranslated',
@@ -177,23 +276,22 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.xml') {
+        parserUsed = 'textFormat';
         const text = fs.readFileSync(absPath, 'utf-8');
         for (const r of parseXmlLocalization(text)) {
-          entries.push({
-            id: `${projectId}_xml_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_xml_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: '',
             sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            targetLang,
+            filePath: cleanRel,
             assetType: 'xml',
             category: 'ui',
             status: 'untranslated',
@@ -202,23 +300,22 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.ini') {
+        parserUsed = 'textFormat';
         const text = fs.readFileSync(absPath, 'utf-8');
         for (const r of parseIniLocalization(text)) {
-          entries.push({
-            id: `${projectId}_ini_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_ini_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: '',
             sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            targetLang,
+            filePath: cleanRel,
             assetType: 'ini',
             category: 'system',
             status: 'untranslated',
@@ -227,25 +324,24 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: [],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.srt' || ext === '.vtt') {
+        parserUsed = 'parseSubtitle';
         const text = fs.readFileSync(absPath, 'utf-8');
         const parsedCues = parseSubtitles(text, ext === '.srt' ? 'srt' : 'vtt');
         subtitles.push(...parsedCues);
         for (const cue of parsedCues) {
-          entries.push({
-            id: `${projectId}_sub_${entries.length + 1}`,
+          pushValidated({
+            id: `${projectId}_sub_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: `SUB_${cue.index}`,
             namespace: fileName,
             sourceText: cue.originalText,
             translatedText: '',
             sourceLang: 'en',
-            targetLang: 'ka',
-            filePath: relPath,
+            targetLang,
+            filePath: cleanRel,
             assetType: 'subtitle',
             category: 'subtitle',
             speaker: cue.speaker,
@@ -256,11 +352,11 @@ export function extractAssetsFromDisk(
             bookmarked: false,
             tags: ['subtitle'],
             notes: '',
-            validationWarnings: [],
-            lastModified: now,
           });
         }
       } else if (ext === '.ttf' || ext === '.otf') {
+        parserUsed = 'fontInspector';
+        resourceType = 'FONT_RESOURCE';
         const buf = fs.readFileSync(absPath);
         const inspection = inspectFontBinary(buf);
         const basic = inspection.ranges.find((r) => r.id === 'basic');
@@ -268,7 +364,7 @@ export function extractAssetsFromDisk(
           id: `${projectId}_fnt_${fonts.length + 1}`,
           projectId,
           name: fileName,
-          internalPath: relPath,
+          internalPath: cleanRel,
           format: ext === '.ttf' ? 'ttf' : 'otf',
           sizeBytes: buf.byteLength,
           usedInGame: true,
@@ -278,15 +374,95 @@ export function extractAssetsFromDisk(
           status: inspection.valid ? (inspection.mkhedruliComplete ? 'validated' : 'needs_replacement') : 'unsupported',
           inspection,
         });
+        resourceReports.push({
+          id: `res_${pathIdx}_fnt_${fonts.length}`,
+          archivePath: archiveLabel,
+          internalPath: cleanRel,
+          detectedLanguage: 'font',
+          isEngineResource: isEngine,
+          isModResource: isMod,
+          resourceType,
+          parserUsed,
+          rawEntriesFound: inspection.totalGlyphCount,
+          validEntriesCount: inspection.valid ? 1 : 0,
+          duplicateCount: 0,
+          invalidCount: inspection.valid ? 0 : 1,
+          status: inspection.valid ? 'parsed' : 'unsupported',
+          includedInMainTable: false,
+          warnings: [],
+          errors: [],
+        });
+        continue;
       } else if (ext === '.pak' || ext === '.utoc' || ext === '.ucas' || ext === '.uasset' || ext === '.uexp' || ext === '.umap') {
-        warnings.push(
-          `${fileName}: binary container requires RePak/Retoc or QartuUeHelper (CUE4Parse + UAssetAPI) to extract localization strings.`,
-        );
+        const msg = `${fileName}: binary container requires RePak/Retoc or QartuUeHelper (CUE4Parse + UAssetAPI) to extract localization strings.`;
+        warnings.push(msg);
+        resourceReports.push({
+          id: `res_${pathIdx}_bin`,
+          archivePath: archiveLabel,
+          internalPath: cleanRel,
+          detectedLanguage: 'unknown',
+          isEngineResource: isEngine,
+          isModResource: isMod,
+          resourceType: ext === '.pak' ? 'PAK_ARCHIVE' : ext === '.utoc' || ext === '.ucas' ? 'IOSTORE_CONTAINER' : 'UNREAL_ASSET',
+          parserUsed: 'none',
+          rawEntriesFound: 0,
+          validEntriesCount: 0,
+          duplicateCount: 0,
+          invalidCount: 0,
+          status: 'unsupported',
+          includedInMainTable: false,
+          warnings: [msg],
+          errors: [],
+        });
+        continue;
+      }
+
+      if (parserUsed !== 'none') {
+        const { unique, duplicateCount } = deduplicateLocEntries(fileEntries);
+        entries.push(...unique);
+        resourceReports.push({
+          id: `res_${pathIdx}_${entries.length}`,
+          archivePath: archiveLabel,
+          internalPath: cleanRel,
+          detectedLanguage: cultureInfo.culture,
+          isEngineResource: isEngine,
+          isModResource: isMod,
+          resourceType,
+          parserUsed,
+          rawEntriesFound: rawCount,
+          validEntriesCount: unique.length,
+          duplicateCount,
+          invalidCount,
+          status: 'parsed',
+          includedInMainTable: false, // decided at pipeline/culture selection stage
+          warnings: fileWarnings,
+          errors: [],
+        });
       }
     } catch (err) {
-      warnings.push(`${fileName}: ${err instanceof Error ? err.message : 'Failed to parse file.'}`);
+      const msg = `${fileName}: ${err instanceof Error ? err.message : 'Failed to parse file.'}`;
+      warnings.push(msg);
+      resourceReports.push({
+        id: `res_${pathIdx}_err`,
+        archivePath: archiveLabel,
+        internalPath: cleanRel,
+        detectedLanguage: cultureInfo.culture,
+        isEngineResource: isEngine,
+        isModResource: isMod,
+        resourceType,
+        parserUsed,
+        rawEntriesFound: rawCount,
+        validEntriesCount: 0,
+        duplicateCount: 0,
+        invalidCount,
+        status: 'error',
+        includedInMainTable: false,
+        warnings: fileWarnings,
+        errors: [msg],
+      });
     }
   }
 
-  return { entries, fonts, subtitles, warnings };
+  return { entries, fonts, subtitles, warnings, resourceReports };
 }
+

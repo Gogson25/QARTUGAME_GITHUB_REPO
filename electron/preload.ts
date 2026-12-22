@@ -200,6 +200,7 @@ const api: ElectronQartuAPI = {
   dbSaveLog: (log) => ipcRenderer.invoke('db:saveLog', log) as Promise<boolean>,
   clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:writeText', text) as Promise<boolean>,
+  contextMenuClaimCustom: () => ipcRenderer.sendSync('context-menu:claim') as boolean,
 };
 
 contextBridge.exposeInMainWorld('qartuAPI', api);

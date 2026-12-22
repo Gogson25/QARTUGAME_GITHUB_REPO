@@ -1,6 +1,9 @@
 import type {
   DiscoveredAsset,
+  ExtractionProfile,
   ExtractionReport,
+  ExtractionResourceReport,
+  ExtractionScanCounts,
   GameEngineType,
   GameFontAsset,
   SubtitleCue,
@@ -8,6 +11,12 @@ import type {
 } from './types';
 import { parseLocres } from './parsers/locresParser';
 import { inspectFontBinary } from './parsers/fontInspector';
+import {
+  detectLocalizationCulture,
+  isGenuineLocalizationTextFile,
+  validateExtractedLocEntry,
+  deduplicateLocEntries,
+} from './parsers/locEntryValidator';
 import {
   parseCsvFull,
   parseIniLocalization,
@@ -37,19 +46,35 @@ export interface BrowserImportAnalysis {
   fonts: GameFontAsset[];
   subtitles: SubtitleCue[];
   report: ExtractionReport;
+  resourceReports: ExtractionResourceReport[];
+  counts: ExtractionScanCounts;
   warnings: string[];
 }
 
 export async function analyzeAndExtractFileList(
   projectId: string,
   files: File[],
-  onProgress?: (currentFile: string, inspected: number, total: number) => void,
+  onProgressOrOptions?:
+    | ((currentFile: string, inspected: number, total: number) => void)
+    | {
+        profile?: ExtractionProfile;
+        sourceLanguage?: string;
+        targetLanguage?: string;
+        onProgress?: (currentFile: string, inspected: number, total: number) => void;
+      },
 ): Promise<BrowserImportAnalysis> {
+  const startTime = Date.now();
+  const opts = typeof onProgressOrOptions === 'function' ? { onProgress: onProgressOrOptions } : onProgressOrOptions;
+  const profile = opts?.profile ?? 'localization_only';
+  const targetLang = opts?.targetLanguage ?? 'ka';
+  const options = opts;
+  const progressCb = opts?.onProgress;
   const assets: DiscoveredAsset[] = [];
-  const entries: TranslationEntry[] = [];
+  const entriesRaw: TranslationEntry[] = [];
   const fonts: GameFontAsset[] = [];
   const subtitles: SubtitleCue[] = [];
   const warnings: string[] = [];
+  const resourceReports: ExtractionResourceReport[] = [];
   const archiveFormats = new Set<string>();
   const partialFormats = new Set<string>();
   const unsupportedFormats = new Set<string>();
@@ -61,6 +86,9 @@ export async function analyzeAndExtractFileList(
   let antiCheatDetected = false;
   let antiCheatName: string | undefined;
   let totalBytes = 0;
+  let locresDiscovered = 0;
+  let locresParsed = 0;
+  let invalidCount = 0;
 
   const now = new Date().toISOString();
 
@@ -107,6 +135,11 @@ export async function analyzeAndExtractFileList(
     }
 
     const isEngineBuiltIn = relPath.includes('/Engine/') || relPath.startsWith('Engine/');
+    const cultureInfo = detectLocalizationCulture(relPath);
+
+    if (profile === 'localization_only' && isEngineBuiltIn) {
+      continue;
+    }
 
     const pushAsset = (
       category: DiscoveredAsset['category'],
@@ -140,21 +173,41 @@ export async function analyzeAndExtractFileList(
 
     try {
       if (ext === '.locres') {
+        locresDiscovered += 1;
         const buf = await file.arrayBuffer();
         const parsed = parseLocres(buf);
-        warnings.push(...parsed.warnings.map((w) => `${file.name}: ${w}`));
-        pushAsset('text', true, 'full', parsed.entries.length, `Unreal .locres v${parsed.version}`);
+        locresParsed += 1;
+        const pw = parsed.warnings.map((w) => `${file.name}: ${w}`);
+        warnings.push(...pw);
+        pushAsset('text', true, 'full', parsed.entries.length, `Unreal .locres v${parsed.version}`, {
+          resourceType: 'LOCALIZATION_RESOURCE',
+        });
+
+        let validCount = 0;
+        let fileInvalid = 0;
         for (const item of parsed.entries) {
-          entries.push({
-            id: `${projectId}_loc_${entries.length + 1}`,
+          const check = validateExtractedLocEntry({
+            namespace: item.namespace,
+            key: item.key,
+            sourceText: item.value,
+            assetType: 'locres',
+          });
+          if (!check.valid) {
+            fileInvalid += 1;
+            invalidCount += 1;
+            continue;
+          }
+          validCount += 1;
+          entriesRaw.push({
+            id: `${projectId}_loc_${entriesRaw.length + 1}`,
             projectId,
             sourceKey: item.key,
             namespace: item.namespace || 'Default',
             sourceHash: item.sourceStringHash,
             sourceText: item.value,
             translatedText: '',
-            sourceLang: 'en',
-            targetLang: 'ka',
+            sourceLang: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en',
+            targetLang,
             filePath: relPath,
             assetType: 'locres',
             category: 'ui',
@@ -166,21 +219,52 @@ export async function analyzeAndExtractFileList(
             notes: '',
             validationWarnings: [],
             lastModified: now,
+            parserUsed: 'parseLocres',
+            archivePath: 'Browser Upload',
+            validationStatus: 'valid',
+            sourceCulture: cultureInfo.culture,
           });
         }
+        resourceReports.push({
+          id: `res_brow_${resourceReports.length + 1}`,
+          archivePath: 'Browser Upload',
+          internalPath: relPath,
+          detectedLanguage: cultureInfo.culture,
+          isEngineResource: isEngineBuiltIn,
+          resourceType: 'LOCALIZATION_RESOURCE',
+          parserUsed: 'parseLocres',
+          rawEntriesFound: parsed.entries.length,
+          validEntriesCount: validCount,
+          duplicateCount: 0,
+          invalidCount: fileInvalid,
+          status: 'parsed',
+          includedInMainTable: true,
+          warnings: pw,
+          errors: [],
+        });
       } else if (ext === '.po' || ext === '.pot') {
-        const records = parsePoFile(await file.text());
-        pushAsset('text', true, 'full', records.length);
+        const text = await file.text();
+        const records = parsePoFile(text);
+        pushAsset('text', true, 'full', records.length, undefined, { resourceType: 'LOCALIZATION_RESOURCE' });
+        let validCount = 0;
+        let fileInvalid = 0;
         for (const r of records) {
-          entries.push({
-            id: `${projectId}_po_${entries.length + 1}`,
+          const check = validateExtractedLocEntry({ namespace: r.namespace, key: r.key, sourceText: r.sourceText, assetType: 'po' });
+          if (!check.valid) {
+            fileInvalid += 1;
+            invalidCount += 1;
+            continue;
+          }
+          validCount += 1;
+          entriesRaw.push({
+            id: `${projectId}_po_${entriesRaw.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: r.translatedText,
-            sourceLang: 'en',
-            targetLang: 'ka',
+            sourceLang: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en',
+            targetLang,
             filePath: relPath,
             assetType: 'po',
             category: r.speaker ? 'dialogue' : 'ui',
@@ -194,21 +278,42 @@ export async function analyzeAndExtractFileList(
             notes: '',
             validationWarnings: [],
             lastModified: now,
+            parserUsed: 'parsePo',
+            archivePath: 'Browser Upload',
+            validationStatus: 'valid',
+            sourceCulture: cultureInfo.culture,
           });
         }
+        resourceReports.push({
+          id: `res_brow_${resourceReports.length + 1}`,
+          archivePath: 'Browser Upload',
+          internalPath: relPath,
+          detectedLanguage: cultureInfo.culture,
+          isEngineResource: isEngineBuiltIn,
+          resourceType: 'LOCALIZATION_RESOURCE',
+          parserUsed: 'parsePo',
+          rawEntriesFound: records.length,
+          validEntriesCount: validCount,
+          duplicateCount: 0,
+          invalidCount: fileInvalid,
+          status: 'parsed',
+          includedInMainTable: true,
+          warnings: [],
+          errors: [],
+        });
       } else if (ext === '.manifest') {
         const records = parseUnrealManifest(await file.text());
-        pushAsset('text', true, 'full', records.length);
+        pushAsset('text', true, 'full', records.length, undefined, { resourceType: 'LOCALIZATION_RESOURCE' });
         for (const r of records) {
-          entries.push({
-            id: `${projectId}_man_${entries.length + 1}`,
+          entriesRaw.push({
+            id: `${projectId}_man_${entriesRaw.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: '',
             sourceLang: 'en',
-            targetLang: 'ka',
+            targetLang,
             filePath: relPath,
             assetType: 'manifest',
             category: 'ui',
@@ -221,21 +326,24 @@ export async function analyzeAndExtractFileList(
             notes: '',
             validationWarnings: [],
             lastModified: now,
+            parserUsed: 'parseManifest',
+            archivePath: 'Browser Upload',
+            validationStatus: 'valid',
           });
         }
-      } else if (ext === '.csv') {
+      } else if (ext === '.csv' && (profile !== 'localization_only' || isGenuineLocalizationTextFile(relPath))) {
         const records = parseCsvFull(await file.text());
-        pushAsset('text', true, 'full', records.length);
+        pushAsset('text', true, 'full', records.length, undefined, { resourceType: 'TEXT_RESOURCE' });
         for (const r of records) {
-          entries.push({
-            id: `${projectId}_csv_${entries.length + 1}`,
+          entriesRaw.push({
+            id: `${projectId}_csv_${entriesRaw.length + 1}`,
             projectId,
             sourceKey: r.key,
             namespace: r.namespace,
             sourceText: r.sourceText,
             translatedText: r.translatedText,
             sourceLang: 'en',
-            targetLang: 'ka',
+            targetLang,
             filePath: relPath,
             assetType: 'csv',
             category: 'ui',
@@ -248,22 +356,25 @@ export async function analyzeAndExtractFileList(
             notes: '',
             validationWarnings: [],
             lastModified: now,
+            parserUsed: 'textFormat',
+            archivePath: 'Browser Upload',
+            validationStatus: 'valid',
           });
         }
-      } else if (ext === '.json') {
+      } else if (ext === '.json' && (profile !== 'localization_only' || isGenuineLocalizationTextFile(relPath))) {
         const records = parseJsonLocalization(await file.text());
         if (records.length > 0) {
-          pushAsset('text', true, 'full', records.length);
+          pushAsset('text', true, 'full', records.length, undefined, { resourceType: 'TEXT_RESOURCE' });
           for (const r of records) {
-            entries.push({
-              id: `${projectId}_json_${entries.length + 1}`,
+            entriesRaw.push({
+              id: `${projectId}_json_${entriesRaw.length + 1}`,
               projectId,
               sourceKey: r.key,
               namespace: r.namespace,
               sourceText: r.sourceText,
               translatedText: '',
               sourceLang: 'en',
-              targetLang: 'ka',
+              targetLang,
               filePath: relPath,
               assetType: 'json',
               category: 'ui',
@@ -275,23 +386,26 @@ export async function analyzeAndExtractFileList(
               notes: '',
               validationWarnings: [],
               lastModified: now,
+              parserUsed: 'textFormat',
+              archivePath: 'Browser Upload',
+              validationStatus: 'valid',
             });
           }
         }
-      } else if (ext === '.xml') {
+      } else if (ext === '.xml' && (profile !== 'localization_only' || isGenuineLocalizationTextFile(relPath))) {
         const records = parseXmlLocalization(await file.text());
         if (records.length > 0) {
-          pushAsset('text', true, 'full', records.length);
+          pushAsset('text', true, 'full', records.length, undefined, { resourceType: 'TEXT_RESOURCE' });
           for (const r of records) {
-            entries.push({
-              id: `${projectId}_xml_${entries.length + 1}`,
+            entriesRaw.push({
+              id: `${projectId}_xml_${entriesRaw.length + 1}`,
               projectId,
               sourceKey: r.key,
               namespace: r.namespace,
               sourceText: r.sourceText,
               translatedText: '',
               sourceLang: 'en',
-              targetLang: 'ka',
+              targetLang,
               filePath: relPath,
               assetType: 'xml',
               category: 'ui',
@@ -303,23 +417,26 @@ export async function analyzeAndExtractFileList(
               notes: '',
               validationWarnings: [],
               lastModified: now,
+              parserUsed: 'textFormat',
+              archivePath: 'Browser Upload',
+              validationStatus: 'valid',
             });
           }
         }
-      } else if (ext === '.ini') {
+      } else if (ext === '.ini' && (profile !== 'localization_only' || isGenuineLocalizationTextFile(relPath))) {
         const records = parseIniLocalization(await file.text());
         if (records.length > 0) {
-          pushAsset('text', true, 'full', records.length);
+          pushAsset('text', true, 'full', records.length, undefined, { resourceType: 'TEXT_RESOURCE' });
           for (const r of records) {
-            entries.push({
-              id: `${projectId}_ini_${entries.length + 1}`,
+            entriesRaw.push({
+              id: `${projectId}_ini_${entriesRaw.length + 1}`,
               projectId,
               sourceKey: r.key,
               namespace: r.namespace,
               sourceText: r.sourceText,
               translatedText: '',
               sourceLang: 'en',
-              targetLang: 'ka',
+              targetLang,
               filePath: relPath,
               assetType: 'ini',
               category: 'system',
@@ -331,23 +448,26 @@ export async function analyzeAndExtractFileList(
               notes: '',
               validationWarnings: [],
               lastModified: now,
+              parserUsed: 'textFormat',
+              archivePath: 'Browser Upload',
+              validationStatus: 'valid',
             });
           }
         }
       } else if (ext === '.srt' || ext === '.vtt') {
         const cues = parseSubtitles(await file.text(), ext === '.srt' ? 'srt' : 'vtt');
-        pushAsset('subtitle', true, 'full', cues.length);
+        pushAsset('subtitle', true, 'full', cues.length, undefined, { resourceType: 'TEXT_RESOURCE' });
         subtitles.push(...cues);
         for (const cue of cues) {
-          entries.push({
-            id: `${projectId}_sub_${entries.length + 1}`,
+          entriesRaw.push({
+            id: `${projectId}_sub_${entriesRaw.length + 1}`,
             projectId,
             sourceKey: `SUB_${cue.index}`,
             namespace: file.name,
             sourceText: cue.originalText,
             translatedText: '',
             sourceLang: 'en',
-            targetLang: 'ka',
+            targetLang,
             filePath: relPath,
             assetType: 'subtitle',
             category: 'subtitle',
@@ -361,13 +481,18 @@ export async function analyzeAndExtractFileList(
             notes: '',
             validationWarnings: [],
             lastModified: now,
+            parserUsed: 'parseSubtitle',
+            archivePath: 'Browser Upload',
+            validationStatus: 'valid',
           });
         }
       } else if (ext === '.ttf' || ext === '.otf') {
         const buf = await file.arrayBuffer();
         const inspection = inspectFontBinary(buf);
         const basic = inspection.ranges.find((r) => r.id === 'basic');
-        pushAsset('font', inspection.valid, inspection.valid ? 'full' : 'partial', inspection.totalGlyphCount);
+        pushAsset('font', inspection.valid, inspection.valid ? 'full' : 'partial', inspection.totalGlyphCount, undefined, {
+          resourceType: 'FONT_RESOURCE',
+        });
         fonts.push({
           id: `${projectId}_fnt_${fonts.length + 1}`,
           projectId,
@@ -382,48 +507,17 @@ export async function analyzeAndExtractFileList(
           status: inspection.valid ? (inspection.mkhedruliComplete ? 'validated' : 'needs_replacement') : 'unsupported',
           inspection,
         });
-      } else if (ext === '.ufont') {
-        pushAsset('font', false, 'partial', undefined, 'Wrapped Unreal font asset (.ufont)');
-        fonts.push({
-          id: `${projectId}_uf_${fonts.length + 1}`,
-          projectId,
-          name: file.name,
-          internalPath: relPath,
-          format: 'ufont',
-          sizeBytes: file.size,
-          usedInGame: true,
-          hasGeorgianGlyphs: false,
-          georgianCoveragePct: 0,
-          missingCharsSample: [],
-          status: 'unsupported',
-          adapterNote: 'Raw .ufont container requires desktop extraction via UAssetAPI/RePak.',
-        });
-      } else if (ext === '.pak') {
+      } else if (ext === '.pak' || ext === '.utoc' || ext === '.ucas') {
         pushAsset(
           'archive',
           false,
           'partial',
           undefined,
-          'Unreal Engine .pak archive — open in the QartuGame Windows desktop app (RePak) to stream its index without loading into RAM.',
+          'Unreal Archive container — requires desktop app for full RePak/Retoc streaming.',
           {
-            resourceType: 'PAK_ARCHIVE',
+            resourceType: ext === '.pak' ? 'PAK_ARCHIVE' : 'IOSTORE_CONTAINER',
             archiveStatus: 'repak_not_installed',
-            diagnosticReason:
-              'Browser mode cannot execute RePak or read multi-GB .pak archives safely from disk. Open this game in the Windows desktop app.',
-          },
-        );
-      } else if (ext === '.utoc' || ext === '.ucas') {
-        pushAsset(
-          'archive',
-          false,
-          'partial',
-          undefined,
-          'Unreal Engine 5 IoStore container — open in the QartuGame Windows desktop app (Retoc) to browse and extract.',
-          {
-            resourceType: 'IOSTORE_CONTAINER',
-            archiveStatus: 'repak_not_installed',
-            diagnosticReason:
-              'Browser mode cannot execute Retoc for IoStore containers. Open this game in the Windows desktop app.',
+            diagnosticReason: 'Browser mode cannot execute native CLI adapters for multi-GB archives.',
           },
         );
       } else if (ext === '.uasset' || ext === '.uexp' || ext === '.umap') {
@@ -432,28 +526,37 @@ export async function analyzeAndExtractFileList(
           false,
           'partial',
           undefined,
-          'Cooked Unreal binary asset — extract strings with QartuUeHelper (CUE4Parse + UAssetAPI, never sent raw to Gemini).',
+          'Cooked Unreal binary asset — extract with QartuUeHelper in the desktop app.',
           {
             resourceType: 'UNREAL_ASSET',
-            diagnosticReason:
-              'Cooked Unreal binary asset (.uasset/.uexp/.umap). Requires QartuUeHelper (CUE4Parse + UAssetAPI) in the desktop app.',
+            diagnosticReason: 'Cooked Unreal binary asset. Requires desktop app runtime.',
           },
         );
-      } else if (ext === '.wav' || ext === '.ogg') {
-        pushAsset('audio', false, 'partial', undefined, 'Audio clip indexed', {
-          resourceType: 'AUDIO_RESOURCE',
-        });
-      } else if (ext === '.bnk' || ext === '.wem') {
-        pushAsset('audio', false, 'unsupported', undefined, 'Proprietary Wwise container', {
-          resourceType: 'AUDIO_RESOURCE',
-        });
       }
     } catch (err) {
       warnings.push(`${file.name}: ${err instanceof Error ? err.message : 'Failed to parse file'}`);
     }
 
-    onProgress?.(relPath, i + 1, files.length);
+    options?.onProgress?.(relPath, i + 1, files.length);
   }
+
+  const { unique, duplicateCount } = deduplicateLocEntries(entriesRaw);
+  const elapsedSeconds = Math.round((Date.now() - startTime) / 1000);
+
+  const counts: ExtractionScanCounts = {
+    archivesInspected: archiveFormats.size,
+    locresDiscovered,
+    locresParsed,
+    rawCandidates: 0,
+    locresEntriesParsed: entriesRaw.length,
+    validUniqueEntries: unique.length,
+    duplicateEntries: duplicateCount,
+    invalidRecords: invalidCount,
+    unsupportedResources: partialFormats.size + unsupportedFormats.size,
+    fontsDiscovered: fonts.length,
+    audioDiscovered: assets.filter((a) => a.category === 'audio').length,
+    elapsedSeconds,
+  };
 
   return {
     detectedName: detectedName || (files[0]?.name.replace(/\.[^.]+$/, '') ?? 'Imported Project'),
@@ -465,19 +568,21 @@ export async function analyzeAndExtractFileList(
     antiCheatName,
     totalBytes,
     assets,
-    entries,
+    entries: unique,
     fonts,
     subtitles,
+    resourceReports,
+    counts,
     warnings,
     report: {
-      extractedTextAssets: assets.filter((a) => (a.category === 'text' || a.category === 'subtitle') && a.supportLevel === 'full').length,
+      extractedTextAssets: unique.length,
       extractedFonts: fonts.length,
       extractedAudio: assets.filter((a) => a.category === 'audio').length,
       supportedNotExtracted: assets.filter((a) => a.supportLevel === 'partial').length,
       partiallySupportedFormats: Array.from(partialFormats),
       unsupportedFormats: Array.from(unsupportedFormats),
       encryptedArchives: [],
-      requiresGameAdapter: partialFormats.has('.uasset') || partialFormats.has('.utoc') || partialFormats.has('.pak'),
+      requiresGameAdapter: partialFormats.size > 0,
       notes: warnings.slice(0, 10),
     },
   };

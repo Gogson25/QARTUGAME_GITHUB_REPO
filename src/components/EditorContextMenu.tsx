@@ -112,6 +112,9 @@ export function buildContextMenuFromEvent(
 ): ContextMenuState {
   e.preventDefault();
   e.stopPropagation();
+  if (typeof window !== 'undefined' && window.qartuAPI?.contextMenuClaimCustom) {
+    window.qartuAPI.contextMenuClaimCustom();
+  }
   const target = e.target;
   const editable =
     target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement ? target : null;
@@ -148,6 +151,7 @@ export function EditorContextMenu({
   const isKa = lang === 'ka';
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [hasClipboardText, setHasClipboardText] = useState(false);
 
   useLayoutEffect(() => {
     if (!menu) return;
@@ -156,6 +160,9 @@ export function EditorContextMenu({
     const left = Math.max(8, Math.min(menu.x, window.innerWidth - width - 8));
     const top = Math.max(8, Math.min(menu.y, window.innerHeight - height - 8));
     setPos({ left, top });
+    void readUtf8Clipboard().then((clip) => {
+      setHasClipboardText(Boolean(clip && clip.trim().length > 0));
+    });
   }, [menu]);
 
   useEffect(() => {
@@ -345,7 +352,12 @@ export function EditorContextMenu({
 
       {isEditable && (
         <>
-          <button type="button" onClick={() => void handlePaste()} className={itemCls}>
+          <button
+            type="button"
+            onClick={() => void handlePaste()}
+            disabled={!hasClipboardText}
+            className={itemCls}
+          >
             <span className="flex items-center gap-2">
               <ClipboardPaste className="h-3.5 w-3.5 text-slate-400" />
               <span>{isKa ? 'ჩასმა (Paste)' : 'Paste'}</span>

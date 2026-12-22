@@ -96,6 +96,7 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow: BrowserWindow | null = null;
 let db: QartuDatabase;
+let lastCustomContextMenuAt = 0;
 const ueAdapter = new UnrealEngineAdapter();
 
 function createWindow() {
@@ -117,6 +118,28 @@ function createWindow() {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    if (Date.now() - lastCustomContextMenuAt < 150) {
+      return;
+    }
+    const { editFlags } = params;
+    const hasText = clipboard.readText().trim().length > 0;
+    const menuTemplate = [
+      { role: 'undo', label: 'დაბრუნება (Undo)', enabled: editFlags.canUndo },
+      { role: 'redo', label: 'გამეორება (Redo)', enabled: editFlags.canRedo },
+      { type: 'separator' },
+      { role: 'cut', label: 'ამოჭრა (Cut)', enabled: editFlags.canCut },
+      { role: 'copy', label: 'კოპირება (Copy)', enabled: editFlags.canCopy },
+      { role: 'paste', label: 'ჩასმა (Paste)', enabled: editFlags.canPaste && hasText },
+      { role: 'delete', label: 'წაშლა (Delete)', enabled: editFlags.canDelete },
+      { type: 'separator' },
+      { role: 'selectAll', label: 'ყველას მონიშვნა' },
+    ];
+    // @ts-expect-error electron menu template items
+    const menu = Menu.buildFromTemplate(menuTemplate);
+    menu.popup({ window: mainWindow ?? undefined });
+  });
+
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
@@ -137,6 +160,11 @@ function registerIpcHandlers() {
   const artworkCacheRoot = path.join(dataDir, 'artwork-cache');
   const geminiCreds = new GeminiCredentialStore(dataDir, safeStorage);
   const externalCreds = new ExternalMetadataCredentialStore(dataDir, safeStorage);
+
+  ipcMain.on('context-menu:claim', (event) => {
+    lastCustomContextMenuAt = Date.now();
+    event.returnValue = true;
+  });
 
   ipcMain.handle('fs:selectGameDirectory', async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });

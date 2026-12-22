@@ -244,9 +244,10 @@ internal static class Program
 
     private static int RunExtractStrings(string[] args)
     {
-        if (args.Length < 2) return WriteError("Usage: extract-strings <inputPathOrDir> <outputJsonPath>");
+        if (args.Length < 2) return WriteError("Usage: extract-strings <inputPathOrDir> <outputJsonPath> [--include-normal-exports]");
         string input = Path.GetFullPath(args[0]);
         string outputJson = Path.GetFullPath(args[1]);
+        bool includeNormalExports = args.Any(a => string.Equals(a, "--include-normal-exports", StringComparison.OrdinalIgnoreCase));
         if (!File.Exists(input) && !Directory.Exists(input))
         {
             return WriteError($"Input path does not exist: {input}");
@@ -298,7 +299,7 @@ internal static class Program
                         }
                     }
                 }
-                else if (export is NormalExport norm && norm.Data != null)
+                else if (includeNormalExports && export is NormalExport norm && norm.Data != null)
                 {
                     string exportPrefix = norm.ObjectName?.ToString() ?? string.Empty;
                     foreach (var prop in norm.Data)
@@ -497,11 +498,11 @@ internal static class Program
         if (p.EndsWith(".srt") || p.EndsWith(".vtt")) return true;
         if (p.EndsWith(".csv") || p.EndsWith(".json") || p.EndsWith(".xml") || p.EndsWith(".ini"))
         {
-            return p.Contains("localization") || p.Contains("dialogue") || p.Contains("subtitle") || p.Contains("string") || p.Contains("text");
+            return p.Contains("/localization/") || p.Contains("/dialogue/") || p.Contains("/subtitles/");
         }
         if (p.EndsWith(".uasset") || p.EndsWith(".uexp"))
         {
-            return p.Contains("localization") || p.Contains("stringtable") || p.Contains("datatable") || p.Contains("dialogue") || p.Contains("/fonts/");
+            return p.Contains("/localization/") || p.Contains("stringtable") || p.Contains("st_");
         }
         return false;
     }
