@@ -1,0 +1,784 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import {
+  computeFontCompatibility,
+  computeFontWorkflowStatus,
+} from '../../src/shared/localizationDiagnostics.js';
+import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
+import type {
+  FontBuildManifestEntry,
+  FontReferenceCategory,
+  GameFontAsset,
+  GameFontScanResult,
+  UserFontItem,
+} from '../../src/shared/types.js';
+import { listArchiveEntries } from './archiveService.js';
+import type { QartuDatabase } from './database.js';
+import { runUeHelper } from './locToolService.js';
+import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
+
+interface UeHelperDiscoveredFontDto {
+  path: string;
+  assetName?: string;
+  kind?: string;
+  unrealClass?: string;
+  storageKind?: string;
+  assetCategory?: 'game' | 'engine';
+  ueVersion?: string | null;
+  exportClasses?: string[];
+  hasFontAtlasTexture?: boolean;
+  isOfflineAtlas?: boolean;
+  companions?: string[];
+  dependencies?: string[];
+  referencedByAssets?: string[];
+  compositeSubFaces?: string[];
+  sizeBytes?: number;
+  extracted?: boolean;
+  extractedPreviewPath?: string | null;
+  sourceHash?: string | null;
+  warning?: string | null;
+}
+
+function sha256Hex(buf: Buffer | Uint8Array): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function sanitizeFileBase(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'font';
+}
+
+function classifyReferenceCategory(refPath: string): FontReferenceCategory {
+  const lower = refPath.toLowerCase();
+  if (lower.includes('subtitle') || lower.includes('caption')) return 'subtitle';
+  if (lower.includes('dialog') || lower.includes('convo')) return 'dialogue';
+  if (lower.includes('menu') || lower.includes('title') || lower.includes('lobby')) return 'menu';
+  if (lower.includes('hud') || lower.includes('crosshair') || lower.includes('health')) return 'hud';
+  if (lower.includes('/ui/') || lower.includes('widget') || lower.includes('wbp_')) return 'ui';
+  return 'unknown';
+}
+
+export function getUserFontsStorageDir(dataDir: string, projectId: string): string {
+  const root = path.resolve(dataDir, 'user-fonts');
+  fs.mkdirSync(root, { recursive: true });
+  const projDir = assertPathInside(root, path.join(root, sanitizeFileBase(projectId || 'global')));
+  fs.mkdirSync(projDir, { recursive: true });
+  return projDir;
+}
+
+export function getExtractedFontCacheDir(dataDir: string, projectId: string): string {
+  const root = path.resolve(dataDir, 'font-cache');
+  fs.mkdirSync(root, { recursive: true });
+  const projDir = assertPathInside(root, path.join(root, sanitizeFileBase(projectId || 'default')));
+  fs.mkdirSync(projDir, { recursive: true });
+  return projDir;
+}
+
+export function importUserFontBuffers(params: {
+  dataDir: string;
+  projectId: string;
+  files: Array<{ fileName: string; bytes: Buffer | Uint8Array }>;
+  projectTexts?: string[];
+  db: QartuDatabase;
+}): {
+  imported: UserFontItem[];
+  skippedDuplicates: string[];
+  rejected: Array<{ fileName: string; reason: string }>;
+} {
+  const targetDir = getUserFontsStorageDir(params.dataDir, params.projectId);
+  const existing = params.db.getUserFonts(params.projectId);
+  const existingHashes = new Set(existing.map((f) => f.sha256.toLowerCase()));
+
+  const imported: UserFontItem[] = [];
+  const skippedDuplicates: string[] = [];
+  const rejected: Array<{ fileName: string; reason: string }> = [];
+
+  for (const item of params.files) {
+    const ext = path.extname(item.fileName).toLowerCase();
+    if (ext === '.woff' || ext === '.woff2') {
+      rejected.push({
+        fileName: item.fileName,
+        reason: `Web font format (${ext}) cannot be embedded directly into Unreal Engine builds; supply .ttf or .otf.`,
+      });
+      continue;
+    }
+    if (ext !== '.ttf' && ext !== '.otf') {
+      rejected.push({
+        fileName: item.fileName,
+        reason: `Unsupported file type (${ext || 'unknown'}). Only TrueType (.ttf) and OpenType (.otf) are supported.`,
+      });
+      continue;
+    }
+
+    const buf = Buffer.isBuffer(item.bytes) ? item.bytes : Buffer.from(item.bytes);
+    const inspection = inspectFontBinary(buf, params.projectTexts ?? []);
+    if (!inspection.valid) {
+      rejected.push({
+        fileName: item.fileName,
+        reason: inspection.error || 'Invalid TrueType/OpenType binary structure.',
+      });
+      continue;
+    }
+
+    const hash = sha256Hex(buf);
+    if (existingHashes.has(hash)) {
+      skippedDuplicates.push(item.fileName);
+      continue;
+    }
+    existingHashes.add(hash);
+
+    const safeBase = sanitizeFileBase(path.basename(item.fileName, ext));
+    const storedName = `${safeBase}_${hash.slice(0, 8)}${ext}`;
+    const storedPath = assertPathInside(targetDir, path.join(targetDir, storedName));
+    fs.writeFileSync(storedPath, buf);
+
+    const fontId = `ufont_${hash.slice(0, 12)}_${Date.now().toString(36)}`;
+    const displayName =
+      inspection.familyName && inspection.familyName !== 'Unknown Family'
+        ? inspection.subfamilyName && inspection.subfamilyName !== 'Regular'
+          ? `${inspection.familyName} ${inspection.subfamilyName}`
+          : inspection.familyName
+        : path.basename(item.fileName, ext);
+
+    const record: UserFontItem = {
+      id: fontId,
+      projectId: params.projectId,
+      name: displayName,
+      fileName: path.basename(item.fileName),
+      storedPath,
+      format: ext === '.otf' ? 'otf' : 'ttf',
+      sha256: hash,
+      sizeBytes: buf.byteLength,
+      license: inspection.license || 'Not embedded in font metadata',
+      redistributable: inspection.metrics?.embeddingAllowed !== false,
+      addedAt: new Date().toISOString(),
+      inspection,
+    };
+
+    params.db.saveUserFont(record);
+    imported.push(record);
+  }
+
+  return { imported, skippedDuplicates, rejected };
+}
+
+export function importUserFontFilesFromDisk(params: {
+  dataDir: string;
+  projectId: string;
+  filePaths: string[];
+  projectTexts?: string[];
+  db: QartuDatabase;
+}): {
+  imported: UserFontItem[];
+  skippedDuplicates: string[];
+  rejected: Array<{ fileName: string; reason: string }>;
+} {
+  const buffers: Array<{ fileName: string; bytes: Buffer }> = [];
+  const rejectedEarly: Array<{ fileName: string; reason: string }> = [];
+
+  for (const fp of params.filePaths) {
+    const resolved = path.resolve(fp);
+    const name = path.basename(resolved);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      rejectedEarly.push({ fileName: name, reason: 'File not found on disk.' });
+      continue;
+    }
+    try {
+      buffers.push({ fileName: name, bytes: fs.readFileSync(resolved) });
+    } catch (err) {
+      rejectedEarly.push({
+        fileName: name,
+        reason: err instanceof Error ? err.message : 'Unable to read font file.',
+      });
+    }
+  }
+
+  const res = importUserFontBuffers({
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+    files: buffers,
+    projectTexts: params.projectTexts,
+    db: params.db,
+  });
+
+  return {
+    imported: res.imported,
+    skippedDuplicates: res.skippedDuplicates,
+    rejected: [...rejectedEarly, ...res.rejected],
+  };
+}
+
+export function deleteUserFontSafely(params: {
+  dataDir: string;
+  projectId: string;
+  fontId: string;
+  db: QartuDatabase;
+}): { deleted: boolean; clearedAssignments: number } {
+  const list = params.db.getUserFonts(params.projectId);
+  const target = list.find((u) => u.id === params.fontId);
+  if (!target) return { deleted: false, clearedAssignments: 0 };
+
+  // Clear any assignments referencing this font
+  const fonts = params.db.getFonts(params.projectId);
+  let clearedAssignments = 0;
+  const updatedFonts = fonts.map((f) => {
+    if (f.replacementFontId !== params.fontId) return f;
+    clearedAssignments += 1;
+    params.db.setFontAssignment(params.projectId, f.id, null);
+    const next: GameFontAsset = {
+      ...f,
+      replacementFontId: undefined,
+      rebuildValidated: false,
+      rebuiltOutputPath: undefined,
+    };
+    const wf = computeFontWorkflowStatus(next, undefined);
+    return {
+      ...next,
+      status: wf === 'unsupported_structure' ? ('unsupported' as const) : ('needs_replacement' as const),
+      workflowStatus: wf,
+    };
+  });
+  if (clearedAssignments > 0) {
+    params.db.saveFonts(params.projectId, updatedFonts);
+  }
+
+  // Delete managed copy only if inside dataDir/user-fonts (never touch user original outside app storage)
+  try {
+    const userFontsRoot = path.resolve(params.dataDir, 'user-fonts');
+    if (target.storedPath) {
+      const safePath = assertPathInside(userFontsRoot, target.storedPath);
+      if (fs.existsSync(safePath)) fs.unlinkSync(safePath);
+    }
+  } catch {
+    // Ignore file unlink errors cleanly
+  }
+
+  params.db.deleteUserFont(params.fontId);
+  return { deleted: true, clearedAssignments };
+}
+
+export function readSafeFontPreviewBytes(params: {
+  dataDir: string;
+  storedPath: string;
+  projectId?: string;
+}): Uint8Array | null {
+  if (!params.storedPath) return null;
+  const userRoot = path.resolve(params.dataDir, 'user-fonts');
+  const cacheRoot = path.resolve(params.dataDir, 'font-cache');
+  const resolved = path.resolve(params.storedPath);
+  const allowed =
+    resolved.startsWith(userRoot + path.sep) ||
+    resolved.startsWith(cacheRoot + path.sep);
+  if (!allowed || !fs.existsSync(resolved)) return null;
+  try {
+    return new Uint8Array(fs.readFileSync(resolved));
+  } catch {
+    return null;
+  }
+}
+
+function makeFontAssetId(projectId: string, internalPath: string): string {
+  const hash = crypto.createHash('sha1').update(`${projectId}::${internalPath.toLowerCase()}`).digest('hex').slice(0, 12);
+  return `gfont_${hash}`;
+}
+
+export async function scanAndExtractProjectFonts(params: {
+  dataDir: string;
+  toolsDir: string;
+  projectId: string;
+  gameDir: string;
+  aesKey?: string;
+  projectTexts?: string[];
+  db: QartuDatabase;
+}): Promise<GameFontScanResult> {
+  const gameDir = assertExistingDirectory(params.gameDir);
+  const cacheDir = getExtractedFontCacheDir(params.dataDir, params.projectId);
+  const scannedAt = new Date().toISOString();
+  const warnings: string[] = [];
+  const discoveredByPath = new Map<string, GameFontAsset>();
+  const existingFonts = params.db.getFonts(params.projectId);
+  const existingById = new Map(existingFonts.map((f) => [f.id, f]));
+  const savedAssignments = params.db.getFontAssignments(params.projectId);
+  let cue4ParseUsed = false;
+  let sawLoose = false;
+  let sawArchive = false;
+
+  const registerDto = (dto: UeHelperDiscoveredFontDto, archivePath?: string) => {
+    const normPath = dto.path.replace(/\\/g, '/').replace(/^\/+/, '');
+    const key = normPath.toLowerCase();
+    const id = makeFontAssetId(params.projectId, normPath);
+    const existing = existingById.get(id);
+
+    const previewPath = dto.extractedPreviewPath && fs.existsSync(dto.extractedPreviewPath) ? dto.extractedPreviewPath : undefined;
+    let inspection = undefined;
+    if (previewPath) {
+      try {
+        inspection = inspectFontBinary(fs.readFileSync(previewPath), params.projectTexts ?? []);
+      } catch {
+        inspection = undefined;
+      }
+    }
+
+    const lower = normPath.toLowerCase();
+    const format: GameFontAsset['format'] =
+      dto.unrealClass === 'CompositeFont'
+        ? 'composite'
+        : lower.endsWith('.otf')
+          ? 'otf'
+          : lower.endsWith('.ttf')
+            ? 'ttf'
+            : lower.endsWith('.ufont')
+              ? 'ufont'
+              : 'uasset';
+
+    const isOfflineAtlas = Boolean(dto.isOfflineAtlas || dto.storageKind === 'offline_atlas');
+    const georgianCoveragePct = inspection?.valid ? inspection.overallGeorgianPct : 0;
+    const hasGeorgianGlyphs = Boolean(inspection?.valid && inspection.mkhedruliComplete);
+    const assignedId = savedAssignments[id] ?? existing?.replacementFontId;
+    const refs = dto.referencedByAssets ?? [];
+    const refCategories = Array.from(new Set(refs.map(classifyReferenceCategory)));
+
+    const asset: GameFontAsset = {
+      id,
+      projectId: params.projectId,
+      name: dto.assetName || path.basename(normPath),
+      assetName: dto.assetName || path.basename(normPath, path.extname(normPath)),
+      internalPath: normPath,
+      format,
+      sizeBytes: Number(dto.sizeBytes ?? 0),
+      usedInGame: refs.length > 0 || dto.assetCategory !== 'engine',
+      hasGeorgianGlyphs,
+      georgianCoveragePct,
+      missingCharsSample: inspection?.valid
+        ? inspection.ranges.find((r) => r.id === 'basic')?.missingChars.slice(0, 14) ?? []
+        : [],
+      replacementFontId: assignedId,
+      status: 'needs_replacement',
+      adapterNote: dto.warning || undefined,
+      inspection,
+      assetCategory: dto.assetCategory ?? (lower.startsWith('engine/') || lower.includes('/engine/') ? 'engine' : 'game'),
+      unrealClass: dto.unrealClass ?? (format === 'ttf' || format === 'otf' ? 'SFNT' : 'FontFace'),
+      storageKind: (dto.storageKind as GameFontAsset['storageKind']) ?? (format === 'ufont' ? 'ufont_container' : format === 'ttf' || format === 'otf' ? 'standalone_sfnt' : 'embedded_fontface'),
+      familyName: inspection?.valid ? inspection.familyName : undefined,
+      subfamilyName: inspection?.valid ? inspection.subfamilyName : undefined,
+      fontWeight: inspection?.metrics?.weightClass ?? 400,
+      fontStyle: inspection?.metrics?.isItalic ? 'italic' : 'normal',
+      isBold: inspection?.metrics?.isBold ?? false,
+      isItalic: inspection?.metrics?.isItalic ?? false,
+      extractionState: isOfflineAtlas ? 'unsupported' : dto.extracted || previewPath ? 'complete' : 'partial',
+      isOfflineAtlas,
+      isVariableFont: inspection?.metrics?.isVariableFont ?? false,
+      referencedByAssets: refs,
+      referencedCategories: refCategories,
+      compositeSubFaces: (dto.compositeSubFaces ?? []).map((s, idx) => ({
+        name: s,
+        isPrimary: idx === 0,
+      })),
+      extractedPreviewPath: previewPath,
+      archivePath,
+      sourceHash: dto.sourceHash || undefined,
+      rebuildValidated: existing?.rebuildValidated,
+      rebuiltOutputPath: existing?.rebuiltOutputPath,
+      lastScannedAt: scannedAt,
+    };
+
+    asset.compatibilityStatus = computeFontCompatibility(asset);
+    asset.workflowStatus = computeFontWorkflowStatus(asset, assignedId);
+    asset.status =
+      asset.compatibilityStatus === 'unsupported'
+        ? 'unsupported'
+        : assignedId
+          ? asset.rebuildValidated
+            ? 'validated'
+            : 'assigned'
+          : hasGeorgianGlyphs
+            ? 'validated'
+            : 'needs_replacement';
+
+    // Prefer entries with richer UAssetAPI / extracted preview data on collision
+    const prev = discoveredByPath.get(key);
+    if (!prev || (!prev.extractedPreviewPath && asset.extractedPreviewPath) || (prev.unrealClass === 'SFNT' && asset.unrealClass !== 'SFNT')) {
+      discoveredByPath.set(key, asset);
+    }
+  };
+
+  // 1. Loose font files & .uasset inspection via QartuUeHelper (or Node SFNT walk fallback)
+  const looseHelperRes = await runUeHelper({
+    toolsDir: params.toolsDir,
+    mode: 'inspect-fonts',
+    inputPath: gameDir,
+    outputPath: cacheDir,
+  });
+
+  if (looseHelperRes.ok && looseHelperRes.stdout.trim()) {
+    try {
+      const parsed = JSON.parse(looseHelperRes.stdout) as { fonts?: UeHelperDiscoveredFontDto[] };
+      for (const dto of parsed.fonts ?? []) {
+        sawLoose = true;
+        registerDto(dto);
+      }
+    } catch {
+      warnings.push('Unable to parse QartuUeHelper loose font inspection output.');
+    }
+  } else {
+    // Fallback loose walk for direct .ttf / .otf / .ufont files when QartuUeHelper isn't installed
+    const stack = [gameDir];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      let dirEntries: fs.Dirent[];
+      try {
+        dirEntries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const de of dirEntries) {
+        const full = path.join(cur, de.name);
+        if (de.isDirectory()) {
+          if (de.name !== 'node_modules' && !de.name.startsWith('.')) stack.push(full);
+          continue;
+        }
+        const ext = path.extname(de.name).toLowerCase();
+        if (ext !== '.ttf' && ext !== '.otf' && ext !== '.ufont') continue;
+        sawLoose = true;
+        const rel = path.relative(gameDir, full).replace(/\\/g, '/');
+        try {
+          const buf = fs.readFileSync(full);
+          let previewFile: string | null = null;
+          if (ext === '.ttf' || ext === '.otf') {
+            previewFile = assertPathInside(cacheDir, path.join(cacheDir, `${sanitizeFileBase(path.basename(rel, ext))}_${sha256Hex(Buffer.from(rel)).slice(0, 8)}${ext}`));
+            fs.writeFileSync(previewFile, buf);
+          } else {
+            const sig = findSfntOffsetNode(buf);
+            if (sig >= 0) {
+              previewFile = assertPathInside(cacheDir, path.join(cacheDir, `${sanitizeFileBase(path.basename(rel, ext))}_${sha256Hex(Buffer.from(rel)).slice(0, 8)}.ttf`));
+              fs.writeFileSync(previewFile, buf.subarray(sig));
+            }
+          }
+          registerDto({
+            path: rel,
+            assetName: path.basename(rel, ext),
+            unrealClass: ext === '.ufont' ? 'FontFace' : 'SFNT',
+            storageKind: ext === '.ufont' ? 'ufont_container' : 'standalone_sfnt',
+            assetCategory: rel.toLowerCase().startsWith('engine/') || rel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
+            sizeBytes: buf.byteLength,
+            extracted: Boolean(previewFile),
+            extractedPreviewPath: previewFile,
+            sourceHash: sha256Hex(buf),
+          });
+        } catch {
+          // ignore unreadable single font
+        }
+      }
+    }
+  }
+
+  // 2. Archive (.pak / .utoc) font discovery via QartuUeHelper CUE4Parse
+  const archiveReportPath = assertPathInside(cacheDir, path.join(cacheDir, 'archive-fonts-scan.json'));
+  const archiveHelperRes = await runUeHelper({
+    toolsDir: params.toolsDir,
+    mode: 'scan-archive-fonts',
+    inputPath: gameDir,
+    outputPath: cacheDir,
+    extraJsonPath: archiveReportPath,
+    aesKey: params.aesKey,
+  });
+
+  if (archiveHelperRes.ok && fs.existsSync(archiveReportPath)) {
+    cue4ParseUsed = true;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(archiveReportPath, 'utf-8')) as {
+        fonts?: UeHelperDiscoveredFontDto[];
+        warnings?: string[];
+      };
+      for (const dto of parsed.fonts ?? []) {
+        sawArchive = true;
+        registerDto(dto, 'CUE4Parse');
+      }
+      if (parsed.warnings?.length) warnings.push(...parsed.warnings);
+    } catch {
+      warnings.push('Failed to read archive font scan JSON produced by QartuUeHelper.');
+    }
+  } else {
+    // Fallback index scan via RePak / Retoc archive listing if QartuUeHelper didn't mount archives
+    const archiveFiles: string[] = [];
+    const stack = [gameDir];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const de of entries) {
+        const full = path.join(cur, de.name);
+        if (de.isDirectory()) stack.push(full);
+        else {
+          const ext = path.extname(de.name).toLowerCase();
+          if (ext === '.pak' || ext === '.utoc') archiveFiles.push(full);
+        }
+      }
+    }
+    for (const arch of archiveFiles.slice(0, 6)) {
+      try {
+        const listed = await listArchiveEntries(
+          arch,
+          params.toolsDir,
+          `font_scan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          undefined,
+          params.aesKey,
+        );
+        for (const item of listed.entries) {
+          const lower = item.path.toLowerCase();
+          if (
+            lower.endsWith('.ttf') ||
+            lower.endsWith('.otf') ||
+            lower.endsWith('.ufont') ||
+            (lower.endsWith('.uasset') && (lower.includes('/fonts/') || lower.includes('/font/') || lower.includes('fontface')))
+          ) {
+            sawArchive = true;
+            registerDto(
+              {
+                path: item.path,
+                assetName: path.basename(item.path, path.extname(item.path)),
+                unrealClass: lower.endsWith('.ttf') || lower.endsWith('.otf') ? 'SFNT' : 'FontFace',
+                storageKind: lower.endsWith('.ufont') ? 'ufont_container' : lower.endsWith('.ttf') || lower.endsWith('.otf') ? 'standalone_sfnt' : 'embedded_fontface',
+                assetCategory: lower.includes('/engine/') || lower.startsWith('engine/') ? 'engine' : 'game',
+                sizeBytes: item.uncompressedSizeBytes ?? item.sizeBytes ?? 0,
+                extracted: false,
+                warning: 'Indexed inside Unreal archive; install QartuUeHelper (CUE4Parse) on Windows to extract glyph preview.',
+              },
+              path.basename(arch),
+            );
+          }
+        }
+      } catch {
+        // archive might require Oodle or AES key
+      }
+    }
+  }
+
+  const fonts = Array.from(discoveredByPath.values()).sort((a, b) => {
+    if ((a.assetCategory ?? 'game') !== (b.assetCategory ?? 'game')) {
+      return (a.assetCategory ?? 'game') === 'game' ? -1 : 1;
+    }
+    return a.name.localeCompare(b.name);
+  });
+
+  params.db.saveFonts(params.projectId, fonts);
+
+  const sourceMode: GameFontScanResult['sourceMode'] =
+    sawLoose && sawArchive ? 'mixed' : sawArchive ? 'archives' : 'game_dir';
+
+  return {
+    fonts,
+    scannedAt,
+    sourceMode,
+    cue4ParseUsed,
+    warnings,
+  };
+}
+
+function findSfntOffsetNode(buf: Buffer): number {
+  for (let i = 0; i <= buf.length - 16; i += 1) {
+    const isTtf = buf[i] === 0x00 && buf[i + 1] === 0x01 && buf[i + 2] === 0x00 && buf[i + 3] === 0x00;
+    const isOtf = buf[i] === 0x4f && buf[i + 1] === 0x54 && buf[i + 2] === 0x54 && buf[i + 3] === 0x4f;
+    if (!isTtf && !isOtf) continue;
+    const numTables = (buf[i + 4] << 8) | buf[i + 5];
+    if (numTables >= 4 && numTables <= 64 && i + 12 + numTables * 16 <= buf.length) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export async function rebuildAssignedFontsForBuild(params: {
+  dataDir: string;
+  toolsDir: string;
+  stageDir: string;
+  gameDir?: string;
+  projectId: string;
+  fonts: GameFontAsset[];
+  db: QartuDatabase;
+}): Promise<{
+  replacements: FontBuildManifestEntry[];
+  warnings: string[];
+  stagedRelativeFiles: string[];
+}> {
+  const userFonts = params.db.getUserFonts(params.projectId);
+  const replacements: FontBuildManifestEntry[] = [];
+  const warnings: string[] = [];
+  const stagedRelativeFiles: string[] = [];
+
+  const assignedFonts = params.fonts.filter((f) => Boolean(f.replacementFontId));
+  if (assignedFonts.length === 0) {
+    return { replacements, warnings, stagedRelativeFiles };
+  }
+
+  for (const gFont of assignedFonts) {
+    const repId = gFont.replacementFontId!;
+    const userFont = userFonts.find((u) => u.id === repId);
+    const compat = computeFontCompatibility(gFont);
+
+    if (compat === 'unsupported' || gFont.isOfflineAtlas) {
+      const msg = `${gFont.name}: Offline/unsupported Unreal bitmap font cannot be rebuilt.`;
+      warnings.push(msg);
+      replacements.push({
+        gameFontId: gFont.id,
+        gameFontName: gFont.name,
+        originalInternalPath: gFont.internalPath,
+        originalFormat: gFont.format,
+        replacementFontId: repId,
+        replacementFontName: userFont?.name ?? repId,
+        replacementFormat: userFont?.format ?? 'curated',
+        outputRelativePath: gFont.internalPath,
+        rebuiltMethod: 'skipped_unsupported',
+        validated: false,
+        warning: msg,
+      });
+      continue;
+    }
+
+    if (!userFont || !userFont.storedPath || !fs.existsSync(userFont.storedPath)) {
+      const msg = `${gFont.name}: Replacement "${repId}" has no local .ttf/.otf file in My Fonts to package into build.`;
+      warnings.push(msg);
+      replacements.push({
+        gameFontId: gFont.id,
+        gameFontName: gFont.name,
+        originalInternalPath: gFont.internalPath,
+        originalFormat: gFont.format,
+        replacementFontId: repId,
+        replacementFontName: userFont?.name ?? repId,
+        replacementFormat: userFont?.format ?? 'curated',
+        outputRelativePath: gFont.internalPath,
+        rebuiltMethod: 'skipped_unsupported',
+        validated: false,
+        warning: msg,
+      });
+      continue;
+    }
+
+    const repBytes = fs.readFileSync(userFont.storedPath);
+    const repCheck = inspectFontBinary(repBytes);
+    if (!repCheck.valid) {
+      const msg = `${gFont.name}: Replacement font binary failed SFNT validation (${repCheck.error ?? 'corrupt'}).`;
+      warnings.push(msg);
+      replacements.push({
+        gameFontId: gFont.id,
+        gameFontName: gFont.name,
+        originalInternalPath: gFont.internalPath,
+        originalFormat: gFont.format,
+        replacementFontId: repId,
+        replacementFontName: userFont.name,
+        replacementFormat: userFont.format,
+        outputRelativePath: gFont.internalPath,
+        rebuiltMethod: 'skipped_unsupported',
+        validated: false,
+        warning: msg,
+      });
+      continue;
+    }
+
+    const cleanRel = gFont.internalPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const lowerRel = cleanRel.toLowerCase();
+
+    // Determine target relative path inside Unreal PAK stage
+    const isDirectSfnt = lowerRel.endsWith('.ttf') || lowerRel.endsWith('.otf');
+    const isUfont = lowerRel.endsWith('.ufont');
+
+    if (isDirectSfnt || isUfont) {
+      const outPath = assertPathInside(params.stageDir, path.join(params.stageDir, cleanRel));
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, repBytes);
+
+      const verify = inspectFontBinary(fs.readFileSync(outPath));
+      const validated = verify.valid;
+      if (validated) stagedRelativeFiles.push(cleanRel);
+      else warnings.push(`${gFont.name}: Re-read validation failed after staging ${cleanRel}.`);
+
+      replacements.push({
+        gameFontId: gFont.id,
+        gameFontName: gFont.name,
+        originalInternalPath: gFont.internalPath,
+        originalFormat: gFont.format,
+        replacementFontId: repId,
+        replacementFontName: userFont.name,
+        replacementFormat: userFont.format,
+        outputRelativePath: cleanRel,
+        rebuiltMethod: isUfont ? 'ufont_sfnt_replace' : 'sfnt_direct',
+        validated,
+      });
+      continue;
+    }
+
+    // For .uasset FontFace assets: write companion .ufont (and run QartuUeHelper rebuild-font when original .uasset is loose on disk)
+    const ufontRel = cleanRel.replace(/\.uasset$/i, '.ufont');
+    const outUfontPath = assertPathInside(params.stageDir, path.join(params.stageDir, ufontRel));
+    fs.mkdirSync(path.dirname(outUfontPath), { recursive: true });
+
+    const origDiskPath =
+      params.gameDir && fs.existsSync(path.join(params.gameDir, cleanRel))
+        ? path.join(params.gameDir, cleanRel)
+        : undefined;
+
+    let helperMethod: FontBuildManifestEntry['rebuiltMethod'] = 'ufont_sfnt_replace';
+    let validated = false;
+    let entryWarning: string | undefined;
+
+    if (origDiskPath) {
+      const outUassetPath = assertPathInside(params.stageDir, path.join(params.stageDir, cleanRel));
+      const helperRes = await runUeHelper({
+        toolsDir: params.toolsDir,
+        mode: 'rebuild-font',
+        inputPath: origDiskPath,
+        extraJsonPath: userFont.storedPath,
+        outputPath: outUassetPath,
+      });
+      if (helperRes.ok) {
+        try {
+          const parsed = JSON.parse(helperRes.stdout) as { validated?: boolean; method?: string; outputPath?: string };
+          validated = Boolean(parsed.validated);
+          if (parsed.method === 'uasset_fontface_rebuild') helperMethod = 'uasset_fontface_rebuild';
+          if (parsed.outputPath && fs.existsSync(parsed.outputPath)) {
+            stagedRelativeFiles.push(path.relative(params.stageDir, parsed.outputPath).replace(/\\/g, '/'));
+          }
+        } catch {
+          validated = false;
+        }
+      } else {
+        entryWarning = helperRes.error;
+      }
+    }
+
+    if (!validated) {
+      // Write validated companion .ufont payload at exact package path
+      fs.writeFileSync(outUfontPath, repBytes);
+      const verify = inspectFontBinary(fs.readFileSync(outUfontPath));
+      validated = verify.valid;
+      if (validated) {
+        stagedRelativeFiles.push(ufontRel);
+        if (!entryWarning && !origDiskPath) {
+          entryWarning = 'Rebuilt .ufont bulk SFNT payload; companion .uasset remained in base IoStore/PAK.';
+        }
+      } else {
+        warnings.push(`${gFont.name}: Companion .ufont validation failed.`);
+      }
+    }
+
+    replacements.push({
+      gameFontId: gFont.id,
+      gameFontName: gFont.name,
+      originalInternalPath: gFont.internalPath,
+      originalFormat: gFont.format,
+      replacementFontId: repId,
+      replacementFontName: userFont.name,
+      replacementFormat: userFont.format,
+      outputRelativePath: ufontRel,
+      rebuiltMethod: helperMethod,
+      validated,
+      warning: entryWarning,
+    });
+  }
+
+  return { replacements, warnings, stagedRelativeFiles };
+}

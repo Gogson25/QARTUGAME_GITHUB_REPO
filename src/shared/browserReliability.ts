@@ -10,6 +10,7 @@ import type {
   TranslationEntry,
   WorkflowStage,
 } from './types';
+import { computeFontCompatibility, diagnoseLocalizationActivation } from './localizationDiagnostics';
 
 const BROWSER_BACKUPS_KEY = 'qartugame_browser_backups_v1';
 const BROWSER_RECOVERY_KEY = 'qartugame_browser_recovery_v1';
@@ -577,29 +578,71 @@ export async function runBrowserSystemDiagnostics(params: {
       remediationEn: errs > 0 ? 'Review flagged entries using the Token Errors filter.' : 'No action needed.',
     });
 
-    const missingFonts = params.fonts.filter((f) => !f.hasGeorgianGlyphs && !f.replacementFontId).length;
+    const replaceableMissing = params.fonts.filter(
+      (f) => !f.hasGeorgianGlyphs && !f.replacementFontId && computeFontCompatibility(f) !== 'unsupported',
+    );
+    const offlineAtlasFonts = params.fonts.filter((f) => f.isOfflineAtlas || f.storageKind === 'offline_atlas');
+    const georgianEntries = params.entries.filter((e) => /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText)).length;
+    const locDiag = diagnoseLocalizationActivation({
+      project: params.project,
+      targetCulture: params.project.targetLanguage || 'ka',
+      locresBytesWritten: params.entries.length > 0 ? 128 : 0,
+      locresEntriesWritten: params.entries.length,
+      georgianEntriesCount: georgianEntries,
+    });
+
+    checks.push({
+      id: 'localization_activation',
+      category: 'build',
+      titleKa: 'ლოკალიზაციის აქტივაცია (UE .locres)',
+      titleEn: 'Localization Activation (UE .locres)',
+      status: locDiag.status === 'validated' ? 'passed' : locDiag.status === 'failed' ? 'failed' : 'warning',
+      explanationKa:
+        georgianEntries > 0
+          ? `${georgianEntries} ქართული სტრიქონი მზადაა (${locDiag.expectedLocresPath}).`
+          : 'ქართული თარგმანი ჯერ არ არის შევსებული — თამაში ორიგინალ ინგლისურს აჩვენებს.',
+      explanationEn:
+        georgianEntries > 0
+          ? `${georgianEntries} Georgian entry(ies) ready for ${locDiag.expectedLocresPath}.`
+          : '0 Georgian translations present — the game will continue showing original English text.',
+      impactKa: 'განსაზღვრავს ჩართავს თუ არა თამაში ქართულ ენას ინგლისურის ნაცვლად.',
+      impactEn: 'Determines whether the game loads Georgian text instead of original English.',
+      remediationKa: locDiag.issuesKa[0] || 'ააგეთ .locres ან ~mods _P.pak და ჩართეთ კულტურა (ka).',
+      remediationEn: locDiag.issuesEn[0] || 'Build .locres or ~mods _P.pak with target culture (ka).',
+      technicalDetail: `${locDiag.expectedLocresPath} | mount=${locDiag.pakMountPoint}`,
+    });
+
     checks.push({
       id: 'georgian_fonts',
       category: 'fonts',
       titleKa: 'ქართული ფონტების დაფარვა',
       titleEn: 'Georgian Font Glyph Coverage',
-      status: missingFonts > 0 ? 'warning' : params.fonts.length === 0 ? 'not_tested' : 'passed',
+      status:
+        replaceableMissing.length > 0 || offlineAtlasFonts.length > 0
+          ? 'warning'
+          : params.fonts.length === 0
+            ? 'not_tested'
+            : 'passed',
       explanationKa:
         params.fonts.length === 0
-          ? 'თამაშის ფონტები ჯერ არ არის იმპორტირებული.'
-          : missingFonts > 0
-            ? `${missingFonts} ფონტს სჭირდება ქართული SFNT ჩანაცვლება.`
-            : 'ყველა იმპორტირებულ ფონტს აქვს ქართული გლიფები.',
+          ? 'თამაშის ფონტები ჯერ არ არის სკანირებული/იმპორტირებული.'
+          : replaceableMissing.length > 0
+            ? `${replaceableMissing.length} ჩანაცვლებად ფონტს სჭირდება ქართული SFNT ჩანაცვლება${offlineAtlasFonts.length > 0 ? ` · ${offlineAtlasFonts.length} Offline ატლასი` : ''}.`
+            : offlineAtlasFonts.length > 0
+              ? `ყველა ჩანაცვლებადი ფონტი მზადაა · ${offlineAtlasFonts.length} Offline ატლასი საჭიროებს ხელით შემოწმებას.`
+              : 'ყველა თამაშის ფონტს აქვს ქართული გლიფები ან ჩანაცვლება მინიჭებულია.',
       explanationEn:
         params.fonts.length === 0
-          ? 'No game font assets imported yet.'
-          : missingFonts > 0
-            ? `${missingFonts} font(s) need Georgian SFNT replacement.`
-            : 'All imported font assets support Georgian glyphs.',
-      impactKa: missingFonts > 0 ? 'თამაშში ტექსტი შეიძლება გამოჩნდეს კვადრატებად.' : 'ფონტები გამართულია.',
-      impactEn: missingFonts > 0 ? 'Unreplaced fonts may render squares (□) in-game.' : 'Fonts ready for Georgian display.',
-      remediationKa: 'გახსენით Resources → Fonts და აირჩიეთ ქართული ფონტი.',
-      remediationEn: 'Assign Noto Sans Georgian in Resources → Fonts.',
+          ? 'No game font assets scanned yet.'
+          : replaceableMissing.length > 0
+            ? `${replaceableMissing.length} replaceable font(s) need Georgian SFNT replacement${offlineAtlasFonts.length > 0 ? ` (${offlineAtlasFonts.length} offline atlas excluded)` : ''}.`
+            : offlineAtlasFonts.length > 0
+              ? `Replaceable fonts covered; ${offlineAtlasFonts.length} Offline bitmap atlas(es) cannot be auto-rebuilt.`
+              : 'All compatible game font assets support Georgian glyphs or have replacements assigned.',
+      impactKa: replaceableMissing.length > 0 ? 'თამაშში ქართული ტექსტი გამოჩნდება კუბიკებად (□□□).' : 'ფონტების გლიფები გამართულია.',
+      impactEn: replaceableMissing.length > 0 ? 'Unreplaced fonts cause missing-glyph tofu boxes (□□□) in-game.' : 'Font glyphs are ready for Georgian rendering.',
+      remediationKa: 'გახსენით Resources → Fonts, ატვირთეთ .ttf/.otf „My Fonts“-ში და გაუშვით Integrate Font Into Game.',
+      remediationEn: 'Open Resources → Fonts, import .ttf/.otf into My Fonts, and run Integrate Font Into Game.',
     });
   }
 

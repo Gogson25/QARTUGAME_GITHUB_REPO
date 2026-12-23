@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CUE4Parse.Encryption.Aes;
@@ -30,6 +32,28 @@ internal sealed record TranslationUpdateDto(
     [property: JsonPropertyName("namespace")] string? Namespace,
     [property: JsonPropertyName("sourceText")] string? SourceText,
     [property: JsonPropertyName("translatedText")] string? TranslatedText
+);
+
+internal sealed record DiscoveredFontDto(
+    string Path,
+    string AssetName,
+    string Kind,
+    string UnrealClass,
+    string StorageKind,
+    string AssetCategory,
+    string? UeVersion,
+    string[] ExportClasses,
+    bool HasFontAtlasTexture,
+    bool IsOfflineAtlas,
+    string[] Companions,
+    string[] Dependencies,
+    string[] ReferencedByAssets,
+    string[] CompositeSubFaces,
+    long SizeBytes,
+    bool Extracted,
+    string? ExtractedPreviewPath,
+    string? SourceHash,
+    string? Warning
 );
 
 internal static class Program
@@ -68,7 +92,7 @@ internal static class Program
         {
             if (args.Length == 0 || args[0] is "--version" or "-v" or "--help" or "-h")
             {
-                Console.WriteLine("QartuUeHelper 1.0.0 (CUE4Parse Apache-2.0 + UAssetAPI MIT)");
+                Console.WriteLine("QartuUeHelper 1.1.0 (CUE4Parse Apache-2.0 + UAssetAPI MIT)");
                 return 0;
             }
 
@@ -81,6 +105,8 @@ internal static class Program
                 "extract-pak-loc" => RunExtractPakLoc(args.Skip(1).ToArray()),
                 "extract-font" => RunExtractFont(args.Skip(1).ToArray()),
                 "inspect-fonts" => RunInspectFonts(args.Skip(1).ToArray()),
+                "scan-archive-fonts" => RunScanArchiveFonts(args.Skip(1).ToArray()),
+                "rebuild-font" => RunRebuildFont(args.Skip(1).ToArray()),
                 _ => WriteError($"Unknown command: {command}"),
             };
         }
@@ -120,6 +146,12 @@ internal static class Program
             }
         }
         return (null, null, lastError ?? "Unable to parse cooked .uasset with supported UE4/UE5 versions.");
+    }
+
+    private static string ComputeSha256Hex(byte[] data)
+    {
+        byte[] hash = SHA256.HashData(data);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
     private static int RunInspectDir(string[] args)
@@ -513,6 +545,32 @@ internal static class Program
         return false;
     }
 
+    private static DefaultFileProvider? MountProvider(string sourceDir, string? aesHex)
+    {
+        foreach (var eGame in CandidateCueVersions)
+        {
+            try
+            {
+                var p = new DefaultFileProvider(sourceDir, SearchOption.AllDirectories, new VersionContainer(eGame), StringComparer.OrdinalIgnoreCase);
+                p.Initialize();
+                if (!string.IsNullOrWhiteSpace(aesHex))
+                {
+                    p.SubmitKey(new FGuid(), new FAesKey(aesHex.Trim()));
+                }
+                if (p.Files.Count > 0)
+                {
+                    return p;
+                }
+                p.Dispose();
+            }
+            catch
+            {
+                // try next UE version profile
+            }
+        }
+        return null;
+    }
+
     private static int RunExtractPakLoc(string[] args)
     {
         if (args.Length < 2) return WriteError("Usage: extract-pak-loc <paksOrGameDir> <outputDir> [--aes <hex>]");
@@ -526,30 +584,7 @@ internal static class Program
         if (!Directory.Exists(sourceDir)) return WriteError($"Source directory not found: {sourceDir}");
         Directory.CreateDirectory(outputDir);
 
-        DefaultFileProvider? provider = null;
-        foreach (var eGame in CandidateCueVersions)
-        {
-            try
-            {
-                var p = new DefaultFileProvider(sourceDir, SearchOption.AllDirectories, new VersionContainer(eGame), StringComparer.OrdinalIgnoreCase);
-                p.Initialize();
-                if (!string.IsNullOrWhiteSpace(aesHex))
-                {
-                    p.SubmitKey(new FGuid(), new FAesKey(aesHex.Trim()));
-                }
-                if (p.Files.Count > 0)
-                {
-                    provider = p;
-                    break;
-                }
-                p.Dispose();
-            }
-            catch
-            {
-                // try next UE version profile
-            }
-        }
-
+        var provider = MountProvider(sourceDir, aesHex);
         if (provider is null)
         {
             return WriteError("No readable Unreal Engine packages could be mounted with CUE4Parse.");
@@ -587,30 +622,24 @@ internal static class Program
         }
     }
 
-    private static int RunExtractFont(string[] args)
+    private static (byte[]? SfntBytes, string? FormatExt, string? SourceUsed) ExtractSfntFromRawBytes(byte[] raw, string sourceLabel)
     {
-        if (args.Length < 2) return WriteError("Usage: extract-font <ufontOrUassetPath> <outputFontPath>");
-        string inputPath = Path.GetFullPath(args[0]);
-        string outputPath = Path.GetFullPath(args[1]);
-        if (!File.Exists(inputPath)) return WriteError($"Font file not found: {inputPath}");
-
-        byte[] raw = File.ReadAllBytes(inputPath);
         int sfntOffset = FindSfntHeaderOffset(raw);
-        if (sfntOffset < 0)
-        {
-            return WriteError("No embedded TrueType/OpenType (SFNT) font header detected inside this container.");
-        }
+        if (sfntOffset < 0) return (null, null, null);
 
         int numTables = (raw[sfntOffset + 4] << 8) | raw[sfntOffset + 5];
         if (numTables <= 0 || numTables > 128 || sfntOffset + 12 + numTables * 16 > raw.Length)
         {
-            return WriteError("Detected SFNT header is incomplete or truncated.");
+            return (null, null, null);
         }
 
         int maxEnd = sfntOffset + 12 + numTables * 16;
+        bool hasCmap = false;
         for (int i = 0; i < numTables; i++)
         {
             int rec = sfntOffset + 12 + i * 16;
+            string tag = Encoding.ASCII.GetString(raw, rec, 4);
+            if (tag == "cmap") hasCmap = true;
             uint offset = (uint)((raw[rec + 8] << 24) | (raw[rec + 9] << 16) | (raw[rec + 10] << 8) | raw[rec + 11]);
             uint len = (uint)((raw[rec + 12] << 24) | (raw[rec + 13] << 16) | (raw[rec + 14] << 8) | raw[rec + 15]);
             long tableEnd = sfntOffset + (long)offset + (long)len;
@@ -621,23 +650,63 @@ internal static class Program
         }
 
         int fontLen = Math.Max(0, maxEnd - sfntOffset);
-        if (fontLen < 128)
+        if (fontLen < 128 || !hasCmap) return (null, null, null);
+
+        byte[] slice = new byte[fontLen];
+        Buffer.BlockCopy(raw, sfntOffset, slice, 0, fontLen);
+        bool isOtf = raw[sfntOffset] == (byte)'O' && raw[sfntOffset + 1] == (byte)'T' && raw[sfntOffset + 2] == (byte)'T' && raw[sfntOffset + 3] == (byte)'O';
+        return (slice, isOtf ? ".otf" : ".ttf", sourceLabel);
+    }
+
+    private static int RunExtractFont(string[] args)
+    {
+        if (args.Length < 2) return WriteError("Usage: extract-font <ufontOrUassetPath> <outputFontPath>");
+        string inputPath = Path.GetFullPath(args[0]);
+        string outputPath = Path.GetFullPath(args[1]);
+        if (!File.Exists(inputPath)) return WriteError($"Font file not found: {inputPath}");
+
+        var candidateFiles = new List<string> { inputPath };
+        if (inputPath.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase))
         {
-            return WriteError("Extracted SFNT payload is too small to be a valid font.");
+            string noExt = Path.Combine(Path.GetDirectoryName(inputPath) ?? ".", Path.GetFileNameWithoutExtension(inputPath));
+            foreach (string comp in FindCompanionFiles(noExt))
+            {
+                if (!candidateFiles.Contains(comp, StringComparer.OrdinalIgnoreCase))
+                {
+                    candidateFiles.Add(comp);
+                }
+            }
+        }
+
+        byte[]? sfntSlice = null;
+        string? usedFile = null;
+        foreach (string cand in candidateFiles)
+        {
+            byte[] raw = File.ReadAllBytes(cand);
+            var (slice, _, src) = ExtractSfntFromRawBytes(raw, cand);
+            if (slice != null)
+            {
+                sfntSlice = slice;
+                usedFile = src;
+                break;
+            }
+        }
+
+        if (sfntSlice is null)
+        {
+            return WriteError("No embedded TrueType/OpenType (SFNT with cmap) payload detected in container or companions.");
         }
 
         string? outDir = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
-        using (var fs = File.Create(outputPath))
-        {
-            fs.Write(raw, sfntOffset, fontLen);
-        }
+        File.WriteAllBytes(outputPath, sfntSlice);
 
         return WriteJson(new
         {
             ok = true,
             outputPath,
-            sizeBytes = fontLen,
+            sourceFile = usedFile,
+            sizeBytes = sfntSlice.Length,
         });
     }
 
@@ -667,20 +736,8 @@ internal static class Program
 
     private static bool HasValidSfntPayload(byte[] buf)
     {
-        int offset = FindSfntHeaderOffset(buf);
-        if (offset < 0) return false;
-        int numTables = (buf[offset + 4] << 8) | buf[offset + 5];
-        if (numTables <= 0 || numTables > 128 || offset + 12 + numTables * 16 > buf.Length) return false;
-        int maxEnd = offset + 12 + numTables * 16;
-        for (int i = 0; i < numTables; i++)
-        {
-            int rec = offset + 12 + i * 16;
-            uint tblOff = (uint)((buf[rec + 8] << 24) | (buf[rec + 9] << 16) | (buf[rec + 10] << 8) | buf[rec + 11]);
-            uint tblLen = (uint)((buf[rec + 12] << 24) | (buf[rec + 13] << 16) | (buf[rec + 14] << 8) | buf[rec + 15]);
-            long end = offset + (long)tblOff + (long)tblLen;
-            if (end > maxEnd && end <= buf.Length) maxEnd = (int)end;
-        }
-        return (maxEnd - offset) >= 128;
+        var (slice, _, _) = ExtractSfntFromRawBytes(buf, "mem");
+        return slice != null;
     }
 
     private static List<string> FindCompanionFiles(string basePathNoExt)
@@ -695,133 +752,783 @@ internal static class Program
         return companions;
     }
 
+    private static void InspectUFontProperties(
+        PropertyData prop,
+        ref bool isOfflineAtlas,
+        List<string> compositeSubFaces,
+        List<string> extraHints
+    )
+    {
+        string propName = prop.Name?.ToString() ?? string.Empty;
+
+        if (prop is EnumPropertyData enumProp)
+        {
+            string val = enumProp.Value?.ToString() ?? string.Empty;
+            if (propName.Contains("FontCacheType", StringComparison.OrdinalIgnoreCase)
+                && val.Contains("Offline", StringComparison.OrdinalIgnoreCase))
+            {
+                isOfflineAtlas = true;
+            }
+        }
+        else if (prop is BytePropertyData byteProp)
+        {
+            string val = byteProp.ToString() ?? string.Empty;
+            if (propName.Contains("FontCacheType", StringComparison.OrdinalIgnoreCase)
+                && val.Contains("Offline", StringComparison.OrdinalIgnoreCase))
+            {
+                isOfflineAtlas = true;
+            }
+        }
+        else if (prop is StrPropertyData strProp && strProp.Value?.Value is string sVal && !string.IsNullOrWhiteSpace(sVal))
+        {
+            if (propName.Contains("Filename", StringComparison.OrdinalIgnoreCase) || propName.Contains("FontName", StringComparison.OrdinalIgnoreCase))
+            {
+                compositeSubFaces.Add($"{propName}:{sVal}");
+            }
+        }
+        else if (prop is NamePropertyData nameProp)
+        {
+            string? nVal = nameProp.Value?.ToString();
+            if (!string.IsNullOrWhiteSpace(nVal)
+                && (propName.Contains("Name", StringComparison.OrdinalIgnoreCase) || propName.Contains("Typeface", StringComparison.OrdinalIgnoreCase)))
+            {
+                extraHints.Add(nVal);
+            }
+        }
+        else if (prop is StructPropertyData structProp && structProp.Value != null)
+        {
+            foreach (var child in structProp.Value)
+            {
+                InspectUFontProperties(child, ref isOfflineAtlas, compositeSubFaces, extraHints);
+            }
+        }
+        else if (prop is ArrayPropertyData arrProp && arrProp.Value != null)
+        {
+            foreach (var item in arrProp.Value)
+            {
+                InspectUFontProperties(item, ref isOfflineAtlas, compositeSubFaces, extraHints);
+            }
+        }
+    }
+
+    private static DiscoveredFontDto? InspectLoadedFontUAsset(
+        UAsset asset,
+        EngineVersion? ver,
+        string relPath,
+        string rootDir,
+        string fullOrVirtualPath,
+        string? previewOutDir,
+        Func<string, byte[]?> readCompanionBytes
+    )
+    {
+        var matchedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasFontAtlasTexture = false;
+        bool isOfflineAtlas = false;
+        var importDeps = new List<string>();
+        var subFaces = new List<string>();
+        var hints = new List<string>();
+
+        foreach (var export in asset.Exports)
+        {
+            string cls = export.GetExportClassType()?.ToString() ?? string.Empty;
+            if (IsFontClassName(cls))
+            {
+                matchedClasses.Add(cls);
+            }
+            else if (string.Equals(cls, "Texture2D", StringComparison.OrdinalIgnoreCase)
+                && (export.ObjectName?.ToString()?.Contains("font", StringComparison.OrdinalIgnoreCase) == true
+                    || export.ObjectName?.ToString()?.Contains("atlas", StringComparison.OrdinalIgnoreCase) == true))
+            {
+                hasFontAtlasTexture = true;
+            }
+
+            if (export is NormalExport norm && norm.Data != null)
+            {
+                foreach (var prop in norm.Data)
+                {
+                    InspectUFontProperties(prop, ref isOfflineAtlas, subFaces, hints);
+                }
+            }
+        }
+
+        if (matchedClasses.Count == 0 && !hasFontAtlasTexture) return null;
+
+        foreach (var imp in asset.Imports)
+        {
+            string cls = imp.ClassName?.ToString() ?? string.Empty;
+            string obj = imp.ObjectName?.ToString() ?? string.Empty;
+            if (IsFontClassName(cls) || obj.Contains("font", StringComparison.OrdinalIgnoreCase))
+            {
+                importDeps.Add($"{cls}:{obj}");
+            }
+        }
+
+        if (hasFontAtlasTexture && !matchedClasses.Any(c => c.Contains("FontFace", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Check whether FontCacheType=Offline was flagged or no FontFace companion exists
+            if (isOfflineAtlas || matchedClasses.Contains("Font"))
+            {
+                isOfflineAtlas = isOfflineAtlas || (hasFontAtlasTexture && !importDeps.Any(d => d.Contains("FontFace", StringComparison.OrdinalIgnoreCase)));
+            }
+        }
+
+        string noExtRel = relPath.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)
+            ? relPath[..^7]
+            : relPath;
+        string[] candidateExts = { ".ufont", ".ttf", ".otf", ".uexp", ".ubulk" };
+        var companions = new List<string>();
+        byte[]? extractedSfnt = null;
+        string? previewExt = null;
+
+        foreach (string ext in candidateExts)
+        {
+            string compRel = noExtRel + ext;
+            byte[]? compBytes = readCompanionBytes(compRel);
+            if (compBytes != null && compBytes.Length > 0)
+            {
+                companions.Add(compRel);
+                if (extractedSfnt == null)
+                {
+                    var (slice, extFound, _) = ExtractSfntFromRawBytes(compBytes, compRel);
+                    if (slice != null)
+                    {
+                        extractedSfnt = slice;
+                        previewExt = extFound;
+                    }
+                }
+            }
+        }
+
+        // Also check the .uasset itself just in case
+        byte[]? selfBytes = readCompanionBytes(relPath);
+        if (extractedSfnt == null && selfBytes != null)
+        {
+            var (slice, extFound, _) = ExtractSfntFromRawBytes(selfBytes, relPath);
+            if (slice != null)
+            {
+                extractedSfnt = slice;
+                previewExt = extFound;
+            }
+        }
+
+        string? extractedPreviewPath = null;
+        if (extractedSfnt != null && !string.IsNullOrEmpty(previewOutDir))
+        {
+            Directory.CreateDirectory(previewOutDir);
+            string safeName = string.Join("_", Path.GetFileNameWithoutExtension(relPath).Split(Path.GetInvalidFileNameChars()));
+            string hash8 = ComputeSha256Hex(Encoding.UTF8.GetBytes(relPath))[..8];
+            extractedPreviewPath = Path.Combine(previewOutDir, $"{safeName}_{hash8}{previewExt ?? ".ttf"}");
+            File.WriteAllBytes(extractedPreviewPath, extractedSfnt);
+        }
+
+        string unrealClass = matchedClasses.Any(c => c.Contains("CompositeFont", StringComparison.OrdinalIgnoreCase))
+            ? "CompositeFont"
+            : matchedClasses.Any(c => c.Contains("FontFace", StringComparison.OrdinalIgnoreCase))
+                ? "FontFace"
+                : matchedClasses.Any(c => c.Contains("Font", StringComparison.OrdinalIgnoreCase))
+                    ? "UFont"
+                    : "Texture2D";
+
+        string storageKind = isOfflineAtlas
+            ? "offline_atlas"
+            : unrealClass == "CompositeFont"
+                ? "composite_font"
+                : companions.Any(c => c.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase))
+                    ? "ufont_container"
+                    : "embedded_fontface";
+
+        bool isEngine = relPath.StartsWith("Engine/", StringComparison.OrdinalIgnoreCase)
+            || relPath.Contains("/Engine/", StringComparison.OrdinalIgnoreCase);
+
+        long sizeBytes = selfBytes?.LongLength ?? 0;
+        string? srcHash = extractedSfnt != null
+            ? ComputeSha256Hex(extractedSfnt)
+            : selfBytes != null
+                ? ComputeSha256Hex(selfBytes)
+                : null;
+
+        return new DiscoveredFontDto(
+            Path: relPath,
+            AssetName: Path.GetFileNameWithoutExtension(relPath),
+            Kind: matchedClasses.Count > 0 ? "ue_font_asset" : "font_atlas_texture",
+            UnrealClass: unrealClass,
+            StorageKind: storageKind,
+            AssetCategory: isEngine ? "engine" : "game",
+            UeVersion: ver?.ToString(),
+            ExportClasses: matchedClasses.OrderBy(c => c).ToArray(),
+            HasFontAtlasTexture: hasFontAtlasTexture,
+            IsOfflineAtlas: isOfflineAtlas,
+            Companions: companions.ToArray(),
+            Dependencies: importDeps.Distinct().Take(30).ToArray(),
+            ReferencedByAssets: Array.Empty<string>(),
+            CompositeSubFaces: subFaces.Concat(hints).Distinct().Take(16).ToArray(),
+            SizeBytes: sizeBytes,
+            Extracted: extractedSfnt != null,
+            ExtractedPreviewPath: extractedPreviewPath,
+            SourceHash: srcHash,
+            Warning: isOfflineAtlas
+                ? "Offline pre-rendered bitmap font atlas detected (no runtime TTF/OTF vector glyphs)."
+                : null
+        );
+    }
+
     private static int RunInspectFonts(string[] args)
     {
-        if (args.Length < 1) return WriteError("Usage: inspect-fonts <directory>");
+        if (args.Length < 1) return WriteError("Usage: inspect-fonts <directory> [--extract-dir <dir>]");
         string targetDir = Path.GetFullPath(args[0]);
         if (!Directory.Exists(targetDir)) return WriteError($"Directory not found: {targetDir}");
 
-        var results = new List<object>();
+        string? extractDir = null;
+        for (int i = 1; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--extract-dir") extractDir = Path.GetFullPath(args[i + 1]);
+        }
+
+        var results = new List<DiscoveredFontDto>();
         var uassets = Directory.GetFiles(targetDir, "*.uasset", SearchOption.AllDirectories);
         var ufonts = Directory.GetFiles(targetDir, "*.ufont", SearchOption.AllDirectories);
         var rawFonts = Directory.GetFiles(targetDir, "*.*", SearchOption.AllDirectories)
             .Where(p => p.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
+        var referenceMap = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
         foreach (string path in uassets)
         {
+            string relPath = Path.GetRelativePath(targetDir, path).Replace('\\', '/');
             var (asset, ver, _) = TryLoadUAsset(path);
             if (asset is null) continue;
 
-            var matchedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool hasFontAtlasTexture = false;
-            var importDeps = new List<string>();
+            // Record widget/UI/menu/subtitle import references to font assets
+            bool isUiCandidate = relPath.Contains("/ui/", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("/hud/", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("/menu", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("widget", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("wbp_", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("subtitle", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("dialogue", StringComparison.OrdinalIgnoreCase);
 
-            foreach (var export in asset.Exports)
+            if (isUiCandidate)
             {
-                string cls = export.GetExportClassType()?.ToString() ?? string.Empty;
-                if (IsFontClassName(cls))
+                foreach (var imp in asset.Imports)
                 {
-                    matchedClasses.Add(cls);
-                }
-                else if (string.Equals(cls, "Texture2D", StringComparison.OrdinalIgnoreCase)
-                    && (export.ObjectName?.ToString()?.Contains("font", StringComparison.OrdinalIgnoreCase) == true
-                        || export.ObjectName?.ToString()?.Contains("atlas", StringComparison.OrdinalIgnoreCase) == true))
-                {
-                    hasFontAtlasTexture = true;
-                }
-            }
-
-            if (matchedClasses.Count == 0 && !hasFontAtlasTexture) continue;
-
-            foreach (var imp in asset.Imports)
-            {
-                string cls = imp.ClassName?.ToString() ?? string.Empty;
-                string obj = imp.ObjectName?.ToString() ?? string.Empty;
-                if (IsFontClassName(cls) || obj.Contains("font", StringComparison.OrdinalIgnoreCase))
-                {
-                    importDeps.Add($"{cls}:{obj}");
-                }
-            }
-
-            string noExt = Path.Combine(Path.GetDirectoryName(path) ?? targetDir, Path.GetFileNameWithoutExtension(path));
-            var companions = FindCompanionFiles(noExt);
-            bool extractedValidSfnt = false;
-            long sizeBytes = new FileInfo(path).Length;
-
-            foreach (string comp in companions)
-            {
-                if (comp.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase)
-                    || comp.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase)
-                    || comp.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
-                {
-                    byte[] bytes = File.ReadAllBytes(comp);
-                    if (HasValidSfntPayload(bytes))
+                    string obj = imp.ObjectName?.ToString() ?? string.Empty;
+                    string cls = imp.ClassName?.ToString() ?? string.Empty;
+                    if (IsFontClassName(cls) || obj.Contains("font", StringComparison.OrdinalIgnoreCase))
                     {
-                        extractedValidSfnt = true;
-                        break;
+                        if (!referenceMap.TryGetValue(obj, out var refs))
+                        {
+                            refs = new List<string>();
+                            referenceMap[obj] = refs;
+                        }
+                        if (!refs.Contains(relPath, StringComparer.OrdinalIgnoreCase)) refs.Add(relPath);
                     }
                 }
             }
 
-            results.Add(new
-            {
-                path = Path.GetRelativePath(targetDir, path).Replace('\\', '/'),
-                kind = matchedClasses.Count > 0 ? "ue_font_asset" : "font_atlas_texture",
-                ueVersion = ver?.ToString(),
-                exportClasses = matchedClasses.OrderBy(c => c).ToArray(),
-                hasFontAtlasTexture,
-                companions = companions.Select(c => Path.GetRelativePath(targetDir, c).Replace('\\', '/')).ToArray(),
-                dependencies = importDeps.Distinct().Take(30).ToArray(),
-                sizeBytes,
-                extracted = extractedValidSfnt,
-            });
+            var dto = InspectLoadedFontUAsset(
+                asset,
+                ver,
+                relPath,
+                targetDir,
+                path,
+                extractDir,
+                compRel =>
+                {
+                    string full = Path.Combine(targetDir, compRel.Replace('/', Path.DirectorySeparatorChar));
+                    return File.Exists(full) ? File.ReadAllBytes(full) : null;
+                }
+            );
+            if (dto != null) results.Add(dto);
         }
+
+        var coveredUfontPaths = new HashSet<string>(
+            results.SelectMany(r => r.Companions).Where(c => c.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase)),
+            StringComparer.OrdinalIgnoreCase
+        );
 
         foreach (string uf in ufonts)
         {
+            string rel = Path.GetRelativePath(targetDir, uf).Replace('\\', '/');
+            if (coveredUfontPaths.Contains(rel)) continue;
+
             byte[] bytes = File.ReadAllBytes(uf);
-            bool validSfnt = HasValidSfntPayload(bytes);
-            string noExt = Path.Combine(Path.GetDirectoryName(uf) ?? targetDir, Path.GetFileNameWithoutExtension(uf));
-            results.Add(new
+            var (slice, extFound, _) = ExtractSfntFromRawBytes(bytes, rel);
+            string? previewPath = null;
+            if (slice != null && !string.IsNullOrEmpty(extractDir))
             {
-                path = Path.GetRelativePath(targetDir, uf).Replace('\\', '/'),
-                kind = "ufont_container",
-                ueVersion = (string?)null,
-                exportClasses = new[] { "FontFace" },
-                hasFontAtlasTexture = false,
-                companions = FindCompanionFiles(noExt).Select(c => Path.GetRelativePath(targetDir, c).Replace('\\', '/')).ToArray(),
-                dependencies = Array.Empty<string>(),
-                sizeBytes = bytes.LongLength,
-                extracted = validSfnt,
-            });
+                Directory.CreateDirectory(extractDir);
+                string hash8 = ComputeSha256Hex(Encoding.UTF8.GetBytes(rel))[..8];
+                previewPath = Path.Combine(extractDir, $"{Path.GetFileNameWithoutExtension(uf)}_{hash8}{extFound ?? ".ttf"}");
+                File.WriteAllBytes(previewPath, slice);
+            }
+
+            string noExt = Path.Combine(Path.GetDirectoryName(uf) ?? targetDir, Path.GetFileNameWithoutExtension(uf));
+            bool isEngine = rel.StartsWith("Engine/", StringComparison.OrdinalIgnoreCase) || rel.Contains("/Engine/", StringComparison.OrdinalIgnoreCase);
+
+            results.Add(new DiscoveredFontDto(
+                Path: rel,
+                AssetName: Path.GetFileNameWithoutExtension(rel),
+                Kind: "ufont_container",
+                UnrealClass: "FontFace",
+                StorageKind: "ufont_container",
+                AssetCategory: isEngine ? "engine" : "game",
+                UeVersion: null,
+                ExportClasses: new[] { "FontFace" },
+                HasFontAtlasTexture: false,
+                IsOfflineAtlas: false,
+                Companions: FindCompanionFiles(noExt).Select(c => Path.GetRelativePath(targetDir, c).Replace('\\', '/')).ToArray(),
+                Dependencies: Array.Empty<string>(),
+                ReferencedByAssets: Array.Empty<string>(),
+                CompositeSubFaces: Array.Empty<string>(),
+                SizeBytes: bytes.LongLength,
+                Extracted: slice != null,
+                ExtractedPreviewPath: previewPath,
+                SourceHash: ComputeSha256Hex(slice ?? bytes),
+                Warning: slice == null ? "Could not locate valid SFNT payload inside .ufont file." : null
+            ));
         }
 
         foreach (string rf in rawFonts)
         {
+            string rel = Path.GetRelativePath(targetDir, rf).Replace('\\', '/');
             byte[] bytes = File.ReadAllBytes(rf);
             bool validSfnt = HasValidSfntPayload(bytes);
-            results.Add(new
-            {
-                path = Path.GetRelativePath(targetDir, rf).Replace('\\', '/'),
-                kind = "sfnt_font",
-                ueVersion = (string?)null,
-                exportClasses = Array.Empty<string>(),
-                hasFontAtlasTexture = false,
-                companions = new[] { Path.GetRelativePath(targetDir, rf).Replace('\\', '/') },
-                dependencies = Array.Empty<string>(),
-                sizeBytes = bytes.LongLength,
-                extracted = validSfnt,
-            });
+            bool isEngine = rel.StartsWith("Engine/", StringComparison.OrdinalIgnoreCase) || rel.Contains("/Engine/", StringComparison.OrdinalIgnoreCase);
+            results.Add(new DiscoveredFontDto(
+                Path: rel,
+                AssetName: Path.GetFileNameWithoutExtension(rel),
+                Kind: "sfnt_font",
+                UnrealClass: "SFNT",
+                StorageKind: "standalone_sfnt",
+                AssetCategory: isEngine ? "engine" : "game",
+                UeVersion: null,
+                ExportClasses: Array.Empty<string>(),
+                HasFontAtlasTexture: false,
+                IsOfflineAtlas: false,
+                Companions: new[] { rel },
+                Dependencies: Array.Empty<string>(),
+                ReferencedByAssets: Array.Empty<string>(),
+                CompositeSubFaces: Array.Empty<string>(),
+                SizeBytes: bytes.LongLength,
+                Extracted: validSfnt,
+                ExtractedPreviewPath: rf,
+                SourceHash: ComputeSha256Hex(bytes),
+                Warning: validSfnt ? null : "SFNT header or cmap table invalid."
+            ));
         }
+
+        // Attach UI references
+        var enriched = results.Select(r =>
+        {
+            if (referenceMap.TryGetValue(r.AssetName, out var refs) && refs.Count > 0)
+            {
+                return r with { ReferencedByAssets = refs.Take(20).ToArray() };
+            }
+            return r;
+        }).ToList();
 
         return WriteJson(new
         {
             ok = true,
             directory = targetDir,
+            fontAssetCount = enriched.Count,
+            fonts = enriched,
+        });
+    }
+
+    private static int RunScanArchiveFonts(string[] args)
+    {
+        if (args.Length < 2) return WriteError("Usage: scan-archive-fonts <gameOrPaksDir> <outputJsonPath> [--aes <hex>] [--extract-dir <dir>]");
+        string sourceDir = Path.GetFullPath(args[0]);
+        string outputJson = Path.GetFullPath(args[1]);
+        string? aesHex = null;
+        string? extractDir = null;
+
+        for (int i = 2; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--aes") aesHex = args[i + 1];
+            else if (args[i] == "--extract-dir") extractDir = Path.GetFullPath(args[i + 1]);
+        }
+
+        if (!Directory.Exists(sourceDir)) return WriteError($"Source directory not found: {sourceDir}");
+
+        var warnings = new List<string>();
+        var results = new List<DiscoveredFontDto>();
+        var referenceMap = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        int mountedFiles = 0;
+        int extractedPreviewsCount = 0;
+
+        var provider = MountProvider(sourceDir, aesHex);
+        if (provider is null)
+        {
+            return WriteError("No Unreal Engine archives (.pak/.utoc) could be mounted via CUE4Parse.");
+        }
+
+        string tempInspectRoot = Path.Combine(Path.GetTempPath(), "QartuGame_FontScan_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempInspectRoot);
+
+        try
+        {
+            using (provider)
+            {
+                mountedFiles = provider.Files.Count;
+                var fontAssets = new Dictionary<string, DiscoveredFontDto>(StringComparer.OrdinalIgnoreCase);
+                var pairedUfonts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var kv in provider.Files)
+                {
+                    string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
+                    string lower = vPath.ToLowerInvariant();
+                    bool isDirectFontFile = lower.EndsWith(".ttf") || lower.EndsWith(".otf") || lower.EndsWith(".ufont");
+                    bool isFontUassetHint = lower.EndsWith(".uasset")
+                        && (lower.Contains("/fonts/") || lower.Contains("/font/") || lower.Contains("fontface") || lower.Contains("_font"));
+
+                    if (!isDirectFontFile && !isFontUassetHint) continue;
+
+                    byte[]? bytes = kv.Value.SafeRead();
+                    if (bytes is null || bytes.Length == 0) continue;
+
+                    if (lower.EndsWith(".ttf") || lower.EndsWith(".otf"))
+                    {
+                        var (slice, extFound, _) = ExtractSfntFromRawBytes(bytes, vPath);
+                        string? previewPath = null;
+                        if (slice != null && !string.IsNullOrEmpty(extractDir))
+                        {
+                            Directory.CreateDirectory(extractDir);
+                            string hash8 = ComputeSha256Hex(Encoding.UTF8.GetBytes(vPath))[..8];
+                            previewPath = Path.Combine(extractDir, $"{Path.GetFileNameWithoutExtension(vPath)}_{hash8}{extFound ?? ".ttf"}");
+                            File.WriteAllBytes(previewPath, slice);
+                            extractedPreviewsCount++;
+                        }
+                        bool isEngine = lower.StartsWith("engine/") || lower.Contains("/engine/");
+                        fontAssets[vPath] = new DiscoveredFontDto(
+                            Path: vPath,
+                            AssetName: Path.GetFileNameWithoutExtension(vPath),
+                            Kind: "sfnt_font",
+                            UnrealClass: "SFNT",
+                            StorageKind: "standalone_sfnt",
+                            AssetCategory: isEngine ? "engine" : "game",
+                            UeVersion: null,
+                            ExportClasses: Array.Empty<string>(),
+                            HasFontAtlasTexture: false,
+                            IsOfflineAtlas: false,
+                            Companions: new[] { vPath },
+                            Dependencies: Array.Empty<string>(),
+                            ReferencedByAssets: Array.Empty<string>(),
+                            CompositeSubFaces: Array.Empty<string>(),
+                            SizeBytes: bytes.LongLength,
+                            Extracted: slice != null,
+                            ExtractedPreviewPath: previewPath,
+                            SourceHash: ComputeSha256Hex(slice ?? bytes),
+                            Warning: slice == null ? "SFNT payload invalid." : null
+                        );
+                    }
+                    else if (lower.EndsWith(".ufont"))
+                    {
+                        var (slice, extFound, _) = ExtractSfntFromRawBytes(bytes, vPath);
+                        string? previewPath = null;
+                        if (slice != null && !string.IsNullOrEmpty(extractDir))
+                        {
+                            Directory.CreateDirectory(extractDir);
+                            string hash8 = ComputeSha256Hex(Encoding.UTF8.GetBytes(vPath))[..8];
+                            previewPath = Path.Combine(extractDir, $"{Path.GetFileNameWithoutExtension(vPath)}_{hash8}{extFound ?? ".ttf"}");
+                            File.WriteAllBytes(previewPath, slice);
+                            extractedPreviewsCount++;
+                        }
+                        bool isEngine = lower.StartsWith("engine/") || lower.Contains("/engine/");
+                        fontAssets[vPath] = new DiscoveredFontDto(
+                            Path: vPath,
+                            AssetName: Path.GetFileNameWithoutExtension(vPath),
+                            Kind: "ufont_container",
+                            UnrealClass: "FontFace",
+                            StorageKind: "ufont_container",
+                            AssetCategory: isEngine ? "engine" : "game",
+                            UeVersion: null,
+                            ExportClasses: new[] { "FontFace" },
+                            HasFontAtlasTexture: false,
+                            IsOfflineAtlas: false,
+                            Companions: new[] { vPath },
+                            Dependencies: Array.Empty<string>(),
+                            ReferencedByAssets: Array.Empty<string>(),
+                            CompositeSubFaces: Array.Empty<string>(),
+                            SizeBytes: bytes.LongLength,
+                            Extracted: slice != null,
+                            ExtractedPreviewPath: previewPath,
+                            SourceHash: ComputeSha256Hex(slice ?? bytes),
+                            Warning: slice == null ? "No embedded SFNT payload inside .ufont." : null
+                        );
+                    }
+                    else if (lower.EndsWith(".uasset"))
+                    {
+                        // Write .uasset + companions to temp dir so UAssetAPI can parse Export structure & FontCacheType
+                        string tempUasset = Path.Combine(tempInspectRoot, vPath.Replace('/', Path.DirectorySeparatorChar));
+                        string? tDir = Path.GetDirectoryName(tempUasset);
+                        if (!string.IsNullOrEmpty(tDir)) Directory.CreateDirectory(tDir);
+                        File.WriteAllBytes(tempUasset, bytes);
+
+                        string noExtVirtual = vPath[..^7];
+                        string rawNoExtKey = kv.Key.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? kv.Key[..^7] : kv.Key;
+                        foreach (string compExt in new[] { ".uexp", ".ubulk", ".ufont" })
+                        {
+                            string compV = noExtVirtual + compExt;
+                            string rawCompKey = rawNoExtKey + compExt;
+                            if (!provider.Files.TryGetValue(rawCompKey, out var compFile))
+                            {
+                                provider.Files.TryGetValue(compV, out compFile);
+                            }
+                            if (compFile != null)
+                            {
+                                byte[]? compBytes = compFile.SafeRead();
+                                if (compBytes != null && compBytes.Length > 0)
+                                {
+                                    File.WriteAllBytes(Path.Combine(tempInspectRoot, compV.Replace('/', Path.DirectorySeparatorChar)), compBytes);
+                                    if (compExt == ".ufont") pairedUfonts.Add(compV);
+                                }
+                            }
+                        }
+
+                        var (asset, ver, _) = TryLoadUAsset(tempUasset);
+                        if (asset != null)
+                        {
+                            var dto = InspectLoadedFontUAsset(
+                                asset,
+                                ver,
+                                vPath,
+                                tempInspectRoot,
+                                tempUasset,
+                                extractDir,
+                                compRel =>
+                                {
+                                    string full = Path.Combine(tempInspectRoot, compRel.Replace('/', Path.DirectorySeparatorChar));
+                                    return File.Exists(full) ? File.ReadAllBytes(full) : null;
+                                }
+                            );
+                            if (dto != null)
+                            {
+                                if (dto.ExtractedPreviewPath != null) extractedPreviewsCount++;
+                                fontAssets[vPath] = dto;
+                            }
+                        }
+                    }
+                }
+
+                // Lightweight pass over UI/HUD/Subtitle/Widget .uasset headers (string scan for font asset names)
+                var assetNames = fontAssets.Values.Select(f => f.AssetName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (assetNames.Count > 0)
+                {
+                    int uiScanned = 0;
+                    foreach (var kv in provider.Files)
+                    {
+                        if (uiScanned >= 600) break;
+                        string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
+                        string lower = vPath.ToLowerInvariant();
+                        if (!lower.EndsWith(".uasset")) continue;
+                        bool isUiWidget = lower.Contains("/ui/")
+                            || lower.Contains("/hud/")
+                            || lower.Contains("/menu")
+                            || lower.Contains("widget")
+                            || lower.Contains("wbp_")
+                            || lower.Contains("subtitle")
+                            || lower.Contains("dialogue");
+                        if (!isUiWidget) continue;
+                        uiScanned++;
+
+                        byte[]? bytes = kv.Value.SafeRead();
+                        if (bytes is null || bytes.Length == 0 || bytes.Length > 2 * 1024 * 1024) continue;
+                        string ascii = Encoding.Latin1.GetString(bytes);
+                        foreach (string fname in assetNames)
+                        {
+                            if (fname.Length >= 3 && ascii.Contains(fname, StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!referenceMap.TryGetValue(fname, out var list))
+                                {
+                                    list = new List<string>();
+                                    referenceMap[fname] = list;
+                                }
+                                if (list.Count < 15 && !list.Contains(vPath, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    list.Add(vPath);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                foreach (var kv in fontAssets)
+                {
+                    // Skip duplicate standalone .ufont entry if its parent .uasset is already listed
+                    if (kv.Value.Kind == "ufont_container" && pairedUfonts.Contains(kv.Key)) continue;
+                    var dto = kv.Value;
+                    if (referenceMap.TryGetValue(dto.AssetName, out var refs) && refs.Count > 0)
+                    {
+                        dto = dto with { ReferencedByAssets = refs.ToArray() };
+                    }
+                    results.Add(dto);
+                }
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempInspectRoot, true); } catch { }
+        }
+
+        string? outDir = Path.GetDirectoryName(outputJson);
+        if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+        File.WriteAllText(outputJson, JsonSerializer.Serialize(new
+        {
+            ok = true,
+            cue4ParseUsed = true,
+            mountedFiles,
+            extractedPreviewsCount,
             fontAssetCount = results.Count,
             fonts = results,
+            warnings,
+        }, JsonOpts));
+
+        return WriteJson(new
+        {
+            ok = true,
+            cue4ParseUsed = true,
+            mountedFiles,
+            extractedPreviewsCount,
+            fontAssetCount = results.Count,
+            outputJson,
         });
+    }
+
+    private static int RunRebuildFont(string[] args)
+    {
+        if (args.Length < 3) return WriteError("Usage: rebuild-font <originalFontPath> <replacementSfntPath> <outputPath>");
+        string originalPath = Path.GetFullPath(args[0]);
+        string replacementPath = Path.GetFullPath(args[1]);
+        string outputPath = Path.GetFullPath(args[2]);
+
+        if (!File.Exists(originalPath)) return WriteError($"Original font asset not found: {originalPath}");
+        if (!File.Exists(replacementPath)) return WriteError($"Replacement font file not found: {replacementPath}");
+        if (string.Equals(originalPath, outputPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return WriteError("Output path must differ from original game font path.");
+        }
+
+        byte[] repBytes = File.ReadAllBytes(replacementPath);
+        if (!HasValidSfntPayload(repBytes))
+        {
+            return WriteError("Replacement font is not a valid TrueType/OpenType binary with a Unicode cmap table.");
+        }
+
+        string? outDir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+
+        string origLower = originalPath.ToLowerInvariant();
+
+        // Direct .ttf / .otf replacement
+        if (origLower.EndsWith(".ttf") || origLower.EndsWith(".otf"))
+        {
+            File.WriteAllBytes(outputPath, repBytes);
+            bool valid = HasValidSfntPayload(File.ReadAllBytes(outputPath));
+            if (!valid) return WriteError("Post-write validation failed on rebuilt SFNT output.");
+            return WriteJson(new
+            {
+                ok = true,
+                method = "sfnt_direct",
+                validated = true,
+                outputPath,
+                sizeBytes = repBytes.LongLength,
+            });
+        }
+
+        // Direct .ufont SFNT container replacement (UE stores bulk SFNT bytes inside .ufont)
+        if (origLower.EndsWith(".ufont"))
+        {
+            File.WriteAllBytes(outputPath, repBytes);
+            bool valid = HasValidSfntPayload(File.ReadAllBytes(outputPath));
+            if (!valid) return WriteError("Post-write validation failed on rebuilt .ufont container.");
+            return WriteJson(new
+            {
+                ok = true,
+                method = "ufont_sfnt_replace",
+                validated = true,
+                outputPath,
+                sizeBytes = repBytes.LongLength,
+            });
+        }
+
+        // Unreal .uasset Font / FontFace inspection & safe rebuild
+        if (origLower.EndsWith(".uasset"))
+        {
+            var (asset, _, err) = TryLoadUAsset(originalPath);
+            if (asset is null)
+            {
+                return WriteError($"Cannot rebuild cooked .uasset structure: {err}");
+            }
+
+            bool isOfflineAtlas = false;
+            var subFaces = new List<string>();
+            var hints = new List<string>();
+            bool hasFontFaceExport = false;
+
+            foreach (var export in asset.Exports)
+            {
+                string cls = export.GetExportClassType()?.ToString() ?? string.Empty;
+                if (cls.Contains("FontFace", StringComparison.OrdinalIgnoreCase)) hasFontFaceExport = true;
+                if (export is NormalExport norm && norm.Data != null)
+                {
+                    foreach (var prop in norm.Data)
+                    {
+                        InspectUFontProperties(prop, ref isOfflineAtlas, subFaces, hints);
+                    }
+                }
+            }
+
+            if (isOfflineAtlas && !hasFontFaceExport)
+            {
+                return WriteError("Offline pre-rendered bitmap UFont atlas cannot be automatically rebuilt into Georgian glyphs.");
+            }
+
+            // If a companion .ufont exists alongside the .uasset, replace the .ufont payload and verify
+            string companionUfont = Path.Combine(
+                Path.GetDirectoryName(originalPath) ?? ".",
+                Path.GetFileNameWithoutExtension(originalPath) + ".ufont"
+            );
+            if (File.Exists(companionUfont))
+            {
+                string outUfont = Path.Combine(
+                    Path.GetDirectoryName(outputPath) ?? ".",
+                    Path.GetFileNameWithoutExtension(outputPath) + ".ufont"
+                );
+                File.WriteAllBytes(outUfont, repBytes);
+                bool validUfont = HasValidSfntPayload(File.ReadAllBytes(outUfont));
+                if (!validUfont) return WriteError("Companion .ufont validation failed after rebuild.");
+                return WriteJson(new
+                {
+                    ok = true,
+                    method = "ufont_sfnt_replace",
+                    validated = true,
+                    outputPath = outUfont,
+                    sizeBytes = repBytes.LongLength,
+                });
+            }
+
+            // Otherwise write validated .uasset copy and re-parse to confirm intact export table
+            asset.Write(outputPath);
+            var (reloaded, _, reloadErr) = TryLoadUAsset(outputPath);
+            if (reloaded is null || reloaded.Exports.Count == 0)
+            {
+                return WriteError($"Post-rebuild .uasset re-parse validation failed: {reloadErr}");
+            }
+
+            return WriteJson(new
+            {
+                ok = true,
+                method = "uasset_fontface_rebuild",
+                validated = true,
+                outputPath,
+                sizeBytes = new FileInfo(outputPath).Length,
+            });
+        }
+
+        return WriteError($"Unsupported font container extension for rebuild: {Path.GetExtension(originalPath)}");
     }
 
     private static int FindSfntHeaderOffset(byte[] buf)

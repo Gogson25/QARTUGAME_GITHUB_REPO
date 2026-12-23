@@ -50,6 +50,7 @@ import type {
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationStatus,
+  UserFontItem,
   WorkflowStage,
 } from './shared/types';
 import { NAV_LABELS, t } from './shared/i18n';
@@ -57,6 +58,14 @@ import { validateTranslationEntry } from './shared/georgianQuality';
 import { DEFAULT_GEMINI_FALLBACK_ORDER, GEMINI_DEFAULT_MODEL } from './shared/geminiPrompts';
 import { DEFAULT_TM_SETTINGS, mergeOrUpsertTmRecord, normalizeTmRecord } from './shared/tmEngine';
 import { applyThemeToDocument, DEFAULT_THEME_SETTINGS } from './shared/themes';
+import { computeFontCompatibility, computeFontWorkflowStatus } from './shared/localizationDiagnostics';
+import {
+  deleteBrowserFontBinary,
+  deleteBrowserUserFontProjectMeta,
+  importBrowserFontFiles,
+  readBrowserUserFontMeta,
+  writeBrowserUserFontMeta,
+} from './shared/browserFontStore';
 import {
   createBrowserBackup,
   deleteBrowserBackupSafe,
@@ -251,6 +260,7 @@ export default function App() {
   const [tmUsageEvents, setTmUsageEvents] = useState<TmUsageEvent[]>([]);
   const [usageHistory, setUsageHistory] = useState<GeminiUsageRecord[]>([]);
   const [fonts, setFonts] = useState<GameFontAsset[]>([]);
+  const [userFonts, setUserFonts] = useState<UserFontItem[]>([]);
   const [audioAssets, setAudioAssets] = useState<AudioAsset[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
   const [builds, setBuilds] = useState<BuildHistoryEntry[]>([]);
@@ -336,11 +346,12 @@ export default function App() {
           }
           const initialProj = hydratedProjects.find((p) => p.id === rememberedId) ?? hydratedProjects[0];
           setActiveProjectId(initialProj.id);
-          const [pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps, pBackups, pRecovery] = await Promise.all([
+          const [pEntries, pGlossary, pChars, pFonts, pUserFonts, pAudio, pSubs, pBuilds, pRps, pBackups, pRecovery] = await Promise.all([
             api.dbGetEntries(initialProj.id),
             api.dbGetGlossary(initialProj.id),
             api.dbGetCharacters(initialProj.id),
             api.dbGetFonts(initialProj.id),
+            api.fontsGetUserLibrary ? api.fontsGetUserLibrary(initialProj.id) : Promise.resolve([]),
             api.dbGetAudioAssets(initialProj.id),
             api.dbGetSubtitles(initialProj.id),
             api.dbGetBuilds(initialProj.id),
@@ -352,6 +363,7 @@ export default function App() {
           setGlossary(pGlossary);
           setCharacters(pChars);
           setFonts(pFonts);
+          setUserFonts(pUserFonts);
           setAudioAssets(pAudio);
           setSubtitles(pSubs);
           setBuilds(pBuilds);
@@ -400,10 +412,17 @@ export default function App() {
       } catch {
         // ignore
       }
+      let resolvedBrowserPid = '';
       if (rememberedBrowserId && Array.isArray(parsed.projects) && parsed.projects.some((p) => p.id === rememberedBrowserId)) {
-        setActiveProjectId(rememberedBrowserId);
+        resolvedBrowserPid = rememberedBrowserId;
       } else if (parsed.activeProjectId) {
-        setActiveProjectId(parsed.activeProjectId);
+        resolvedBrowserPid = parsed.activeProjectId;
+      } else if (Array.isArray(parsed.projects) && parsed.projects[0]?.id) {
+        resolvedBrowserPid = parsed.projects[0].id;
+      }
+      if (resolvedBrowserPid) {
+        setActiveProjectId(resolvedBrowserPid);
+        setUserFonts(readBrowserUserFontMeta(resolvedBrowserPid));
       }
       if (Array.isArray(parsed.entries)) setEntries(parsed.entries);
       if (Array.isArray(parsed.glossary)) setGlossary(parsed.glossary);
@@ -566,17 +585,19 @@ export default function App() {
         api.dbGetGlossary(id),
         api.dbGetCharacters(id),
         api.dbGetFonts(id),
+        api.fontsGetUserLibrary ? api.fontsGetUserLibrary(id) : Promise.resolve([]),
         api.dbGetAudioAssets(id),
         api.dbGetSubtitles(id),
         api.dbGetBuilds(id),
         api.dbGetRestorePoints(id),
         api.backupsList ? api.backupsList(id) : Promise.resolve([]),
         api.recoveryList ? api.recoveryList(id) : Promise.resolve([]),
-      ]).then(([pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps, pBackups, pRecovery]) => {
+      ]).then(([pEntries, pGlossary, pChars, pFonts, pUserFonts, pAudio, pSubs, pBuilds, pRps, pBackups, pRecovery]) => {
         setEntries((prev) => [...prev.filter((e) => e.projectId !== id), ...pEntries]);
         setGlossary((prev) => [...prev.filter((g) => g.projectId !== id), ...pGlossary]);
         setCharacters((prev) => [...prev.filter((c) => c.projectId !== id), ...pChars]);
         setFonts((prev) => [...prev.filter((f) => f.projectId !== id), ...pFonts]);
+        setUserFonts(pUserFonts);
         setAudioAssets((prev) => [...prev.filter((a) => a.projectId !== id), ...pAudio]);
         setSubtitles(pSubs);
         setBuilds((prev) => [...prev.filter((b) => b.projectId !== id), ...pBuilds]);
@@ -585,6 +606,7 @@ export default function App() {
         setRecoveryPoints(pRecovery);
       });
     } else {
+      setUserFonts(readBrowserUserFontMeta(id));
       setBackups(listBrowserBackups(id));
       setRecoveryPoints(listBrowserRecoveryPoints(id));
     }
@@ -931,31 +953,193 @@ export default function App() {
     });
   };
 
-  const handleAssignFont = (fontAssetId: string, replacementFontId: string) => {
-    setFonts((prev) => {
-      const target = prev.find((f) => f.id === fontAssetId);
-      const next = prev.map((f) => (f.id === fontAssetId ? { ...f, replacementFontId, status: 'assigned' as const } : f));
-      if (target && isDesktop && window.qartuAPI) {
-        void window.qartuAPI.dbSaveFonts(
-          target.projectId,
-          next.filter((f) => f.projectId === target.projectId),
-        );
+  const handleSaveFontAssignments = async (assignments: Record<string, string | null>) => {
+    if (!activeProject) return;
+    if (isDesktop && window.qartuAPI?.fontsSaveAssignments) {
+      const updatedProjectFonts = await window.qartuAPI.fontsSaveAssignments({
+        projectId: activeProject.id,
+        assignments: Object.entries(assignments).map(([gameFontId, replacementFontId]) => ({
+          gameFontId,
+          replacementFontId,
+        })),
+      });
+      setFonts((prev) => [...prev.filter((f) => f.projectId !== activeProject.id), ...updatedProjectFonts]);
+      return;
+    }
+
+    setFonts((prev) =>
+      prev.map((f) => {
+        if (f.projectId !== activeProject.id) return f;
+        if (!Object.prototype.hasOwnProperty.call(assignments, f.id)) return f;
+        const repId = assignments[f.id] ?? undefined;
+        const wf = computeFontWorkflowStatus(f, repId, { isSaved: Boolean(repId), rebuildValidated: false });
+        return {
+          ...f,
+          replacementFontId: repId,
+          status: repId
+            ? ('assigned' as const)
+            : f.hasGeorgianGlyphs
+              ? ('validated' as const)
+              : computeFontCompatibility(f) === 'unsupported'
+                ? ('unsupported' as const)
+                : ('needs_replacement' as const),
+          workflowStatus: wf,
+          rebuildValidated: false,
+        };
+      }),
+    );
+  };
+
+  const handleScanGameFonts = async (projectId: string) => {
+    const projObj = projects.find((p) => p.id === projectId);
+    if (isDesktop && window.qartuAPI?.fontsScanGame && projObj?.gameDir) {
+      const scanRes = await window.qartuAPI.fontsScanGame({
+        projectId,
+        gameDir: projObj.gameDir,
+        aesKey: (projObj as any).aesKey,
+      });
+      setFonts((prev) => [...prev.filter((f) => f.projectId !== projectId), ...scanRes.fonts]);
+      if (window.qartuAPI.fontsGetUserLibrary) {
+        const refreshedUsers = await window.qartuAPI.fontsGetUserLibrary(projectId);
+        setUserFonts(refreshedUsers);
       }
+    }
+  };
+
+  const handleImportUserFonts = async (
+    files?: File[],
+  ): Promise<{ importedCount: number; skippedDuplicates: string[]; rejected: Array<{ fileName: string; reason: string }> }> => {
+    if (!activeProject) {
+      return { importedCount: 0, skippedDuplicates: [], rejected: [] };
+    }
+    const pTexts = activeEntries
+      .filter((e) => e.translatedText.trim().length > 0)
+      .map((e) => e.translatedText);
+
+    if (isDesktop && window.qartuAPI) {
+      if (files && files.length > 0 && window.qartuAPI.fontsImportUserBinary) {
+        const importedList: UserFontItem[] = [];
+        const skippedDuplicates: string[] = [];
+        const rejected: Array<{ fileName: string; reason: string }> = [];
+        for (const file of files) {
+          const ab = await file.arrayBuffer();
+          const bytesBase64 = btoa(String.fromCharCode(...new Uint8Array(ab)));
+          const res = await window.qartuAPI.fontsImportUserBinary({
+            projectId: activeProject.id,
+            fileName: file.name,
+            bytesBase64,
+            projectTexts: pTexts,
+          });
+          if (res.ok && res.item) {
+            importedList.push(res.item);
+          } else if (res.duplicate) {
+            skippedDuplicates.push(file.name);
+          } else {
+            rejected.push({ fileName: file.name, reason: res.error || 'Failed to import font.' });
+          }
+        }
+        if (window.qartuAPI.fontsGetUserLibrary) {
+          setUserFonts(await window.qartuAPI.fontsGetUserLibrary(activeProject.id));
+        } else if (importedList.length > 0) {
+          setUserFonts((prev) => [...importedList, ...prev]);
+        }
+        return {
+          importedCount: importedList.length,
+          skippedDuplicates,
+          rejected,
+        };
+      }
+      if (window.qartuAPI.fontsImportUserFiles) {
+        const res = await window.qartuAPI.fontsImportUserFiles({
+          projectId: activeProject.id,
+          projectTexts: pTexts,
+        });
+        if (window.qartuAPI.fontsGetUserLibrary) {
+          setUserFonts(await window.qartuAPI.fontsGetUserLibrary(activeProject.id));
+        }
+        return {
+          importedCount: res.imported.length,
+          skippedDuplicates: res.skippedDuplicates,
+          rejected: res.rejected,
+        };
+      }
+    }
+
+    const res = await importBrowserFontFiles({
+      projectId: activeProject.id,
+      files: files ?? [],
+      existingFonts: userFonts,
+      projectTexts: pTexts,
+    });
+    if (res.imported.length > 0) {
+      setUserFonts((prev) => {
+        const next = [...res.imported, ...prev];
+        writeBrowserUserFontMeta(activeProject.id, next);
+        return next;
+      });
+    }
+    return {
+      importedCount: res.imported.length,
+      skippedDuplicates: res.skippedDuplicates,
+      rejected: res.rejected,
+    };
+  };
+
+  const handleRenameUserFont = async (fontId: string, newName: string) => {
+    if (!activeProject) return;
+    if (isDesktop && window.qartuAPI?.fontsRenameUserFont) {
+      await window.qartuAPI.fontsRenameUserFont({ fontId, name: newName });
+    }
+    setUserFonts((prev) => {
+      const next = prev.map((u) => (u.id === fontId ? { ...u, name: newName } : u));
+      if (!isDesktop) writeBrowserUserFontMeta(activeProject.id, next);
       return next;
     });
   };
 
-  const handleAddFontAsset = (font: GameFontAsset) => {
-    setFonts((prev) => {
-      const next = [font, ...prev];
-      if (isDesktop && window.qartuAPI) {
-        void window.qartuAPI.dbSaveFonts(
-          font.projectId,
-          next.filter((f) => f.projectId === font.projectId),
-        );
-      }
+  const handleUpdateUserFontLicense = async (fontId: string, license: string, redistributable: boolean) => {
+    if (!activeProject) return;
+    if (isDesktop && window.qartuAPI?.fontsUpdateUserFontLicense) {
+      await window.qartuAPI.fontsUpdateUserFontLicense({ fontId, license, redistributable });
+    }
+    setUserFonts((prev) => {
+      const next = prev.map((u) => (u.id === fontId ? { ...u, license, redistributable } : u));
+      if (!isDesktop) writeBrowserUserFontMeta(activeProject.id, next);
       return next;
     });
+  };
+
+  const handleDeleteUserFont = async (fontId: string) => {
+    if (!activeProject) return;
+    if (isDesktop && window.qartuAPI?.fontsDeleteUserFont) {
+      await window.qartuAPI.fontsDeleteUserFont({ fontId, projectId: activeProject.id });
+      if (window.qartuAPI.fontsGetUserLibrary) {
+        setUserFonts(await window.qartuAPI.fontsGetUserLibrary(activeProject.id));
+      }
+      const updatedProjectFonts = await window.qartuAPI.dbGetFonts(activeProject.id);
+      setFonts((prev) => [...prev.filter((f) => f.projectId !== activeProject.id), ...updatedProjectFonts]);
+      return;
+    }
+
+    await deleteBrowserFontBinary(fontId);
+    setUserFonts((prev) => {
+      const next = prev.filter((u) => u.id !== fontId);
+      writeBrowserUserFontMeta(activeProject.id, next);
+      return next;
+    });
+    setFonts((prev) =>
+      prev.map((f) => {
+        if (f.projectId !== activeProject.id || f.replacementFontId !== fontId) return f;
+        const wf = computeFontWorkflowStatus(f, undefined);
+        return {
+          ...f,
+          replacementFontId: undefined,
+          status: wf === 'unsupported_structure' ? ('unsupported' as const) : ('needs_replacement' as const),
+          workflowStatus: wf,
+          rebuildValidated: false,
+        };
+      }),
+    );
   };
 
   const handleUpdateAudio = (id: string, patch: Partial<AudioAsset>) => {
@@ -1175,6 +1359,10 @@ export default function App() {
     setAudioAssets((prev) => prev.filter((a) => a.projectId !== id));
     setBuilds((prev) => prev.filter((b) => b.projectId !== id));
     setRestorePoints((prev) => prev.filter((r) => r.projectId !== id));
+    if (activeProjectId === id) setUserFonts([]);
+    if (!isDesktop) {
+      deleteBrowserUserFontProjectMeta(id);
+    }
     if (isDesktop && window.qartuAPI) {
       void window.qartuAPI.dbDeleteProject(id);
     }
@@ -2065,6 +2253,7 @@ export default function App() {
               activeProject={activeProject}
               entries={activeEntries}
               fonts={activeFonts}
+              userFonts={userFonts}
               audioAssets={activeAudio}
               subtitles={subtitles}
               initialArchivePath={pendingArchivePath}
@@ -2072,8 +2261,12 @@ export default function App() {
               onToolsChange={setTools}
               onNavigate={setSection}
               onImportedFromArchive={handleImportedFromArchive}
-              onAssignFont={handleAssignFont}
-              onAddFontAsset={handleAddFontAsset}
+              onSaveFontAssignments={handleSaveFontAssignments}
+              onScanGameFonts={handleScanGameFonts}
+              onImportUserFonts={handleImportUserFonts}
+              onRenameUserFont={handleRenameUserFont}
+              onUpdateUserFontLicense={handleUpdateUserFontLicense}
+              onDeleteUserFont={handleDeleteUserFont}
               onUpdateAudio={handleUpdateAudio}
               onReplaceSubtitles={handleReplaceSubtitles}
             />
@@ -2120,6 +2313,7 @@ export default function App() {
               project={activeProject}
               entries={activeEntries}
               fonts={activeFonts}
+              userFonts={userFonts}
               audioAssets={activeAudio}
               builds={activeBuilds}
               restorePoints={restorePoints}
@@ -2248,6 +2442,8 @@ export default function App() {
         isDesktop={isDesktop}
         project={activeProject}
         entries={activeEntries}
+        fonts={activeFonts}
+        userFonts={userFonts}
         builds={activeBuilds}
         restorePoints={restorePoints}
         workflowStage={currentWorkflowStage}

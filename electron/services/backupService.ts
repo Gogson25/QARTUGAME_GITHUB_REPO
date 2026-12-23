@@ -213,6 +213,9 @@ export function restoreProjectBackup(params: {
   params.db.saveGlossary(payload.project.id, payload.glossary ?? []);
   params.db.saveCharacters(payload.project.id, payload.characters ?? []);
   params.db.saveFonts(payload.project.id, payload.fonts ?? []);
+  for (const gf of payload.fonts ?? []) {
+    params.db.setFontAssignment(payload.project.id, gf.id, gf.replacementFontId ?? null);
+  }
 
   return {
     ok: true,

@@ -109,6 +109,14 @@ import {
 } from './services/localAiService.js';
 import { runFfmpegConvert, runUeHelper, runUnrealLocres } from './services/locToolService.js';
 import { isSafeExternalUrl } from './services/pathGuard.js';
+import { computeFontWorkflowStatus } from '../src/shared/localizationDiagnostics.js';
+import {
+  deleteUserFontSafely,
+  importUserFontBuffers,
+  importUserFontFilesFromDisk,
+  readSafeFontPreviewBytes,
+  scanAndExtractProjectFonts,
+} from './services/fontService.js';
 import {
   buildPakPatchToDisk,
   buildRealPatchToDisk,
@@ -637,7 +645,16 @@ function registerIpcHandlers() {
   ipcMain.handle('tool:uehelper', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return { ok: false, stdout: '', stderr: '', error: 'Invalid params' };
     const p = params as {
-      mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font' | 'inspect-fonts';
+      mode:
+        | 'version'
+        | 'inspect-dir'
+        | 'extract-strings'
+        | 'import-strings'
+        | 'extract-pak-loc'
+        | 'extract-font'
+        | 'inspect-fonts'
+        | 'scan-archive-fonts'
+        | 'rebuild-font';
       inputPath: string;
       outputPath?: string;
       extraJsonPath?: string;
@@ -674,6 +691,8 @@ function registerIpcHandlers() {
         : 'locres';
     const project = db.getProjects().find((p) => p.id === id);
     const targetLang = project?.targetLanguage ?? 'ka';
+    const projectFonts = db.getFonts(id);
+    const userFonts = db.getUserFonts(id);
 
     let build: BuildHistoryEntry;
     if (validFormat === 'pak') {
@@ -688,6 +707,11 @@ function registerIpcHandlers() {
         dryRun: Boolean(dryRun),
         targetLang,
         spawnEnv,
+        dataDir,
+        gameDir: project?.gameDir,
+        fonts: projectFonts,
+        db,
+        project,
       });
     } else {
       build = buildRealPatchToDisk({
@@ -697,7 +721,27 @@ function registerIpcHandlers() {
         format: validFormat,
         dryRun: Boolean(dryRun),
         targetLang,
+        fonts: projectFonts,
+        userFonts,
+        project,
       });
+    }
+    if (!build.dryRun && build.fontReplacements?.length) {
+      const updatedFonts = projectFonts.map((f) => {
+        const rep = build.fontReplacements?.find((r) => r.gameFontId === f.id);
+        if (!rep) return f;
+        return {
+          ...f,
+          rebuildValidated: rep.validated,
+          rebuiltOutputPath: rep.validated ? rep.outputRelativePath : f.rebuiltOutputPath,
+          status: rep.validated ? ('validated' as const) : f.status,
+          workflowStatus: computeFontWorkflowStatus(f, f.replacementFontId, {
+            isSaved: true,
+            rebuildValidated: rep.validated,
+          }),
+        };
+      });
+      db.saveFonts(id, updatedFonts);
     }
     db.saveBuild(build);
     return build;
@@ -717,6 +761,7 @@ function registerIpcHandlers() {
     const existingTestBuilds = db.getBuilds(p.projectId).filter((b) => b.isTestBuild).length;
     const oodleState = getOodleConfigState(toolsDir, db);
     const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+    const projectFonts = db.getFonts(p.projectId);
 
     const build = await createTestBuildToDisk({
       projectId: p.projectId,
@@ -728,7 +773,29 @@ function registerIpcHandlers() {
       targetLang: project?.targetLanguage ?? 'ka',
       existingBuildsCount: existingTestBuilds,
       spawnEnv,
+      dataDir,
+      gameDir: project?.gameDir,
+      fonts: projectFonts,
+      db,
+      project,
     });
+    if (build.fontReplacements?.length) {
+      const updatedFonts = projectFonts.map((f) => {
+        const rep = build.fontReplacements?.find((r) => r.gameFontId === f.id);
+        if (!rep) return f;
+        return {
+          ...f,
+          rebuildValidated: rep.validated,
+          rebuiltOutputPath: rep.validated ? rep.outputRelativePath : f.rebuiltOutputPath,
+          status: rep.validated ? ('validated' as const) : f.status,
+          workflowStatus: computeFontWorkflowStatus(f, f.replacementFontId, {
+            isSaved: true,
+            rebuildValidated: rep.validated,
+          }),
+        };
+      });
+      db.saveFonts(p.projectId, updatedFonts);
+    }
 
     let installed = false;
     let restorePoint = undefined;
@@ -1119,6 +1186,160 @@ function registerIpcHandlers() {
     if (typeof projectId !== 'string' || !Array.isArray(fonts)) return false;
     db.saveFonts(projectId, fonts as GameFontAsset[]);
     return true;
+  });
+  ipcMain.handle('fonts:getUserLibrary', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getUserFonts(projectId) : [],
+  );
+  ipcMain.handle('fonts:importUserFiles', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      return { imported: [], skippedDuplicates: [], rejected: [{ fileName: 'input', reason: 'Invalid parameters.' }] };
+    }
+    const p = params as { projectId?: string; filePaths?: string[]; projectTexts?: string[] };
+    const projectId = typeof p.projectId === 'string' && p.projectId ? p.projectId : 'global';
+    let paths = Array.isArray(p.filePaths) ? p.filePaths.filter((x): x is string => typeof x === 'string') : [];
+    if (paths.length === 0) {
+      const res = await dialog.showOpenDialog({
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Fonts (.ttf, .otf)', extensions: ['ttf', 'otf'] }],
+      });
+      if (res.canceled) return { imported: [], skippedDuplicates: [], rejected: [] };
+      paths = res.filePaths;
+    }
+    const texts = Array.isArray(p.projectTexts)
+      ? p.projectTexts
+      : db.getEntries(projectId).map((e) => e.translatedText || e.sourceText);
+    return importUserFontFilesFromDisk({
+      dataDir,
+      projectId,
+      filePaths: paths,
+      projectTexts: texts,
+      db,
+    });
+  });
+  ipcMain.handle('fonts:importUserBinary', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      return { ok: false, error: 'Invalid binary import params.' };
+    }
+    const p = params as { projectId?: string; fileName?: string; bytesBase64?: string; projectTexts?: string[] };
+    if (typeof p.fileName !== 'string' || typeof p.bytesBase64 !== 'string') {
+      return { ok: false, error: 'fileName and bytesBase64 are required.' };
+    }
+    const projectId = typeof p.projectId === 'string' && p.projectId ? p.projectId : 'global';
+    const bytes = Buffer.from(p.bytesBase64, 'base64');
+    const texts = Array.isArray(p.projectTexts)
+      ? p.projectTexts
+      : db.getEntries(projectId).map((e) => e.translatedText || e.sourceText);
+    const res = importUserFontBuffers({
+      dataDir,
+      projectId,
+      files: [{ fileName: p.fileName, bytes }],
+      projectTexts: texts,
+      db,
+    });
+    if (res.imported[0]) return { ok: true, item: res.imported[0] };
+    if (res.skippedDuplicates.length > 0) return { ok: false, duplicate: true, error: 'Font already exists in My Fonts library (SHA-256 match).' };
+    return { ok: false, error: res.rejected[0]?.reason || 'Unable to import font file.' };
+  });
+  ipcMain.handle('fonts:renameUserFont', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return null;
+    const p = params as { fontId?: string; name?: string };
+    if (typeof p.fontId !== 'string' || typeof p.name !== 'string' || !p.name.trim()) return null;
+    const item = db.getUserFonts().find((u) => u.id === p.fontId);
+    if (!item) return null;
+    const updated = { ...item, name: p.name.trim() };
+    db.saveUserFont(updated);
+    return updated;
+  });
+  ipcMain.handle('fonts:updateUserFontLicense', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return null;
+    const p = params as { fontId?: string; license?: string; redistributable?: boolean };
+    if (typeof p.fontId !== 'string') return null;
+    const item = db.getUserFonts().find((u) => u.id === p.fontId);
+    if (!item) return null;
+    const updated = {
+      ...item,
+      license: typeof p.license === 'string' ? p.license.trim() : item.license,
+      redistributable: typeof p.redistributable === 'boolean' ? p.redistributable : item.redistributable,
+    };
+    db.saveUserFont(updated);
+    return updated;
+  });
+  ipcMain.handle('fonts:deleteUserFont', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return { deleted: false, clearedAssignments: 0 };
+    const p = params as { fontId?: string; projectId?: string };
+    if (typeof p.fontId !== 'string' || typeof p.projectId !== 'string') {
+      return { deleted: false, clearedAssignments: 0 };
+    }
+    return deleteUserFontSafely({
+      dataDir,
+      projectId: p.projectId,
+      fontId: p.fontId,
+      db,
+    });
+  });
+  ipcMain.handle('fonts:scanGame', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      throw new Error('Invalid font scan parameters.');
+    }
+    const p = params as { projectId?: string; gameDir?: string; aesKey?: string };
+    if (typeof p.projectId !== 'string' || typeof p.gameDir !== 'string' || !p.gameDir.trim()) {
+      throw new Error('projectId and gameDir are required for Game Font Scan.');
+    }
+    const texts = db.getEntries(p.projectId).map((e) => e.translatedText || e.sourceText);
+    return scanAndExtractProjectFonts({
+      dataDir,
+      toolsDir,
+      projectId: p.projectId,
+      gameDir: p.gameDir,
+      aesKey: typeof p.aesKey === 'string' ? p.aesKey : undefined,
+      projectTexts: texts,
+      db,
+    });
+  });
+  ipcMain.handle('fonts:saveAssignments', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return [];
+    const p = params as {
+      projectId?: string;
+      assignments?: Array<{ gameFontId: string; replacementFontId?: string | null }>;
+    };
+    if (typeof p.projectId !== 'string' || !Array.isArray(p.assignments)) return [];
+    const existing = db.getFonts(p.projectId);
+    const assignMap = new Map(p.assignments.map((a) => [a.gameFontId, a.replacementFontId ?? null]));
+    const updated = existing.map((f) => {
+      if (!assignMap.has(f.id)) return f;
+      const repId = assignMap.get(f.id) ?? undefined;
+      db.setFontAssignment(p.projectId!, f.id, repId ?? null);
+      const next: GameFontAsset = {
+        ...f,
+        replacementFontId: repId,
+        rebuildValidated: repId === f.replacementFontId ? f.rebuildValidated : false,
+      };
+      const wf = computeFontWorkflowStatus(next, repId, { isSaved: Boolean(repId) });
+      return {
+        ...next,
+        workflowStatus: wf,
+        status:
+          wf === 'unsupported_structure'
+            ? ('unsupported' as const)
+            : repId
+              ? ('assigned' as const)
+              : next.hasGeorgianGlyphs
+                ? ('validated' as const)
+                : ('needs_replacement' as const),
+      };
+    });
+    db.saveFonts(p.projectId, updated);
+    return updated;
+  });
+  ipcMain.handle('fonts:readPreviewBytes', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return null;
+    const p = params as { storedPath?: string; projectId?: string };
+    if (typeof p.storedPath !== 'string') return null;
+    return readSafeFontPreviewBytes({
+      dataDir,
+      storedPath: p.storedPath,
+      projectId: p.projectId,
+    });
   });
   ipcMain.handle('db:getAudioAssets', async (_event, projectId: unknown) =>
     typeof projectId === 'string' ? db.getAudioAssets(projectId) : [],

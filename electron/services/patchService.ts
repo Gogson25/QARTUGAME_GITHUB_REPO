@@ -1,15 +1,31 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { BuildHistoryEntry, RestorePoint, TestBuildConfig, TranslationEntry } from '../../src/shared/types.js';
+import type {
+  BuildHistoryEntry,
+  FontBuildManifestEntry,
+  GameFontAsset,
+  GameProject,
+  RestorePoint,
+  TestBuildConfig,
+  TranslationEntry,
+  UserFontItem,
+} from '../../src/shared/types.js';
 import { writeLocresCompactV1 } from '../../src/shared/parsers/locresParser.js';
 import {
   compilePatchPayloadBytes,
   prepareTestBuildEntries,
   validateCompiledBuildOutput,
 } from '../../src/shared/testBuildEngine.js';
+import {
+  computeFontCoveragePct,
+  diagnoseFontRendering,
+  diagnoseLocalizationActivation,
+} from '../../src/shared/localizationDiagnostics.js';
 import { assertPathInside } from './pathGuard.js';
 import { packArchive } from './archiveService.js';
+import type { QartuDatabase } from './database.js';
+import { rebuildAssignedFontsForBuild } from './fontService.js';
 
 export function sha256File(filePath: string): string {
   const hash = crypto.createHash('sha256');
@@ -73,12 +89,16 @@ export function buildRealPatchToDisk(params: {
   format: 'locres' | 'po' | 'csv' | 'json';
   dryRun: boolean;
   targetLang: string;
+  fonts?: GameFontAsset[];
+  userFonts?: UserFontItem[];
+  project?: GameProject | null;
 }): BuildHistoryEntry {
   const buildId = `bld_${Date.now()}`;
   const outDir = path.join(params.buildsRoot, params.projectId, buildId);
   const warnings: string[] = [];
 
   const translatedCount = params.entries.filter((e) => e.translatedText.trim().length > 0).length;
+  const georgianEntriesCount = params.entries.filter((e) => /[\u10A0-\u10FF\u1C90-\u1CBF]/.test(e.translatedText)).length;
   const textCoveragePct =
     params.entries.length > 0 ? Math.round((translatedCount / params.entries.length) * 100) : 0;
 
@@ -86,6 +106,28 @@ export function buildRealPatchToDisk(params: {
   const outputBuffer = Buffer.from(bytes);
   const validation = validateCompiledBuildOutput(params.format, outputBuffer, params.entries.length);
   warnings.push(...validation.warnings);
+
+  const fonts = params.fonts ?? [];
+  const userFonts = params.userFonts ?? [];
+  const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
+  const localizationDiagnosis = diagnoseLocalizationActivation({
+    project: params.project,
+    targetCulture: params.targetLang,
+    locresBytesWritten: outputBuffer.byteLength,
+    locresEntriesWritten: params.entries.length,
+    georgianEntriesCount,
+    pakMountPoint: '../../../',
+  });
+  const fontDiagnosis = diagnoseFontRendering({
+    fonts,
+    replacements: [],
+    userFonts,
+    dryRun: params.dryRun,
+  });
+
+  if (fonts.some((f) => Boolean(f.replacementFontId))) {
+    warnings.push('Assigned font replacements are packaged inside .pak builds; loose localization files do not carry Unreal font assets.');
+  }
 
   const outFile = path.join(outDir, fileName);
 
@@ -100,6 +142,8 @@ export function buildRealPatchToDisk(params: {
       sizeBytes: outputBuffer.byteLength,
       sha256: crypto.createHash('sha256').update(outputBuffer).digest('hex'),
       validationPassed: validation.valid,
+      localizationDiagnosis,
+      fontDiagnosis,
       createdAt: new Date().toISOString(),
     };
     fs.writeFileSync(path.join(outDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -117,7 +161,7 @@ export function buildRealPatchToDisk(params: {
     sizeBytes: outputBuffer.byteLength,
     dryRun: params.dryRun,
     textCoveragePct,
-    fontCoveragePct: null,
+    fontCoveragePct,
     audioCoveragePct: null,
     status: !validation.valid ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
     filesCreated: [fileName],
@@ -125,6 +169,8 @@ export function buildRealPatchToDisk(params: {
     outputFormat: params.format,
     isTestBuild: false,
     validationPassed: validation.valid,
+    localizationDiagnosis,
+    fontDiagnosis,
   };
 }
 
@@ -142,6 +188,11 @@ export async function createTestBuildToDisk(params: {
   targetLang: string;
   existingBuildsCount: number;
   spawnEnv?: NodeJS.ProcessEnv;
+  dataDir?: string;
+  gameDir?: string;
+  fonts?: GameFontAsset[];
+  db?: QartuDatabase;
+  project?: GameProject | null;
 }): Promise<BuildHistoryEntry> {
   const testBuildNumber = params.existingBuildsCount + 1;
   const buildId = `test_bld_${testBuildNumber}_${Date.now()}`;
@@ -149,6 +200,12 @@ export async function createTestBuildToDisk(params: {
 
   const plan = prepareTestBuildEntries(params.entries, params.config);
   const warnings = [...plan.warnings];
+  const fonts = params.fonts ?? (params.db ? params.db.getFonts(params.projectId) : []);
+  const userFonts = params.db ? params.db.getUserFonts(params.projectId) : [];
+  const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
+  const georgianEntriesCount = plan.compiledEntries.filter((e) =>
+    /[\u10A0-\u10FF\u1C90-\u1CBF]/.test(e.translatedText),
+  ).length;
 
   if (params.config.format === 'pak') {
     const safeName = (params.projectName || 'Game').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -181,6 +238,23 @@ export async function createTestBuildToDisk(params: {
     fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
     fs.writeFileSync(locresStagePath, locresBin);
 
+    let fontReplacements: FontBuildManifestEntry[] = [];
+    let stagedFontFiles: string[] = [];
+    if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
+      const rebuilt = await rebuildAssignedFontsForBuild({
+        dataDir: params.dataDir,
+        toolsDir: params.toolsDir,
+        stageDir: stageRoot,
+        gameDir: params.gameDir,
+        projectId: params.projectId,
+        fonts,
+        db: params.db,
+      });
+      fontReplacements = rebuilt.replacements;
+      stagedFontFiles = rebuilt.stagedRelativeFiles;
+      warnings.push(...rebuilt.warnings);
+    }
+
     const packRes = await packArchive({
       inputDir: stageRoot,
       outputPakPath: pakOutPath,
@@ -198,6 +272,22 @@ export async function createTestBuildToDisk(params: {
     }
 
     const pakSize = fs.statSync(pakOutPath).size;
+    const localizationDiagnosis = diagnoseLocalizationActivation({
+      project: params.project,
+      targetCulture: params.targetLang,
+      locresBytesWritten: locresBin.byteLength,
+      locresEntriesWritten: plan.compiledEntries.length,
+      georgianEntriesCount,
+      pakMountPoint: '../../../',
+      pakPath: pakOutPath,
+    });
+    const fontDiagnosis = diagnoseFontRendering({
+      fonts,
+      replacements: fontReplacements,
+      userFonts,
+      dryRun: false,
+    });
+
     const manifest = {
       buildId,
       isTestBuild: true,
@@ -212,6 +302,10 @@ export async function createTestBuildToDisk(params: {
       excludedCount: plan.excludedCount,
       untranslatedPreservedCount: plan.untranslatedPreservedCount,
       errorSkippedCount: plan.errorSkippedCount,
+      stagedFiles: [`Content/Localization/Game/${params.targetLang}/Game.locres`, ...stagedFontFiles],
+      fontReplacements,
+      localizationDiagnosis,
+      fontDiagnosis,
       validationPassed: locresValidation.valid && pakSize > 0,
       createdAt: new Date().toISOString(),
     };
@@ -227,7 +321,7 @@ export async function createTestBuildToDisk(params: {
       sizeBytes: pakSize,
       dryRun: false,
       textCoveragePct: plan.textCoveragePct,
-      fontCoveragePct: null,
+      fontCoveragePct,
       audioCoveragePct: null,
       status: !manifest.validationPassed ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
       filesCreated: [pakFileName],
@@ -241,6 +335,9 @@ export async function createTestBuildToDisk(params: {
       untranslatedPreservedCount: plan.untranslatedPreservedCount,
       errorSkippedCount: plan.errorSkippedCount,
       validationPassed: manifest.validationPassed,
+      fontReplacements,
+      localizationDiagnosis,
+      fontDiagnosis,
     };
   }
 
@@ -249,6 +346,25 @@ export async function createTestBuildToDisk(params: {
   const outputBuffer = Buffer.from(bytes);
   const validation = validateCompiledBuildOutput(fmt, outputBuffer, plan.compiledEntries.length);
   warnings.push(...validation.warnings);
+
+  if (fonts.some((f) => Boolean(f.replacementFontId))) {
+    warnings.push('Assigned font replacements are packaged inside .pak Test Builds; loose localization files only test text.');
+  }
+
+  const localizationDiagnosis = diagnoseLocalizationActivation({
+    project: params.project,
+    targetCulture: params.targetLang,
+    locresBytesWritten: outputBuffer.byteLength,
+    locresEntriesWritten: plan.compiledEntries.length,
+    georgianEntriesCount,
+    pakMountPoint: '../../../',
+  });
+  const fontDiagnosis = diagnoseFontRendering({
+    fonts,
+    replacements: [],
+    userFonts,
+    dryRun: false,
+  });
 
   fs.mkdirSync(outDir, { recursive: true });
   const outFile = path.join(outDir, fileName);
@@ -269,6 +385,8 @@ export async function createTestBuildToDisk(params: {
     excludedCount: plan.excludedCount,
     untranslatedPreservedCount: plan.untranslatedPreservedCount,
     errorSkippedCount: plan.errorSkippedCount,
+    localizationDiagnosis,
+    fontDiagnosis,
     validationPassed: validation.valid,
     createdAt,
   };
@@ -284,7 +402,7 @@ export async function createTestBuildToDisk(params: {
     sizeBytes: outputBuffer.byteLength,
     dryRun: false,
     textCoveragePct: plan.textCoveragePct,
-    fontCoveragePct: null,
+    fontCoveragePct,
     audioCoveragePct: null,
     status: !validation.valid ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
     filesCreated: [fileName],
@@ -298,11 +416,13 @@ export async function createTestBuildToDisk(params: {
     untranslatedPreservedCount: plan.untranslatedPreservedCount,
     errorSkippedCount: plan.errorSkippedCount,
     validationPassed: validation.valid,
+    localizationDiagnosis,
+    fontDiagnosis,
   };
 }
 
 /**
- * Compiles a real Unreal Engine ~mods .pak patch archive using staged Game.locres + RePak.
+ * Compiles a real Unreal Engine ~mods .pak patch archive using staged Game.locres + rebuilt Fonts + RePak.
  */
 export async function buildPakPatchToDisk(params: {
   projectId: string;
@@ -313,6 +433,11 @@ export async function buildPakPatchToDisk(params: {
   dryRun: boolean;
   targetLang: string;
   spawnEnv?: NodeJS.ProcessEnv;
+  dataDir?: string;
+  gameDir?: string;
+  fonts?: GameFontAsset[];
+  db?: QartuDatabase;
+  project?: GameProject | null;
 }): Promise<BuildHistoryEntry> {
   const buildId = `bld_${Date.now()}`;
   const outDir = path.join(params.buildsRoot, params.projectId, buildId);
@@ -321,8 +446,13 @@ export async function buildPakPatchToDisk(params: {
   const pakOutPath = path.join(outDir, pakFileName);
 
   const translatedCount = params.entries.filter((e) => e.translatedText.trim().length > 0).length;
+  const georgianEntriesCount = params.entries.filter((e) => /[\u10A0-\u10FF\u1C90-\u1CBF]/.test(e.translatedText)).length;
   const textCoveragePct =
     params.entries.length > 0 ? Math.round((translatedCount / params.entries.length) * 100) : 0;
+
+  const fonts = params.fonts ?? (params.db ? params.db.getFonts(params.projectId) : []);
+  const userFonts = params.db ? params.db.getUserFonts(params.projectId) : [];
+  const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
 
   const locresBin = Buffer.from(
     writeLocresCompactV1(
@@ -336,6 +466,21 @@ export async function buildPakPatchToDisk(params: {
   );
 
   if (params.dryRun) {
+    const localizationDiagnosis = diagnoseLocalizationActivation({
+      project: params.project,
+      targetCulture: params.targetLang,
+      locresBytesWritten: locresBin.byteLength,
+      locresEntriesWritten: params.entries.length,
+      georgianEntriesCount,
+      pakMountPoint: '../../../',
+      pakPath: pakOutPath,
+    });
+    const fontDiagnosis = diagnoseFontRendering({
+      fonts,
+      replacements: [],
+      userFonts,
+      dryRun: true,
+    });
     return {
       id: buildId,
       projectId: params.projectId,
@@ -346,7 +491,7 @@ export async function buildPakPatchToDisk(params: {
       sizeBytes: locresBin.byteLength,
       dryRun: true,
       textCoveragePct,
-      fontCoveragePct: null,
+      fontCoveragePct,
       audioCoveragePct: null,
       status: 'warning',
       filesCreated: [pakFileName],
@@ -354,6 +499,8 @@ export async function buildPakPatchToDisk(params: {
       outputFormat: 'pak',
       isTestBuild: false,
       validationPassed: true,
+      localizationDiagnosis,
+      fontDiagnosis,
     };
   }
 
@@ -361,6 +508,24 @@ export async function buildPakPatchToDisk(params: {
   const locresStagePath = path.join(stageRoot, 'Content', 'Localization', 'Game', params.targetLang, 'Game.locres');
   fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
   fs.writeFileSync(locresStagePath, locresBin);
+
+  const warnings: string[] = [];
+  let fontReplacements: FontBuildManifestEntry[] = [];
+  let stagedFontFiles: string[] = [];
+  if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
+    const rebuilt = await rebuildAssignedFontsForBuild({
+      dataDir: params.dataDir,
+      toolsDir: params.toolsDir,
+      stageDir: stageRoot,
+      gameDir: params.gameDir,
+      projectId: params.projectId,
+      fonts,
+      db: params.db,
+    });
+    fontReplacements = rebuilt.replacements;
+    stagedFontFiles = rebuilt.stagedRelativeFiles;
+    warnings.push(...rebuilt.warnings);
+  }
 
   const packRes = await packArchive({
     inputDir: stageRoot,
@@ -379,6 +544,22 @@ export async function buildPakPatchToDisk(params: {
   }
 
   const pakSize = fs.statSync(pakOutPath).size;
+  const localizationDiagnosis = diagnoseLocalizationActivation({
+    project: params.project,
+    targetCulture: params.targetLang,
+    locresBytesWritten: locresBin.byteLength,
+    locresEntriesWritten: params.entries.length,
+    georgianEntriesCount,
+    pakMountPoint: '../../../',
+    pakPath: pakOutPath,
+  });
+  const fontDiagnosis = diagnoseFontRendering({
+    fonts,
+    replacements: fontReplacements,
+    userFonts,
+    dryRun: false,
+  });
+
   const manifest = {
     buildId,
     projectId: params.projectId,
@@ -386,7 +567,10 @@ export async function buildPakPatchToDisk(params: {
     fileName: pakFileName,
     sizeBytes: pakSize,
     sha256: sha256File(pakOutPath),
-    stagedFiles: [`Content/Localization/Game/${params.targetLang}/Game.locres`],
+    stagedFiles: [`Content/Localization/Game/${params.targetLang}/Game.locres`, ...stagedFontFiles],
+    fontReplacements,
+    localizationDiagnosis,
+    fontDiagnosis,
     createdAt: new Date().toISOString(),
   };
   fs.writeFileSync(path.join(outDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -401,14 +585,17 @@ export async function buildPakPatchToDisk(params: {
     sizeBytes: pakSize,
     dryRun: false,
     textCoveragePct,
-    fontCoveragePct: null,
+    fontCoveragePct,
     audioCoveragePct: null,
-    status: 'success',
+    status: warnings.length > 0 ? 'warning' : 'success',
     filesCreated: [pakFileName],
-    warnings: [],
+    warnings,
     outputFormat: 'pak',
     isTestBuild: false,
     validationPassed: pakSize > 0,
+    fontReplacements,
+    localizationDiagnosis,
+    fontDiagnosis,
   };
 }
 

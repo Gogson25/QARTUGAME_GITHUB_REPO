@@ -14,14 +14,21 @@ import {
 import type {
   BuildHistoryEntry,
   GameExecutableCandidate,
+  GameFontAsset,
   GameProject,
   InterfaceLang,
   ProjectBackupRecord,
   RestorePoint,
   TestBuildConfig,
   TranslationEntry,
+  UserFontItem,
   WorkflowStage,
 } from '../shared/types';
+import {
+  computeFontCoveragePct,
+  diagnoseFontRendering,
+  diagnoseLocalizationActivation,
+} from '../shared/localizationDiagnostics';
 import {
   compilePatchPayloadBytes,
   prepareTestBuildEntries,
@@ -34,6 +41,8 @@ interface TestBuildModalProps {
   isDesktop: boolean;
   project: GameProject | null;
   entries: TranslationEntry[];
+  fonts?: GameFontAsset[];
+  userFonts?: UserFontItem[];
   builds: BuildHistoryEntry[];
   restorePoints: RestorePoint[];
   workflowStage: WorkflowStage;
@@ -68,6 +77,8 @@ export function TestBuildModal({
   isDesktop,
   project,
   entries,
+  fonts = [],
+  userFonts = [],
   builds,
   restorePoints,
   workflowStage,
@@ -170,6 +181,21 @@ export function TestBuildModal({
         if (validation.valid) {
           triggerBrowserDownload(safeFileName, bytes, 'application/octet-stream');
         }
+        const georgianCount = plan.compiledEntries.filter((e) =>
+          /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText),
+        ).length;
+        const locDiag = diagnoseLocalizationActivation({
+          project,
+          targetCulture: project.targetLanguage || 'ka',
+          locresBytesWritten: bytes.byteLength,
+          locresEntriesWritten: plan.compiledEntries.length,
+          georgianEntriesCount: georgianCount,
+        });
+        const fntDiag = diagnoseFontRendering({
+          fonts,
+          userFonts,
+          dryRun: false,
+        });
         const build: BuildHistoryEntry = {
           id: `test_bld_${nextNum}_${Date.now()}`,
           projectId: project.id,
@@ -180,11 +206,16 @@ export function TestBuildModal({
           sizeBytes: bytes.byteLength,
           dryRun: false,
           textCoveragePct: plan.textCoveragePct,
-          fontCoveragePct: null,
+          fontCoveragePct: computeFontCoveragePct(fonts, userFonts),
           audioCoveragePct: null,
           status: !validation.valid ? 'blocked' : plan.warnings.length > 0 ? 'warning' : 'success',
           filesCreated: [safeFileName],
-          warnings: [...plan.warnings, ...validation.warnings],
+          warnings: [
+            ...plan.warnings,
+            ...validation.warnings,
+            ...(isKa ? locDiag.issuesKa : locDiag.issuesEn),
+            ...(isKa ? fntDiag.warningsKa : fntDiag.warningsEn),
+          ],
           outputFormat: fmt,
           isTestBuild: true,
           testBuildNumber: nextNum,
@@ -194,6 +225,8 @@ export function TestBuildModal({
           untranslatedPreservedCount: plan.untranslatedPreservedCount,
           errorSkippedCount: plan.errorSkippedCount,
           validationPassed: validation.valid,
+          localizationDiagnosis: locDiag,
+          fontDiagnosis: fntDiag,
         };
         onRecordBuild(build);
         setStatusMsg(
@@ -346,6 +379,21 @@ export function TestBuildModal({
               ? 'ტესტ ბილდი მუშაობს ნებისმიერ ეტაპზე (თუნდაც 1% ნათარგმნზე). უთარგმნელი და შეცდომიანი სტრიქონები არ წაიშლება — ისინი ავტომატურად დარჩება ორიგინალ ენაზე.'
               : 'Test Build works at any progress stage (even 1% translated). Untranslated and error-flagged lines are never blanked — their original source text is preserved cleanly.'}
           </p>
+
+          {fonts.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2 text-[11px] text-[var(--qg-text-secondary)]">
+              <span>
+                {isKa ? 'ფონტები პაკეტში:' : 'Fonts in build:'}{' '}
+                <strong className="font-mono text-[var(--qg-text)]">
+                  {fonts.filter((f) => Boolean(f.replacementFontId)).length}/{fonts.length}
+                </strong>{' '}
+                {isKa ? 'ჩანაცვლებული' : 'assigned'}
+              </span>
+              <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">
+                Content/Localization/Game/{project.targetLanguage || 'ka'}/Game.locres
+              </span>
+            </div>
+          )}
 
           {/* Build Config */}
           <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">

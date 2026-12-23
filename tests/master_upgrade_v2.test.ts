@@ -328,7 +328,7 @@ test('database + backupService: deduplication, sole backup protection, pre-resto
 
   try {
     const info = db.getInfo();
-    assert.equal(info.schemaVersion, 7);
+    assert.equal(info.schemaVersion, 8);
     assert.equal(db.runIntegrityCheck().ok, true);
 
     const proj = makeProject({ gameDir: dataDir });

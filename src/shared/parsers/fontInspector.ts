@@ -1,7 +1,7 @@
 /**
  * Real binary TrueType / OpenType (SFNT) font inspector.
- * Reads actual `name` and `cmap` tables (Format 4 BMP & Format 12 Full Unicode)
- * directly from .ttf/.otf bytes without external native dependencies.
+ * Reads `name`, `cmap` (Format 4 BMP & Format 12 Full Unicode), `head`,
+ * `hhea`, `hmtx`, `OS/2`, `maxp`, and `fvar` directly from .ttf/.otf bytes.
  */
 
 export interface GeorgianRangeCoverage {
@@ -13,6 +13,39 @@ export interface GeorgianRangeCoverage {
   supportedCodePoints: number;
   coveragePct: number;
   missingChars: string[];
+}
+
+export interface FontMetricsInfo {
+  unitsPerEm: number;
+  ascent: number;
+  descent: number;
+  lineGap: number;
+  lineHeightNormalized: number; // (ascent - descent + lineGap) / unitsPerEm
+  ascentNormalized: number;
+  descentNormalized: number;
+  avgAdvanceWidthNormalized: number;
+  weightClass: number;
+  widthClass: number;
+  isBold: boolean;
+  isItalic: boolean;
+  fsType: number;
+  embeddingAllowed: boolean;
+  isVariableFont: boolean;
+  variableAxes: string[];
+}
+
+export interface FontMetricComparison {
+  compatible: boolean;
+  lineHeightChangePct: number;
+  ascentChangePct: number;
+  avgWidthChangePct: number;
+  weightDiff: number;
+  warnings: Array<{
+    code: 'height_increase' | 'height_decrease' | 'width_shift' | 'variable_font' | 'embedding_restricted' | 'weight_mismatch';
+    severity: 'warning' | 'info';
+    messageKa: string;
+    messageEn: string;
+  }>;
 }
 
 export interface FontInspectionResult {
@@ -29,24 +62,37 @@ export interface FontInspectionResult {
   mkhedruliComplete: boolean;
   mtavruliComplete: boolean;
   nuskhuriComplete?: boolean;
+  latinComplete?: boolean;
   punctuationComplete?: boolean;
   digitsComplete?: boolean;
   missingPunctuation?: string[];
   missingDigits?: string[];
+  missingLatin?: string[];
   fileSizeBytes?: number;
   overallGeorgianPct: number;
+  projectUniqueCharsCount?: number;
+  projectCoveragePct?: number;
   projectMissingChars: string[];
+  metrics?: FontMetricsInfo;
 }
 
 const GEORGIAN_BASIC_MKHEDRULI = Array.from({ length: 33 }, (_, i) => 0x10d0 + i); // ა–ჰ
 const GEORGIAN_BASIC_ASOMTAVRULI = Array.from({ length: 38 }, (_, i) => 0x10a0 + i);
 const GEORGIAN_EXTENDED_MTAVRULI = Array.from({ length: 48 }, (_, i) => 0x1c90 + i);
 const GEORGIAN_SUPPLEMENT_NUSKHURI = Array.from({ length: 38 }, (_, i) => 0x2d00 + i);
-const GEORGIAN_PUNCTUATION = [0x201e, 0x201c, 0x2013, 0x2014, 0x2026]; // „ “ – — …
+const GEORGIAN_PUNCTUATION = [0x201e, 0x201c, 0x2013, 0x2014, 0x2026];
 const ASCII_DIGITS = Array.from({ length: 10 }, (_, i) => 0x0030 + i); // 0–9
+const LATIN_LETTERS = [
+  ...Array.from({ length: 26 }, (_, i) => 0x0041 + i), // A–Z
+  ...Array.from({ length: 26 }, (_, i) => 0x0061 + i), // a–z
+];
 
 function getU16(view: DataView, offset: number): number {
   return view.getUint16(offset, false);
+}
+
+function getI16(view: DataView, offset: number): number {
+  return view.getInt16(offset, false);
 }
 
 function getU32(view: DataView, offset: number): number {
@@ -76,10 +122,9 @@ function parseNameTable(view: DataView, bytes: Uint8Array, offset: number, lengt
     const strOff = stringStorageOffset + getU16(view, rec + 10);
     if (strOff + strLen > bytes.byteLength) continue;
 
-    // Prefer Windows Unicode (platform 3) over Mac Roman (platform 1)
     if (platformId === 3 && (encodingId === 1 || encodingId === 10)) {
       const value = decUtf16Be.decode(bytes.subarray(strOff, strOff + strLen)).trim();
-      if (value && (!result.has(nameId) || nameId === 1 || nameId === 4 || nameId === 13)) {
+      if (value && (!result.has(nameId) || nameId === 1 || nameId === 2 || nameId === 4 || nameId === 13 || nameId === 16 || nameId === 17)) {
         result.set(nameId, value);
       }
     } else if (platformId === 1 && encodingId === 0 && !result.has(nameId)) {
@@ -90,104 +135,142 @@ function parseNameTable(view: DataView, bytes: Uint8Array, offset: number, lengt
   return result;
 }
 
-function parseCmapTable(view: DataView, offset: number, byteLength: number): Set<number> {
-  const codePoints = new Set<number>();
-  if (offset + 4 > byteLength) return codePoints;
+interface CmapFormat12Group {
+  startChar: number;
+  endChar: number;
+  startGlyph: number;
+}
 
-  const numTables = getU16(view, offset + 2);
-  let bestSubtable = -1;
-  let bestFormat = -1;
+interface CmapFormat4Segment {
+  startCode: number;
+  endCode: number;
+  idDelta: number;
+  idRangeOff: number;
+  idRangeOffAddr: number;
+}
 
-  for (let i = 0; i < numTables; i += 1) {
-    const rec = offset + 4 + i * 8;
-    if (rec + 8 > byteLength) break;
-    const platformId = getU16(view, rec);
-    const encodingId = getU16(view, rec + 2);
-    const subOff = offset + getU32(view, rec + 4);
-    if (subOff + 2 > byteLength) continue;
-    const format = getU16(view, subOff);
+class CmapLookup {
+  private f12Groups: CmapFormat12Group[] = [];
+  private f4Segments: CmapFormat4Segment[] = [];
+  private view: DataView;
+  private byteLength: number;
+  public readonly hasSubtable: boolean;
 
-    const isUnicode =
-      (platformId === 3 && (encodingId === 10 || encodingId === 1)) || platformId === 0;
-    if (isUnicode) {
-      if (format === 12 && bestFormat !== 12) {
-        bestSubtable = subOff;
-        bestFormat = 12;
-      } else if (format === 4 && bestFormat === -1) {
-        bestSubtable = subOff;
-        bestFormat = 4;
+  constructor(view: DataView, offset: number, byteLength: number) {
+    this.view = view;
+    this.byteLength = byteLength;
+    this.hasSubtable = false;
+
+    if (offset + 4 > byteLength) return;
+    const numTables = getU16(view, offset + 2);
+    let bestSubtable = -1;
+    let bestFormat = -1;
+
+    for (let i = 0; i < numTables; i += 1) {
+      const rec = offset + 4 + i * 8;
+      if (rec + 8 > byteLength) break;
+      const platformId = getU16(view, rec);
+      const encodingId = getU16(view, rec + 2);
+      const subOff = offset + getU32(view, rec + 4);
+      if (subOff + 2 > byteLength) continue;
+      const format = getU16(view, subOff);
+
+      const isUnicode = (platformId === 3 && (encodingId === 10 || encodingId === 1)) || platformId === 0;
+      if (isUnicode) {
+        if (format === 12 && bestFormat !== 12) {
+          bestSubtable = subOff;
+          bestFormat = 12;
+        } else if (format === 4 && bestFormat === -1) {
+          bestSubtable = subOff;
+          bestFormat = 4;
+        }
+      }
+    }
+
+    if (bestSubtable === -1) return;
+    this.hasSubtable = true;
+
+    if (bestFormat === 12 && bestSubtable + 16 <= byteLength) {
+      const numGroups = getU32(view, bestSubtable + 12);
+      for (let g = 0; g < numGroups; g += 1) {
+        const rec = bestSubtable + 16 + g * 12;
+        if (rec + 12 > byteLength) break;
+        const startChar = getU32(view, rec);
+        const endChar = getU32(view, rec + 4);
+        const startGlyph = getU32(view, rec + 8);
+        if (endChar >= startChar) {
+          this.f12Groups.push({ startChar, endChar, startGlyph });
+        }
+      }
+    } else if (bestFormat === 4 && bestSubtable + 14 <= byteLength) {
+      const segCountX2 = getU16(view, bestSubtable + 6);
+      const segCount = Math.floor(segCountX2 / 2);
+      const endCodesStart = bestSubtable + 14;
+      const startCodesStart = endCodesStart + segCountX2 + 2;
+      const idDeltaStart = startCodesStart + segCountX2;
+      const idRangeOffsetStart = idDeltaStart + segCountX2;
+
+      if (idRangeOffsetStart + segCountX2 <= byteLength) {
+        for (let s = 0; s < segCount; s += 1) {
+          const endCode = getU16(view, endCodesStart + s * 2);
+          const startCode = getU16(view, startCodesStart + s * 2);
+          const idDelta = getI16(view, idDeltaStart + s * 2);
+          const idRangeOff = getU16(view, idRangeOffsetStart + s * 2);
+          if (startCode === 0xffff) break;
+          this.f4Segments.push({
+            startCode,
+            endCode,
+            idDelta,
+            idRangeOff,
+            idRangeOffAddr: idRangeOffsetStart + s * 2,
+          });
+        }
       }
     }
   }
 
-  if (bestSubtable === -1) return codePoints;
+  getGlyphId(cp: number): number {
+    if (!this.hasSubtable) return 0;
 
-  if (bestFormat === 12 && bestSubtable + 16 <= byteLength) {
-    const numGroups = getU32(view, bestSubtable + 12);
-    for (let g = 0; g < numGroups; g += 1) {
-      const rec = bestSubtable + 16 + g * 12;
-      if (rec + 12 > byteLength) break;
-      const startChar = getU32(view, rec);
-      const endChar = getU32(view, rec + 4);
-      const startGlyph = getU32(view, rec + 8);
-      if (endChar < startChar) continue;
-      // Glyph 0 is .notdef; if startGlyph is 0, the first char in the group is unmapped
-      const effectiveStart = startGlyph === 0 ? startChar + 1 : startChar;
-      if (effectiveStart > endChar) continue;
-      // Collect ranges intersecting Georgian, Latin-1/ASCII digits, and common punctuation
-      if (endChar >= 0x10a0 && effectiveStart <= 0x2d2f) {
-        for (let cp = Math.max(effectiveStart, 0x10a0); cp <= Math.min(endChar, 0x2d2f); cp += 1) {
-          codePoints.add(cp);
-        }
+    if (this.f12Groups.length > 0) {
+      let lo = 0;
+      let hi = this.f12Groups.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const g = this.f12Groups[mid];
+        if (cp < g.startChar) hi = mid - 1;
+        else if (cp > g.endChar) lo = mid + 1;
+        else return g.startGlyph + (cp - g.startChar);
       }
-      if (effectiveStart <= 0x00ff) {
-        for (let cp = effectiveStart; cp <= Math.min(endChar, 0x00ff); cp += 1) {
-          codePoints.add(cp);
+      return 0;
+    }
+
+    if (cp > 0xffff) return 0;
+    let lo = 0;
+    let hi = this.f4Segments.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const seg = this.f4Segments[mid];
+      if (cp < seg.startCode) hi = mid - 1;
+      else if (cp > seg.endCode) lo = mid + 1;
+      else {
+        if (seg.idRangeOff === 0) {
+          return (cp + seg.idDelta) & 0xffff;
         }
-      }
-      if (endChar >= 0x2010 && effectiveStart <= 0x2030) {
-        for (let cp = Math.max(effectiveStart, 0x2010); cp <= Math.min(endChar, 0x2030); cp += 1) {
-          codePoints.add(cp);
+        const addr = seg.idRangeOffAddr + seg.idRangeOff + (cp - seg.startCode) * 2;
+        if (addr + 2 <= this.byteLength) {
+          const raw = getU16(this.view, addr);
+          return raw !== 0 ? (raw + seg.idDelta) & 0xffff : 0;
         }
+        return 0;
       }
     }
-  } else if (bestFormat === 4 && bestSubtable + 14 <= byteLength) {
-    const segCountX2 = getU16(view, bestSubtable + 6);
-    const segCount = segCountX2 / 2;
-    const endCodesStart = bestSubtable + 14;
-    const startCodesStart = endCodesStart + segCountX2 + 2;
-    const idDeltaStart = startCodesStart + segCountX2;
-    const idRangeOffsetStart = idDeltaStart + segCountX2;
-
-    if (idRangeOffsetStart + segCountX2 <= byteLength) {
-      for (let s = 0; s < segCount; s += 1) {
-        const endCode = getU16(view, endCodesStart + s * 2);
-        const startCode = getU16(view, startCodesStart + s * 2);
-        const idDelta = view.getInt16(idDeltaStart + s * 2, false);
-        const idRangeOff = getU16(view, idRangeOffsetStart + s * 2);
-        if (startCode === 0xffff) break;
-
-        for (let cp = startCode; cp <= endCode; cp += 1) {
-          if (cp > 0x2d2f && cp !== 0xffff) break;
-          let glyphId = 0;
-          if (idRangeOff === 0) {
-            glyphId = (cp + idDelta) & 0xffff;
-          } else {
-            const addr = idRangeOffsetStart + s * 2 + idRangeOff + (cp - startCode) * 2;
-            if (addr + 2 <= byteLength) {
-              const raw = getU16(view, addr);
-              glyphId = raw !== 0 ? (raw + idDelta) & 0xffff : 0;
-            }
-          }
-          if (glyphId !== 0) {
-            codePoints.add(cp);
-          }
-        }
-      }
-    }
+    return 0;
   }
 
-  return codePoints;
+  has(cp: number): boolean {
+    return this.getGlyphId(cp) !== 0;
+  }
 }
 
 function evaluateRange(
@@ -196,11 +279,11 @@ function evaluateRange(
   labelEn: string,
   range: string,
   cps: number[],
-  supported: Set<number>,
+  cmap: CmapLookup,
 ): GeorgianRangeCoverage {
   const missingChars: string[] = [];
   for (const cp of cps) {
-    if (!supported.has(cp)) {
+    if (!cmap.has(cp)) {
       missingChars.push(String.fromCodePoint(cp));
     }
   }
@@ -214,6 +297,216 @@ function evaluateRange(
     supportedCodePoints,
     coveragePct: cps.length > 0 ? Math.round((supportedCodePoints / cps.length) * 100) : 0,
     missingChars,
+  };
+}
+
+function parseFontMetrics(
+  view: DataView,
+  bytes: Uint8Array,
+  tables: Map<string, { offset: number; length: number }>,
+  totalGlyphCount: number,
+  subfamilyName: string,
+): FontMetricsInfo {
+  const head = tables.get('head');
+  const hhea = tables.get('hhea');
+  const hmtx = tables.get('hmtx');
+  const os2 = tables.get('OS/2');
+  const fvar = tables.get('fvar');
+
+  const unitsPerEm = head && head.offset + 20 <= bytes.byteLength ? Math.max(16, getU16(view, head.offset + 18)) : 1000;
+
+  let ascent = Math.round(unitsPerEm * 0.8);
+  let descent = -Math.round(unitsPerEm * 0.2);
+  let lineGap = 0;
+  let numberOfHMetrics = 0;
+  if (hhea && hhea.offset + 36 <= bytes.byteLength) {
+    ascent = getI16(view, hhea.offset + 4);
+    descent = getI16(view, hhea.offset + 6);
+    lineGap = getI16(view, hhea.offset + 8);
+    numberOfHMetrics = getU16(view, hhea.offset + 34);
+  }
+
+  let avgAdvanceWidth = Math.round(unitsPerEm * 0.55);
+  if (hmtx && numberOfHMetrics > 0 && hmtx.offset + 4 <= bytes.byteLength) {
+    const count = Math.min(numberOfHMetrics, totalGlyphCount || numberOfHMetrics, 256);
+    let sum = 0;
+    let counted = 0;
+    for (let i = 0; i < count; i += 1) {
+      const off = hmtx.offset + i * 4;
+      if (off + 2 > bytes.byteLength) break;
+      const adv = getU16(view, off);
+      if (adv > 0) {
+        sum += adv;
+        counted += 1;
+      }
+    }
+    if (counted > 0) {
+      avgAdvanceWidth = Math.round(sum / counted);
+    }
+  }
+
+  let weightClass = 400;
+  let widthClass = 5;
+  let fsType = 0;
+  let fsSelection = 0;
+  if (os2 && os2.offset + 64 <= bytes.byteLength) {
+    weightClass = getU16(view, os2.offset + 4) || 400;
+    widthClass = getU16(view, os2.offset + 6) || 5;
+    fsType = getU16(view, os2.offset + 8);
+    fsSelection = getU16(view, os2.offset + 62);
+    if (os2.offset + 74 <= bytes.byteLength) {
+      const typoAsc = getI16(view, os2.offset + 68);
+      const typoDesc = getI16(view, os2.offset + 70);
+      const typoGap = getI16(view, os2.offset + 72);
+      // Prefer non-zero hhea, otherwise fallback to OS/2 typographic metrics
+      if (ascent === 0 && typoAsc > 0) ascent = typoAsc;
+      if (descent === 0 && typoDesc < 0) descent = typoDesc;
+      if (lineGap === 0 && typoGap >= 0) lineGap = typoGap;
+    }
+  }
+
+  const lowerSub = subfamilyName.toLowerCase();
+  const isBold = Boolean(fsSelection & 0x20) || weightClass >= 600 || lowerSub.includes('bold');
+  const isItalic = Boolean(fsSelection & 0x01) || Boolean(fsSelection & 0x200) || lowerSub.includes('italic') || lowerSub.includes('oblique');
+
+  // Bit 1 of fsType (0x0002) indicates Restricted License embedding
+  const restrictedOnly = (fsType & 0x000f) === 0x0002;
+
+  const variableAxes: string[] = [];
+  if (fvar && fvar.offset + 16 <= bytes.byteLength) {
+    const axesArrayOffset = fvar.offset + getU16(view, fvar.offset + 4);
+    const axisCount = getU16(view, fvar.offset + 8);
+    const axisSize = getU16(view, fvar.offset + 10);
+    for (let i = 0; i < Math.min(axisCount, 12); i += 1) {
+      const pos = axesArrayOffset + i * axisSize;
+      if (pos + 4 > bytes.byteLength) break;
+      variableAxes.push(readTag(bytes, pos));
+    }
+  }
+
+  const rawLineHeight = ascent - descent + lineGap;
+  return {
+    unitsPerEm,
+    ascent,
+    descent,
+    lineGap,
+    lineHeightNormalized: Number((rawLineHeight / unitsPerEm).toFixed(3)),
+    ascentNormalized: Number((ascent / unitsPerEm).toFixed(3)),
+    descentNormalized: Number((descent / unitsPerEm).toFixed(3)),
+    avgAdvanceWidthNormalized: Number((avgAdvanceWidth / unitsPerEm).toFixed(3)),
+    weightClass,
+    widthClass,
+    isBold,
+    isItalic,
+    fsType,
+    embeddingAllowed: !restrictedOnly,
+    isVariableFont: tables.has('fvar'),
+    variableAxes,
+  };
+}
+
+export function compareFontMetrics(
+  original: FontInspectionResult | undefined,
+  replacement: FontInspectionResult | undefined,
+): FontMetricComparison {
+  const warnings: FontMetricComparison['warnings'] = [];
+  if (!replacement?.valid || !replacement.metrics) {
+    return {
+      compatible: true,
+      lineHeightChangePct: 0,
+      ascentChangePct: 0,
+      avgWidthChangePct: 0,
+      weightDiff: 0,
+      warnings,
+    };
+  }
+
+  const r = replacement.metrics;
+  if (r.isVariableFont) {
+    warnings.push({
+      code: 'variable_font',
+      severity: 'warning',
+      messageKa: `ცვლადი ფონტი (${r.variableAxes.join(', ') || 'fvar'}): Unreal Engine-ის ზოგი ვერსია სტატიკურ TTF/OTF წონებს ამჯობინებს.`,
+      messageEn: `Variable font (${r.variableAxes.join(', ') || 'fvar'}): static weight TTF/OTF files are safer in older Unreal builds.`,
+    });
+  }
+
+  if (!r.embeddingAllowed) {
+    warnings.push({
+      code: 'embedding_restricted',
+      severity: 'warning',
+      messageKa: 'ფონტის OS/2 მეტადატა შეიცავს Restricted License ფლაგს — გადაამოწმეთ გავრცელების უფლებები.',
+      messageEn: 'Font OS/2 fsType flags indicate restricted embedding — verify redistribution rights.',
+    });
+  }
+
+  if (!original?.valid || !original.metrics) {
+    return {
+      compatible: true,
+      lineHeightChangePct: 0,
+      ascentChangePct: 0,
+      avgWidthChangePct: 0,
+      weightDiff: 0,
+      warnings,
+    };
+  }
+
+  const o = original.metrics;
+  const lineHeightChangePct =
+    o.lineHeightNormalized > 0
+      ? Math.round(((r.lineHeightNormalized - o.lineHeightNormalized) / o.lineHeightNormalized) * 100)
+      : 0;
+  const ascentChangePct =
+    o.ascentNormalized > 0
+      ? Math.round(((r.ascentNormalized - o.ascentNormalized) / o.ascentNormalized) * 100)
+      : 0;
+  const avgWidthChangePct =
+    o.avgAdvanceWidthNormalized > 0
+      ? Math.round(((r.avgAdvanceWidthNormalized - o.avgAdvanceWidthNormalized) / o.avgAdvanceWidthNormalized) * 100)
+      : 0;
+  const weightDiff = r.weightClass - o.weightClass;
+
+  if (lineHeightChangePct >= 15) {
+    warnings.push({
+      code: 'height_increase',
+      severity: 'warning',
+      messageKa: `სტრიქონის სიმაღლე იზრდება +${lineHeightChangePct}%-ით — შესაძლოა UI ღილაკებში ტექსტი ჩამოიჭრას.`,
+      messageEn: `Line height increases by +${lineHeightChangePct}% — verify tight UI labels do not clip vertically.`,
+    });
+  } else if (lineHeightChangePct <= -15) {
+    warnings.push({
+      code: 'height_decrease',
+      severity: 'info',
+      messageKa: `სტრიქონის სიმაღლე მცირდება ${lineHeightChangePct}%-ით — სტრიქონებს შორის დაშორება უფრო მჭიდრო იქნება.`,
+      messageEn: `Line height decreases by ${lineHeightChangePct}% — vertical spacing will appear tighter.`,
+    });
+  }
+
+  if (Math.abs(avgWidthChangePct) >= 18) {
+    warnings.push({
+      code: 'width_shift',
+      severity: 'warning',
+      messageKa: `საშუალო გლიფის სიგანე იცვლება ${avgWidthChangePct > 0 ? `+${avgWidthChangePct}` : avgWidthChangePct}%-ით.`,
+      messageEn: `Average glyph advance width shifts by ${avgWidthChangePct > 0 ? `+${avgWidthChangePct}` : avgWidthChangePct}% vs original font.`,
+    });
+  }
+
+  if (Math.abs(weightDiff) >= 200) {
+    warnings.push({
+      code: 'weight_mismatch',
+      severity: 'info',
+      messageKa: `სისქის სხვაობა: ორიგინალი ${o.weightClass} -> შემცვლელი ${r.weightClass}.`,
+      messageEn: `Font weight differs: original ${o.weightClass} vs replacement ${r.weightClass}.`,
+    });
+  }
+
+  return {
+    compatible: warnings.every((w) => w.severity !== 'warning' || w.code === 'height_increase' || w.code === 'width_shift'),
+    lineHeightChangePct,
+    ascentChangePct,
+    avgWidthChangePct,
+    weightDiff,
+    warnings,
   };
 }
 
@@ -304,7 +597,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
   const totalGlyphCount = maxpTbl && maxpTbl.offset + 6 <= bytes.byteLength ? getU16(view, maxpTbl.offset + 4) : 0;
 
   const cmapTbl = tables.get('cmap');
-  const supported = cmapTbl ? parseCmapTable(view, cmapTbl.offset, bytes.byteLength) : new Set<number>();
+  const cmap = cmapTbl ? new CmapLookup(view, cmapTbl.offset, bytes.byteLength) : new CmapLookup(view, bytes.byteLength, bytes.byteLength);
 
   const basicRange = evaluateRange(
     'basic',
@@ -312,7 +605,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
     'Georgian (Mkhedruli + Asomtavruli)',
     'U+10A0–U+10FF',
     [...GEORGIAN_BASIC_ASOMTAVRULI, ...GEORGIAN_BASIC_MKHEDRULI],
-    supported,
+    cmap,
   );
   const extendedRange = evaluateRange(
     'extended',
@@ -320,7 +613,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
     'Georgian Extended (Mtavruli)',
     'U+1C90–U+1CBF',
     GEORGIAN_EXTENDED_MTAVRULI,
-    supported,
+    cmap,
   );
   const supplementRange = evaluateRange(
     'supplement',
@@ -328,26 +621,35 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
     'Georgian Supplement (Nuskhuri)',
     'U+2D00–U+2D2F',
     GEORGIAN_SUPPLEMENT_NUSKHURI,
-    supported,
+    cmap,
   );
 
-  const mkhedruliComplete = GEORGIAN_BASIC_MKHEDRULI.every((cp) => supported.has(cp));
-  const mtavruliComplete = GEORGIAN_EXTENDED_MTAVRULI.every((cp) => supported.has(cp));
-  const nuskhuriComplete = GEORGIAN_SUPPLEMENT_NUSKHURI.every((cp) => supported.has(cp));
+  const mkhedruliComplete = GEORGIAN_BASIC_MKHEDRULI.every((cp) => cmap.has(cp));
+  const mtavruliComplete = GEORGIAN_EXTENDED_MTAVRULI.every((cp) => cmap.has(cp));
+  const nuskhuriComplete = GEORGIAN_SUPPLEMENT_NUSKHURI.every((cp) => cmap.has(cp));
+  const missingLatin = LATIN_LETTERS
+    .filter((cp) => !cmap.has(cp))
+    .map((cp) => String.fromCodePoint(cp));
+  const latinComplete = missingLatin.length === 0;
   const missingPunctuation = GEORGIAN_PUNCTUATION
-    .filter((cp) => !supported.has(cp))
+    .filter((cp) => !cmap.has(cp))
     .map((cp) => String.fromCodePoint(cp));
   const missingDigits = ASCII_DIGITS
-    .filter((cp) => !supported.has(cp))
+    .filter((cp) => !cmap.has(cp))
     .map((cp) => String.fromCodePoint(cp));
   const punctuationComplete = missingPunctuation.length === 0;
   const digitsComplete = missingDigits.length === 0;
 
+  // Verify ALL non-whitespace unique characters used across project texts (Georgian, Latin, symbols, punctuation)
+  const uniqueProjectChars = new Set<string>();
   const projectMissingSet = new Set<string>();
   for (const text of extraProjectTexts) {
     for (const ch of text) {
       const cp = ch.codePointAt(0);
-      if (cp !== undefined && cp >= 0x10a0 && cp <= 0x2d2f && !supported.has(cp)) {
+      if (cp === undefined) continue;
+      if (cp <= 0x20 || cp === 0x0a || cp === 0x0d || cp === 0x09) continue;
+      uniqueProjectChars.add(ch);
+      if (!cmap.has(cp)) {
         projectMissingSet.add(ch);
       }
     }
@@ -357,25 +659,40 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
   const supportedCp =
     basicRange.supportedCodePoints + extendedRange.supportedCodePoints + supplementRange.supportedCodePoints;
 
+  const familyName = names.get(16) ?? names.get(1) ?? 'Unknown Family';
+  const subfamilyName = names.get(17) ?? names.get(2) ?? 'Regular';
+  const metrics = parseFontMetrics(view, bytes, tables, totalGlyphCount, subfamilyName);
+
+  const projectUniqueCharsCount = uniqueProjectChars.size;
+  const projectCoveragePct =
+    projectUniqueCharsCount > 0
+      ? Math.round(((projectUniqueCharsCount - projectMissingSet.size) / projectUniqueCharsCount) * 100)
+      : undefined;
+
   return {
     valid: true,
     format,
-    familyName: names.get(1) ?? 'Unknown Family',
-    subfamilyName: names.get(2) ?? 'Regular',
-    fullName: names.get(4) ?? names.get(1) ?? 'Unknown Font',
+    familyName,
+    subfamilyName,
+    fullName: names.get(4) ?? `${familyName} ${subfamilyName}`.trim(),
     version: names.get(5) ?? '',
-    license: names.get(13) ?? 'Not embedded in font metadata',
+    license: names.get(13) ?? names.get(14) ?? 'Not embedded in font metadata',
     totalGlyphCount,
     ranges: [basicRange, extendedRange, supplementRange],
     mkhedruliComplete,
     mtavruliComplete,
     nuskhuriComplete,
+    latinComplete,
     punctuationComplete,
     digitsComplete,
     missingPunctuation,
     missingDigits,
+    missingLatin,
     fileSizeBytes: bytes.byteLength,
     overallGeorgianPct: totalCp > 0 ? Math.round((supportedCp / totalCp) * 100) : 0,
+    projectUniqueCharsCount,
+    projectCoveragePct,
     projectMissingChars: Array.from(projectMissingSet),
+    metrics,
   };
 }

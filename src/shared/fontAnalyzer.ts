@@ -47,8 +47,8 @@ export const CURATED_GEORGIAN_FONTS: ReplacementFont[] = [
     supportedRanges: ['Georgian Mkhedruli', 'Georgian Mtavruli', 'Latin Extended', 'Cyrillic', 'Digits'],
     georgianCoveragePct: 100,
     sourceUrl: 'https://bboxtype.com/typefaces/FiraGO/',
-    notesKa: 'მოდერნული ტექნიკური ფონტი Sci-Fi და თანამედროვე UI-სთვის. ინსტალაციისას გამოიყენება OFL ლიცენზიით.',
-    notesEn: 'Modern geometric humanist sans great for sci-fi and clean UI. Requires separate download under OFL.',
+    notesKa: 'მოდერნული ტექნიკური ფონტი Sci-Fi და თანამედროვე UI-სთვის. იმპორტის შემდეგ სრულად თავსებადია OFL ლიცენზიით.',
+    notesEn: 'Modern geometric humanist sans great for sci-fi and clean UI. Available under SIL OFL 1.1.',
   },
   {
     id: 'dejavu-sans-georgian',
@@ -88,7 +88,6 @@ export function analyzeProjectGlyphCoverage(
     }
   }
 
-  // Always include base Georgian alphabet in check
   for (const ch of GEORGIAN_MKHEDRULI) {
     uniqueChars.add(ch);
   }
@@ -98,6 +97,21 @@ export function analyzeProjectGlyphCoverage(
     const code = ch.charCodeAt(0);
     const isGeorgianMkhedruli = code >= 0x10d0 && code <= 0x10ff;
     const isGeorgianMtavruli = code >= 0x1c90 && code <= 0x1cbf;
+
+    if (font?.inspection?.valid) {
+      if (font.inspection.projectMissingChars.includes(ch)) {
+        missingChars.push(ch);
+        continue;
+      }
+      if (isGeorgianMkhedruli && !font.inspection.mkhedruliComplete) {
+        const range = font.inspection.ranges.find((r) => r.id === 'basic');
+        if (range?.missingChars.includes(ch)) missingChars.push(ch);
+      } else if (isGeorgianMtavruli && !font.inspection.mtavruliComplete) {
+        const range = font.inspection.ranges.find((r) => r.id === 'extended');
+        if (range?.missingChars.includes(ch)) missingChars.push(ch);
+      }
+      continue;
+    }
 
     if (!hasGeorgianSupport && (isGeorgianMkhedruli || isGeorgianMtavruli)) {
       missingChars.push(ch);
@@ -117,7 +131,7 @@ export function analyzeProjectGlyphCoverage(
   return {
     totalUniqueChars,
     supportedCount,
-    missingChars: missingChars.slice(0, 40),
+    missingChars: missingChars.slice(0, 60),
     coveragePct,
     supportsAllGeorgianLetters,
   };

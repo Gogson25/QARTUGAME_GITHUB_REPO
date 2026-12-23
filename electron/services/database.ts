@@ -25,10 +25,11 @@ import type {
   TranslationCheckpoint,
   TranslationEntry,
   TranslationMemoryEntry,
+  UserFontItem,
 } from '../../src/shared/types.js';
 import { normalizeTmRecord } from '../../src/shared/tmEngine.js';
 
-const CURRENT_SCHEMA_VERSION = 7;
+const CURRENT_SCHEMA_VERSION = 8;
 
 const DEFAULT_KNOWLEDGE_BASE: KnowledgeBaseEntry[] = [
   {
@@ -239,6 +240,23 @@ export const SQLITE_MIGRATIONS = [
     data_json TEXT NOT NULL
   );`,
   `CREATE INDEX IF NOT EXISTS idx_backups_project_created ON project_backups(project_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS user_fonts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    name TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    data_json TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_user_fonts_project ON user_fonts(project_id, sha256);`,
+  `CREATE TABLE IF NOT EXISTS font_assignments (
+    project_id TEXT NOT NULL,
+    game_font_id TEXT NOT NULL,
+    replacement_font_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, game_font_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );`,
 ];
 
 interface JsonStoreShape {
@@ -247,6 +265,8 @@ interface JsonStoreShape {
   glossary: Record<string, GlossaryTerm[]>;
   characters: Record<string, CharacterProfile[]>;
   fonts?: Record<string, GameFontAsset[]>;
+  userFonts?: UserFontItem[];
+  fontAssignments?: Record<string, Record<string, string>>;
   audioAssets?: Record<string, AudioAsset[]>;
   subtitles?: Record<string, SubtitleCue[]>;
   checkpoints?: Record<string, TranslationCheckpoint>;
@@ -334,6 +354,8 @@ export class QartuDatabase {
           glossary: {},
           characters: {},
           fonts: {},
+          userFonts: [],
+          fontAssignments: {},
           audioAssets: {},
           subtitles: {},
           checkpoints: {},
@@ -439,6 +461,8 @@ export class QartuDatabase {
         glossary: raw.glossary ?? {},
         characters: raw.characters ?? {},
         fonts: raw.fonts ?? {},
+        userFonts: raw.userFonts ?? [],
+        fontAssignments: raw.fontAssignments ?? {},
         audioAssets: raw.audioAssets ?? {},
         subtitles: raw.subtitles ?? {},
         checkpoints: raw.checkpoints ?? {},
@@ -462,6 +486,8 @@ export class QartuDatabase {
         glossary: {},
         characters: {},
         fonts: {},
+        userFonts: [],
+        fontAssignments: {},
         audioAssets: {},
         subtitles: {},
         checkpoints: {},
@@ -538,6 +564,8 @@ export class QartuDatabase {
         this.sqliteDb!.prepare('DELETE FROM artwork_cache WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM resource_fingerprints WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM gemini_usage_history WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare('DELETE FROM user_fonts WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare('DELETE FROM font_assignments WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
       });
       tx();
@@ -549,6 +577,8 @@ export class QartuDatabase {
     delete store.glossary[projectId];
     delete store.characters[projectId];
     if (store.fonts) delete store.fonts[projectId];
+    if (store.userFonts) store.userFonts = store.userFonts.filter((u) => u.projectId !== projectId);
+    if (store.fontAssignments) delete store.fontAssignments[projectId];
     if (store.audioAssets) delete store.audioAssets[projectId];
     if (store.subtitles) delete store.subtitles[projectId];
     if (store.checkpoints) delete store.checkpoints[projectId];
@@ -1065,6 +1095,102 @@ export class QartuDatabase {
     const store = this.readJson();
     store.fonts = store.fonts ?? {};
     store.fonts[projectId] = fonts;
+    this.writeJsonAtomic(store);
+  }
+
+  /* ---- Managed User Fonts & Persistent Font Assignments ---- */
+
+  getUserFonts(projectId?: string): UserFontItem[] {
+    if (this.sqliteDb) {
+      const rows = projectId
+        ? (this.sqliteDb
+            .prepare('SELECT data_json FROM user_fonts WHERE project_id = ? OR project_id = ? ORDER BY added_at DESC')
+            .all(projectId, 'global') as Array<{ data_json: string }>)
+        : (this.sqliteDb
+            .prepare('SELECT data_json FROM user_fonts ORDER BY added_at DESC')
+            .all() as Array<{ data_json: string }>);
+      return rows.map((r) => JSON.parse(r.data_json) as UserFontItem);
+    }
+    const all = this.readJson().userFonts ?? [];
+    if (!projectId) return all;
+    return all.filter((u) => u.projectId === projectId || u.projectId === 'global');
+  }
+
+  saveUserFont(item: UserFontItem): void {
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO user_fonts (id, project_id, sha256, name, added_at, data_json)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             project_id = excluded.project_id,
+             sha256 = excluded.sha256,
+             name = excluded.name,
+             data_json = excluded.data_json`,
+        )
+        .run(item.id, item.projectId, item.sha256, item.name, item.addedAt, JSON.stringify(item));
+      return;
+    }
+    const store = this.readJson();
+    const list = (store.userFonts ?? []).filter((u) => u.id !== item.id);
+    list.unshift(item);
+    store.userFonts = list;
+    this.writeJsonAtomic(store);
+  }
+
+  deleteUserFont(fontId: string): void {
+    if (this.sqliteDb) {
+      this.sqliteDb.prepare('DELETE FROM user_fonts WHERE id = ?').run(fontId);
+      return;
+    }
+    const store = this.readJson();
+    store.userFonts = (store.userFonts ?? []).filter((u) => u.id !== fontId);
+    this.writeJsonAtomic(store);
+  }
+
+  getFontAssignments(projectId: string): Record<string, string> {
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT game_font_id, replacement_font_id FROM font_assignments WHERE project_id = ?')
+        .all(projectId) as Array<{ game_font_id: string; replacement_font_id: string }>;
+      const map: Record<string, string> = {};
+      for (const r of rows) {
+        map[r.game_font_id] = r.replacement_font_id;
+      }
+      return map;
+    }
+    return this.readJson().fontAssignments?.[projectId] ?? {};
+  }
+
+  setFontAssignment(projectId: string, gameFontId: string, replacementFontId: string | null): void {
+    const now = new Date().toISOString();
+    if (this.sqliteDb) {
+      if (!replacementFontId) {
+        this.sqliteDb
+          .prepare('DELETE FROM font_assignments WHERE project_id = ? AND game_font_id = ?')
+          .run(projectId, gameFontId);
+      } else {
+        this.sqliteDb
+          .prepare(
+            `INSERT INTO font_assignments (project_id, game_font_id, replacement_font_id, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(project_id, game_font_id) DO UPDATE SET
+               replacement_font_id = excluded.replacement_font_id,
+               updated_at = excluded.updated_at`,
+          )
+          .run(projectId, gameFontId, replacementFontId, now);
+      }
+      return;
+    }
+    const store = this.readJson();
+    store.fontAssignments = store.fontAssignments ?? {};
+    const projMap = { ...(store.fontAssignments[projectId] ?? {}) };
+    if (!replacementFontId) {
+      delete projMap[gameFontId];
+    } else {
+      projMap[gameFontId] = replacementFontId;
+    }
+    store.fontAssignments[projectId] = projMap;
     this.writeJsonAtomic(store);
   }
 

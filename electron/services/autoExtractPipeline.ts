@@ -429,7 +429,19 @@ export async function autoAnalyzeAndExtractGame(params: {
             [path.relative(archOutDir, outTtf).replace(/\\/g, '/')],
             { archivePath: arch.relativePath, targetLanguage: targetLang },
           );
-          fonts.push(...parsedFont.fonts);
+          for (const pf of parsedFont.fonts) {
+            fonts.push({
+              ...pf,
+              name: path.basename(urel),
+              assetName: path.basename(urel, path.extname(urel)),
+              internalPath: urel,
+              format: 'ufont',
+              unrealClass: 'FontFace',
+              storageKind: 'ufont_container',
+              archivePath: arch.relativePath,
+              extractedPreviewPath: outTtf,
+            });
+          }
           resourceReports.push(...parsedFont.resourceReports);
         } else {
           let uSize = 0;

@@ -97,7 +97,16 @@ export interface UeHelperStringEntry {
 
 export async function runUeHelper(params: {
   toolsDir: string;
-  mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font' | 'inspect-fonts';
+  mode:
+    | 'version'
+    | 'inspect-dir'
+    | 'extract-strings'
+    | 'import-strings'
+    | 'extract-pak-loc'
+    | 'extract-font'
+    | 'inspect-fonts'
+    | 'scan-archive-fonts'
+    | 'rebuild-font';
   inputPath: string;
   outputPath?: string;
   extraJsonPath?: string;
@@ -150,6 +159,25 @@ export async function runUeHelper(params: {
       break;
     case 'inspect-fonts':
       args = ['inspect-fonts', input];
+      if (params.outputPath) {
+        args.push('--extract-dir', path.resolve(params.outputPath));
+      }
+      break;
+    case 'scan-archive-fonts':
+      if (!params.extraJsonPath) return { ok: false, stdout: '', stderr: '', error: 'Missing outputJson path.' };
+      args = ['scan-archive-fonts', input, path.resolve(params.extraJsonPath)];
+      if (params.aesKey?.trim()) {
+        args.push('--aes', params.aesKey.trim());
+      }
+      if (params.outputPath) {
+        args.push('--extract-dir', path.resolve(params.outputPath));
+      }
+      break;
+    case 'rebuild-font':
+      if (!params.extraJsonPath || !params.outputPath) {
+        return { ok: false, stdout: '', stderr: '', error: 'Missing replacement font path or output path.' };
+      }
+      args = ['rebuild-font', input, path.resolve(params.extraJsonPath), path.resolve(params.outputPath)];
       break;
     default:
       return { ok: false, stdout: '', stderr: '', error: `Unsupported QartuUeHelper mode: ${String(params.mode)}` };

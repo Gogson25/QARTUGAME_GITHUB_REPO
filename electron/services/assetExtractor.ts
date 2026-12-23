@@ -383,15 +383,34 @@ export function extractAssetsFromDisk(
           id: `${projectId}_fnt_${fonts.length + 1}`,
           projectId,
           name: fileName,
+          assetName: path.basename(fileName, ext),
           internalPath: cleanRel,
           format: ext === '.ttf' ? 'ttf' : 'otf',
           sizeBytes: buf.byteLength,
-          usedInGame: true,
+          usedInGame: !isEngine,
           hasGeorgianGlyphs: inspection.mkhedruliComplete,
           georgianCoveragePct: inspection.overallGeorgianPct,
           missingCharsSample: basic ? basic.missingChars.slice(0, 16) : [],
           status: inspection.valid ? (inspection.mkhedruliComplete ? 'validated' : 'needs_replacement') : 'unsupported',
           inspection,
+          assetCategory: isEngine ? 'engine' : 'game',
+          unrealClass: 'SFNT',
+          storageKind: 'standalone_sfnt',
+          familyName: inspection.valid ? inspection.familyName : undefined,
+          subfamilyName: inspection.valid ? inspection.subfamilyName : undefined,
+          fontWeight: inspection.metrics?.weightClass ?? 400,
+          fontStyle: inspection.metrics?.isItalic ? 'italic' : 'normal',
+          isBold: inspection.metrics?.isBold ?? false,
+          isItalic: inspection.metrics?.isItalic ?? false,
+          isVariableFont: inspection.metrics?.isVariableFont ?? false,
+          extractionState: inspection.valid ? 'complete' : 'failed',
+          compatibilityStatus: inspection.valid ? 'full' : 'unsupported',
+          workflowStatus: !inspection.valid
+            ? 'unsupported_structure'
+            : inspection.mkhedruliComplete
+              ? 'georgian_supported'
+              : 'needs_georgian',
+          extractedPreviewPath: absPath,
         });
         resourceReports.push({
           id: `res_${pathIdx}_fnt_${fonts.length}`,

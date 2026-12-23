@@ -169,6 +169,24 @@ const api: ElectronQartuAPI = {
   dbSaveTmUsageEvent: (event) => ipcRenderer.invoke('db:saveTmUsageEvent', event) as Promise<boolean>,
   dbGetFonts: (projectId) => ipcRenderer.invoke('db:getFonts', projectId) as ReturnType<ElectronQartuAPI['dbGetFonts']>,
   dbSaveFonts: (projectId, fonts) => ipcRenderer.invoke('db:saveFonts', projectId, fonts) as Promise<boolean>,
+  fontsGetUserLibrary: (projectId) =>
+    ipcRenderer.invoke('fonts:getUserLibrary', projectId) as ReturnType<NonNullable<ElectronQartuAPI['fontsGetUserLibrary']>>,
+  fontsImportUserFiles: (params) =>
+    ipcRenderer.invoke('fonts:importUserFiles', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsImportUserFiles']>>,
+  fontsImportUserBinary: (params) =>
+    ipcRenderer.invoke('fonts:importUserBinary', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsImportUserBinary']>>,
+  fontsRenameUserFont: (params) =>
+    ipcRenderer.invoke('fonts:renameUserFont', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsRenameUserFont']>>,
+  fontsUpdateUserFontLicense: (params) =>
+    ipcRenderer.invoke('fonts:updateUserFontLicense', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsUpdateUserFontLicense']>>,
+  fontsDeleteUserFont: (params) =>
+    ipcRenderer.invoke('fonts:deleteUserFont', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsDeleteUserFont']>>,
+  fontsScanGame: (params) =>
+    ipcRenderer.invoke('fonts:scanGame', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsScanGame']>>,
+  fontsSaveAssignments: (params) =>
+    ipcRenderer.invoke('fonts:saveAssignments', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsSaveAssignments']>>,
+  fontsReadPreviewBytes: (params) =>
+    ipcRenderer.invoke('fonts:readPreviewBytes', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsReadPreviewBytes']>>,
   dbGetAudioAssets: (projectId) =>
     ipcRenderer.invoke('db:getAudioAssets', projectId) as ReturnType<ElectronQartuAPI['dbGetAudioAssets']>,
   dbSaveAudioAssets: (projectId, assets) => ipcRenderer.invoke('db:saveAudioAssets', projectId, assets) as Promise<boolean>,

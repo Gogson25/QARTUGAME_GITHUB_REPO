@@ -22,7 +22,14 @@ import type {
   ProjectBackupRecord,
   RestorePoint,
   TranslationEntry,
+  UserFontItem,
 } from '../shared/types';
+import {
+  computeFontCompatibility,
+  computeFontCoveragePct,
+  diagnoseFontRendering,
+  diagnoseLocalizationActivation,
+} from '../shared/localizationDiagnostics';
 import { writeLocresCompactV1 } from '../shared/parsers/locresParser';
 import { exportTranslationsToCsv, exportTranslationsToPo, triggerFileDownload } from '../shared/fileFormats';
 
@@ -32,6 +39,7 @@ interface BuildTestViewProps {
   project: GameProject | null;
   entries: TranslationEntry[];
   fonts: GameFontAsset[];
+  userFonts?: UserFontItem[];
   audioAssets: AudioAsset[];
   builds: BuildHistoryEntry[];
   restorePoints: RestorePoint[];
@@ -72,6 +80,7 @@ export function BuildTestView({
   project,
   entries,
   fonts,
+  userFonts = [],
   audioAssets,
   builds,
   restorePoints,
@@ -133,8 +142,7 @@ export function BuildTestView({
   const translatedStrings = entries.filter((e) => e.status === 'translated' || e.status === 'verified').length;
   const textCoveragePct = totalStrings > 0 ? Math.round((translatedStrings / totalStrings) * 100) : 0;
 
-  const fontCoveragePct =
-    fonts.length > 0 ? Math.round((fonts.filter((f) => Boolean(f.replacementFontId) || f.hasGeorgianGlyphs).length / fonts.length) * 100) : null;
+  const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
 
   const audioCoveragePct =
     audioAssets.length > 0
@@ -152,9 +160,30 @@ export function BuildTestView({
       !e.validationWarnings.some((w) => w.severity === 'error') &&
       e.validationWarnings.some((w) => w.severity === 'warning'),
   );
-  const missingGlyphFonts = fonts.filter((f) => !f.hasGeorgianGlyphs && !f.replacementFontId);
+  const missingGlyphFonts = fonts.filter(
+    (f) => !f.hasGeorgianGlyphs && !f.replacementFontId && computeFontCompatibility(f) !== 'unsupported',
+  );
   const buildBlocked = blockingEntries.length > 0 || entries.length === 0;
   const activeRestore = restorePoints.find((rp) => rp.projectId === project.id && rp.active) ?? null;
+
+  const georgianCount = entries.filter((e) => /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText)).length;
+  const latestBuild = builds[0] ?? null;
+  const liveLocalizationDiag =
+    latestBuild?.localizationDiagnosis ??
+    diagnoseLocalizationActivation({
+      project,
+      targetCulture: project.targetLanguage || 'ka',
+      locresBytesWritten: entries.length > 0 ? 128 : 0,
+      locresEntriesWritten: entries.length,
+      georgianEntriesCount: georgianCount,
+    });
+  const liveFontDiag =
+    latestBuild?.fontDiagnosis ??
+    diagnoseFontRendering({
+      fonts,
+      userFonts,
+      dryRun: true,
+    });
 
   const buildFileInBrowser = (dryRun: boolean) => {
     const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -205,6 +234,19 @@ export function BuildTestView({
       if (!dryRun) triggerFileDownload(fileName, payload, 'application/json');
     }
 
+    const locDiag = diagnoseLocalizationActivation({
+      project,
+      targetCulture: project.targetLanguage || 'ka',
+      locresBytesWritten: sizeBytes,
+      locresEntriesWritten: entries.length,
+      georgianEntriesCount: georgianCount,
+    });
+    const fntDiag = diagnoseFontRendering({
+      fonts,
+      userFonts,
+      dryRun,
+    });
+
     const newBuild: BuildHistoryEntry = {
       id: `bld_${Date.now()}`,
       projectId: project.id,
@@ -218,14 +260,20 @@ export function BuildTestView({
       audioCoveragePct,
       status: 'success',
       filesCreated: [fileName],
-      warnings: isDesktop
-        ? []
-        : [
-            isKa
-              ? 'ბრაუზერის რეჟიმი: ფაილი რეალურად დაგენერირდა და ჩამოიტვირთა. თამაშის საქაღალდეში ავტო-დაყენება SHA-256 აღდგენის წერტილით სრულდება Windows დესკტოპ აპში.'
-              : 'Browser mode: real file compiled and downloaded. Automatic game-folder installation with SHA-256 backup runs in the Windows desktop app.',
-          ],
+      warnings: [
+        ...(isDesktop
+          ? []
+          : [
+              isKa
+                ? 'ბრაუზერის რეჟიმი: ფაილი რეალურად დაგენერირდა და ჩამოიტვირთა. ფონტების .pak ჩაშენება და SHA-256 აღდგენის წერტილი სრულდება Windows დესკტოპ აპში.'
+                : 'Browser mode: real file compiled and downloaded. Font .pak embedding and SHA-256 backup run in the Windows desktop app.',
+            ]),
+        ...(isKa ? locDiag.issuesKa : locDiag.issuesEn),
+        ...(isKa ? fntDiag.warningsKa : fntDiag.warningsEn),
+      ],
       outputFormat: format,
+      localizationDiagnosis: locDiag,
+      fontDiagnosis: fntDiag,
     };
     onRecordBuild(newBuild);
     setBuildMsg(
@@ -595,6 +643,103 @@ export function BuildTestView({
           {buildMsg}
         </div>
       )}
+
+      {/* Independent Localization Activation vs Font Rendering Diagnosis */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5 text-xs">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
+            <h2 className="text-sm font-semibold text-white">
+              {isKa ? 'ლოკალიზაციის აქტივაცია (UE .locres / PAK)' : 'Localization Activation (UE .locres / PAK)'}
+            </h2>
+            <span
+              className={`font-mono text-[11px] font-semibold ${
+                liveLocalizationDiag.status === 'validated'
+                  ? 'text-emerald-400'
+                  : liveLocalizationDiag.status === 'failed'
+                    ? 'text-red-400'
+                    : 'text-amber-400'
+              }`}
+            >
+              {liveLocalizationDiag.status.toUpperCase()}
+            </span>
+          </div>
+          <div className="mt-3 space-y-1.5 text-[11px] text-slate-300">
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-400">{isKa ? 'მოსალოდნელი მისამართი:' : 'Expected path:'}</span>
+              <span className="truncate font-mono text-white">{liveLocalizationDiag.expectedLocresPath}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-400">PAK Mount / Priority:</span>
+              <span className="font-mono text-slate-200">
+                {liveLocalizationDiag.pakMountPoint} · {liveLocalizationDiag.pakPatchPrioritySuffix ? '_P.pak' : 'base pak'}
+              </span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-400">{isKa ? 'ქართული სტრიქონები:' : 'Georgian entries:'}</span>
+              <span className="font-mono tabular-nums text-white">
+                {liveLocalizationDiag.georgianEntriesCount} / {liveLocalizationDiag.locresEntriesWritten}
+              </span>
+            </div>
+            <p className="pt-1 text-[11px] text-slate-400">
+              {isKa
+                ? 'თუ თამაშში კვლავ ინგლისური ტექსტია, ეს არის ლოკალიზაციის აქტივაციის პრობლემა (კულტურა, მისამართი ან _P.pak პრიორიტეტი), არა ფონტების.'
+                : 'If the game still displays English text, the cause is Localization Activation (culture/path/_P.pak priority), not fonts.'}
+            </p>
+            {(isKa ? liveLocalizationDiag.issuesKa : liveLocalizationDiag.issuesEn).map((issue, idx) => (
+              <div key={idx} className="text-[11px] text-amber-300">• {issue}</div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5 text-xs">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
+            <h2 className="text-sm font-semibold text-white">
+              {isKa ? 'ფონტების რენდერინგი და ჩანაცვლება' : 'Font Rendering & Build Replacements'}
+            </h2>
+            <span
+              className={`font-mono text-[11px] font-semibold ${
+                liveFontDiag.status === 'full'
+                  ? 'text-emerald-400'
+                  : liveFontDiag.status === 'unsupported_structure'
+                    ? 'text-red-400'
+                    : 'text-amber-400'
+              }`}
+            >
+              {liveFontDiag.status.toUpperCase()}
+            </span>
+          </div>
+          <div className="mt-3 space-y-1.5 text-[11px] text-slate-300">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono tabular-nums">
+              <span>{isKa ? 'სულ:' : 'Total:'} {liveFontDiag.totalGameFonts}</span>
+              <span>{isKa ? 'მინიჭებული:' : 'Assigned:'} {liveFontDiag.replacedCount}</span>
+              <span>{isKa ? 'გადაწყობილი:' : 'Rebuilt:'} {liveFontDiag.validatedRebuiltCount}</span>
+              {liveFontDiag.offlineAtlasCount > 0 && (
+                <span className="text-amber-300">Offline: {liveFontDiag.offlineAtlasCount}</span>
+              )}
+            </div>
+            <p className="pt-1 text-[11px] text-slate-400">
+              {isKa
+                ? 'თუ ქართული ასოები კუბიკებად (□□□) ჩანს, ფონტებს აკლია ქართული გლიფები — მიანიჭეთ ჩანაცვლება Fonts სტუდიაში.'
+                : 'If characters render as tofu squares (□□□), the game font lacks Georgian glyphs — assign a replacement in the Fonts studio.'}
+            </p>
+            {(isKa ? liveFontDiag.warningsKa : liveFontDiag.warningsEn).map((w, idx) => (
+              <div key={idx} className="text-[11px] text-amber-300">• {w}</div>
+            ))}
+            {latestBuild?.fontReplacements && latestBuild.fontReplacements.length > 0 && (
+              <div className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px]">
+                {latestBuild.fontReplacements.map((fr, idx) => (
+                  <div key={`${fr.gameFontId}-${idx}`} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-slate-200">{fr.gameFontName} → {fr.replacementFontName}</span>
+                    <span className={fr.validated ? 'text-emerald-400' : 'text-amber-400'}>
+                      {fr.rebuiltMethod} {fr.validated ? '✓' : '!'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* Game Launcher & Restore Original Game */}
       <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">

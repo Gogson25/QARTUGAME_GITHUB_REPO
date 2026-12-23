@@ -10,6 +10,7 @@ import type {
   SubtitleCue,
   ToolRegistryEntry,
   TranslationEntry,
+  UserFontItem,
 } from '../shared/types';
 import { ArchiveExplorerView, type ArchiveImportPayload } from './ArchiveExplorerView';
 import { FontsView } from './FontsView';
@@ -26,6 +27,7 @@ interface ResourcesViewProps {
   activeProject: GameProject | null;
   entries: TranslationEntry[];
   fonts: GameFontAsset[];
+  userFonts: UserFontItem[];
   audioAssets: AudioAsset[];
   subtitles: SubtitleCue[];
   initialArchivePath: string | null;
@@ -33,8 +35,14 @@ interface ResourcesViewProps {
   onToolsChange: (tools: ToolRegistryEntry[]) => void;
   onNavigate: (section: NavSection) => void;
   onImportedFromArchive: (payload: ArchiveImportPayload) => void;
-  onAssignFont: (fontAssetId: string, replacementFontId: string) => void;
-  onAddFontAsset: (font: GameFontAsset) => void;
+  onSaveFontAssignments: (assignments: Record<string, string | null>) => Promise<void> | void;
+  onScanGameFonts?: (projectId: string) => Promise<void> | void;
+  onImportUserFonts: (
+    files?: File[],
+  ) => Promise<{ importedCount: number; skippedDuplicates: string[]; rejected: Array<{ fileName: string; reason: string }> }>;
+  onRenameUserFont: (fontId: string, newName: string) => Promise<void> | void;
+  onUpdateUserFontLicense?: (fontId: string, license: string, redistributable: boolean) => Promise<void> | void;
+  onDeleteUserFont: (fontId: string) => Promise<void> | void;
   onUpdateAudio: (id: string, patch: Partial<AudioAsset>) => void;
   onReplaceSubtitles: (next: SubtitleCue[]) => void;
 }
@@ -111,9 +119,14 @@ export function ResourcesView(props: ResourcesViewProps) {
             isDesktop={isDesktop}
             project={activeProject}
             fonts={fonts}
+            userFonts={props.userFonts}
             entries={entries}
-            onAssignFont={props.onAssignFont}
-            onAddFontAsset={props.onAddFontAsset}
+            onSaveFontAssignments={props.onSaveFontAssignments}
+            onScanGameFonts={props.onScanGameFonts}
+            onImportUserFonts={props.onImportUserFonts}
+            onRenameUserFont={props.onRenameUserFont}
+            onUpdateUserFontLicense={props.onUpdateUserFontLicense}
+            onDeleteUserFont={props.onDeleteUserFont}
           />
         )}
         {activeTab === 'audio' && (
