@@ -172,16 +172,16 @@ export function AudioView({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-[#212C42] bg-[#111724] p-1">
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] p-1">
           <button
             onClick={() => setTab('subtitles')}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium ${tab === 'subtitles' ? 'bg-[#1C273D] text-white' : 'text-slate-400 hover:text-white'}`}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium ${tab === 'subtitles' ? 'bg-[var(--qg-elevated)] text-white' : 'text-slate-400 hover:text-white'}`}
           >
             {isKa ? `სუბტიტრები (${subtitles.length})` : `Subtitles (${subtitles.length})`}
           </button>
           <button
             onClick={() => setTab('audio')}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium ${tab === 'audio' ? 'bg-[#1C273D] text-white' : 'text-slate-400 hover:text-white'}`}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium ${tab === 'audio' ? 'bg-[var(--qg-elevated)] text-white' : 'text-slate-400 hover:text-white'}`}
           >
             {isKa ? `აუდიო (${audioAssets.length})` : `Audio (${audioAssets.length})`}
           </button>
@@ -190,8 +190,8 @@ export function AudioView({
 
       {tab === 'subtitles' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#212C42] bg-[#111724] p-4">
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4">
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]">
               <Upload className="h-3.5 w-3.5" />
               <span>{isKa ? '.srt / .vtt იმპორტი' : 'Import .srt / .vtt'}</span>
               <input type="file" accept=".srt,.vtt" className="hidden" onChange={(e) => void handleImportSubtitles(e)} />
@@ -205,7 +205,7 @@ export function AudioView({
                   'text/plain;charset=utf-8',
                 )
               }
-              className="flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+              className="flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Export SRT</span>
@@ -219,7 +219,7 @@ export function AudioView({
                   'text/vtt;charset=utf-8',
                 )
               }
-              className="flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+              className="flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Export VTT</span>
@@ -227,7 +227,7 @@ export function AudioView({
           </div>
 
           {subMsg && (
-            <div className="rounded-lg border border-[#2E3D5A] bg-[#0E131F] px-4 py-2.5 text-xs text-slate-200">
+            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-2.5 text-xs text-slate-200">
               {subMsg}
             </div>
           )}
@@ -244,15 +244,15 @@ export function AudioView({
           )}
 
           {subtitles.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#2E3D5A] bg-[#111724] p-12 text-center text-xs text-slate-400">
+            <div className="rounded-xl border border-dashed border-[var(--qg-border)] bg-[var(--qg-rail)] p-12 text-center text-xs text-slate-400">
               {isKa
                 ? 'სუბტიტრები არ არის ჩატვირთული. ატვირთე .srt ან .vtt ფაილი ზემოთ.'
                 : 'No subtitle cues loaded yet. Import a real .srt or .vtt file above.'}
             </div>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
+            <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[#212C42] bg-[#0E131F] text-[11px] uppercase text-slate-400">
+                <thead className="border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[11px] uppercase text-slate-400">
                   <tr>
                     <th className="w-12 px-3 py-2.5">#</th>
                     <th className="w-52 px-3 py-2.5">{isKa ? 'დრო' : 'Timestamps'}</th>
@@ -261,23 +261,23 @@ export function AudioView({
                     <th className="px-3 py-2.5">{isKa ? 'ქართული' : 'Georgian'}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1A2336]">
+                <tbody className="divide-y divide-[var(--qg-elevated)]">
                   {subtitles.map((cue) => (
-                    <tr key={cue.id} className="align-top hover:bg-[#141C2B]">
+                    <tr key={cue.id} className="align-top hover:bg-[var(--qg-rail)]">
                       <td className="px-3 py-3 font-mono text-slate-500 tabular-nums">{cue.index}</td>
                       <td className="px-3 py-3 space-y-1">
                         <input
                           value={cue.startTime}
                           onChange={(e) => handleUpdateCue(cue.id, { startTime: e.target.value })}
-                          className={`w-full rounded border bg-[#0B0F17] px-2 py-1 font-mono text-[11px] text-slate-200 ${
-                            SRT_TS_REGEX.test(cue.startTime) ? 'border-[#232F46]' : 'border-red-500/60'
+                          className={`w-full rounded border bg-[var(--qg-canvas)] px-2 py-1 font-mono text-[11px] text-slate-200 ${
+                            SRT_TS_REGEX.test(cue.startTime) ? 'border-[var(--qg-border)]' : 'border-red-500/60'
                           }`}
                         />
                         <input
                           value={cue.endTime}
                           onChange={(e) => handleUpdateCue(cue.id, { endTime: e.target.value })}
-                          className={`w-full rounded border bg-[#0B0F17] px-2 py-1 font-mono text-[11px] text-slate-200 ${
-                            SRT_TS_REGEX.test(cue.endTime) ? 'border-[#232F46]' : 'border-red-500/60'
+                          className={`w-full rounded border bg-[var(--qg-canvas)] px-2 py-1 font-mono text-[11px] text-slate-200 ${
+                            SRT_TS_REGEX.test(cue.endTime) ? 'border-[var(--qg-border)]' : 'border-red-500/60'
                           }`}
                         />
                       </td>
@@ -286,7 +286,7 @@ export function AudioView({
                           value={cue.speaker ?? ''}
                           onChange={(e) => handleUpdateCue(cue.id, { speaker: e.target.value || undefined })}
                           placeholder="—"
-                          className="w-full rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-slate-200"
+                          className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-xs text-slate-200"
                         />
                       </td>
                       <td className="px-3 py-3 text-slate-300 whitespace-pre-wrap">{cue.originalText}</td>
@@ -296,7 +296,7 @@ export function AudioView({
                           value={cue.translatedText}
                           onChange={(e) => handleUpdateCue(cue.id, { translatedText: e.target.value })}
                           placeholder={isKa ? 'ჩაწერე ქართული სუბტიტრი…' : 'Enter Georgian subtitle…'}
-                          className="w-full rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                          className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
                         />
                       </td>
                     </tr>
@@ -310,13 +310,13 @@ export function AudioView({
 
       {tab === 'audio' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#212C42] bg-[#111724] p-4">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4">
             {isDesktop && (
               <>
                 <select
                   value={convertFormat}
                   onChange={(e) => setConvertFormat(e.target.value as 'wav' | 'ogg' | 'mp3')}
-                  className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                  className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
                 >
                   <option value="wav">WAV (PCM 16-bit)</option>
                   <option value="ogg">OGG (Vorbis)</option>
@@ -325,7 +325,7 @@ export function AudioView({
                 <button
                   disabled={converting}
                   onClick={() => void handleFfmpegConvert()}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+                  className="flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
                 >
                   <FileAudio2 className="h-3.5 w-3.5" />
                   <span>
@@ -339,7 +339,7 @@ export function AudioView({
             <button
               disabled={audioAssets.length === 0}
               onClick={handleExportScriptsCsv}
-              className="flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+              className="flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" />
               <span>{isKa ? 'სკრიპტების ექსპორტი (.csv)' : 'Export Dub Scripts (.csv)'}</span>
@@ -358,24 +358,24 @@ export function AudioView({
           )}
 
           {audioAssets.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#2E3D5A] bg-[#111724] p-12 text-center text-xs text-slate-400">
+            <div className="rounded-xl border border-dashed border-[var(--qg-border)] bg-[var(--qg-rail)] p-12 text-center text-xs text-slate-400">
               {isKa
                 ? 'ამ პროექტში აუდიო კლიპები არ არის იმპორტირებული. (ტექსტური პაჩის აგებას აუდიო არ სჭირდება.)'
                 : 'No audio clips imported for this project. (Text-only patches do not require audio.)'}
             </div>
           ) : (
             <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
-              <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-                <div className="border-b border-[#212C42] bg-[#0E131F] px-4 py-3 text-xs font-semibold text-slate-300">
+              <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+                <div className="border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-3 text-xs font-semibold text-slate-300">
                   {isKa ? `აუდიო კლიპები (${audioAssets.length})` : `Audio Clips (${audioAssets.length})`}
                 </div>
-                <div className="divide-y divide-[#1A2336]">
+                <div className="divide-y divide-[var(--qg-elevated)]">
                   {audioAssets.map((clip) => (
                     <button
                       key={clip.id}
                       onClick={() => setSelectedId(clip.id)}
                       className={`block w-full px-4 py-3 text-left transition-colors ${
-                        activeClip?.id === clip.id ? 'bg-[#172033]' : 'hover:bg-[#141C2B]'
+                        activeClip?.id === clip.id ? 'bg-[var(--qg-surface)]' : 'hover:bg-[var(--qg-rail)]'
                       }`}
                     >
                       <div className="flex items-center justify-between text-xs">
@@ -394,7 +394,7 @@ export function AudioView({
               </div>
 
               {activeClip && (
-                <div className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-6">
+                <div className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h2 className="font-mono text-sm font-semibold text-white">{activeClip.fileName}</h2>
@@ -405,7 +405,7 @@ export function AudioView({
                       onChange={(e) =>
                         onUpdateAudio(activeClip.id, { status: e.target.value as AudioAsset['status'] })
                       }
-                      className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                      className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
                     >
                       <option value="original">original</option>
                       <option value="script_ready">script_ready</option>
@@ -418,13 +418,13 @@ export function AudioView({
                     value={activeClip.georgianScript}
                     onChange={(e) => onUpdateAudio(activeClip.id, { georgianScript: e.target.value })}
                     placeholder={isKa ? 'ქართული გახმოვანების ტექსტი…' : 'Georgian dubbing script…'}
-                    className="w-full rounded-lg border border-[#2E3D5A] bg-[#0B0F17] p-3 text-sm text-white focus:border-[#38BDF8] focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
                   />
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       onClick={() => void toggleRecording()}
                       className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold ${
-                        recording ? 'bg-red-500 text-white' : 'bg-[#38BDF8] text-[#0B0F17]'
+                        recording ? 'bg-red-500 text-white' : 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
                       }`}
                     >
                       {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}

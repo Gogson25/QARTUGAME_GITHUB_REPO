@@ -143,17 +143,50 @@ export function parseUnrealManifest(content: string): ParsedTextRecord[] {
   return records;
 }
 
-/* ---------- JSON (flat or nested) ---------- */
+/* ---------- JSON (flat or nested with semantic localization filtering) ---------- */
 
-export function parseJsonLocalization(content: string): ParsedTextRecord[] {
+const NON_LOC_JSON_KEY_RE =
+  /^(?:id|guid|uuid|hash|checksum|sha256|md5|version|build|timestamp|createdat|updatedat|path|filepath|relativepath|archivepath|url|uri|href|src|icon|texture|mesh|material|blueprint|class|classpath|asset|assetpath|package|module|plugin|exe|executable|steamappid|appid|checksum|keybinding|input|color|hex|format|encoding|mime|mimetype|extension|platform|arch|os)$/i;
+const TECH_VALUE_RE =
+  /^(?:https?:\/\/|file:\/\/|\/(?:Game|Script|Engine|Temp|Content)\/|\\|[A-Za-z]:\\|\{[0-9a-fA-F-]{32,36}\}|[0-9a-fA-F]{32}|true|false|null|none|undefined|-?\d+(?:\.\d+)?$)/i;
+const ASSET_EXT_VALUE_RE = /\.(?:uasset|uexp|umap|ubulk|uptnl|pak|utoc|ucas|dll|exe|png|jpg|jpeg|webp|tga|dds|wav|ogg|mp3|bnk|wem|ttf|otf|ufont)$/i;
+
+export function isLikelyLocalizableString(key: string, value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (NON_LOC_JSON_KEY_RE.test(key.trim())) return false;
+  if (TECH_VALUE_RE.test(trimmed)) return false;
+  if (ASSET_EXT_VALUE_RE.test(trimmed)) return false;
+  // Require at least one letter (any Unicode script)
+  if (!/\p{L}/u.test(trimmed)) return false;
+  // Reject bare snake/kebab/dotted identifiers with no spaces when key looks technical
+  if (!/\s/.test(trimmed) && /^[a-z0-9_.:/-]+$/.test(trimmed) && (trimmed.includes('/') || trimmed.includes('::') || trimmed.includes('_'))) {
+    return false;
+  }
+  return true;
+}
+
+export function parseJsonLocalizationDetailed(content: string): {
+  records: ParsedTextRecord[];
+  excludedCount: number;
+} {
   const data = JSON.parse(content) as unknown;
   const records: ParsedTextRecord[] = [];
+  let excludedCount = 0;
 
   const walk = (node: unknown, prefix: string[]) => {
     if (typeof node === 'string') {
       const ns = prefix.length > 1 ? prefix.slice(0, -1).join('.') : 'Default';
       const key = prefix[prefix.length - 1] ?? `JSON_${records.length + 1}`;
+      if (!isLikelyLocalizableString(key, node)) {
+        excludedCount += 1;
+        return;
+      }
       records.push({ namespace: ns, key, sourceText: node, translatedText: '' });
+      return;
+    }
+    if (typeof node === 'boolean' || typeof node === 'number' || node === null) {
+      excludedCount += 1;
       return;
     }
     if (Array.isArray(node)) {
@@ -162,13 +195,21 @@ export function parseJsonLocalization(content: string): ParsedTextRecord[] {
     }
     if (node && typeof node === 'object') {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (NON_LOC_JSON_KEY_RE.test(k.trim()) && (typeof v !== 'object' || v === null)) {
+          excludedCount += 1;
+          continue;
+        }
         walk(v, [...prefix, k]);
       }
     }
   };
 
   walk(data, []);
-  return records;
+  return { records, excludedCount };
+}
+
+export function parseJsonLocalization(content: string): ParsedTextRecord[] {
+  return parseJsonLocalizationDetailed(content).records;
 }
 
 /* ---------- XML (safe string extraction without executing entities) ---------- */
@@ -195,29 +236,44 @@ export function parseXmlLocalization(content: string): ParsedTextRecord[] {
   return records;
 }
 
-/* ---------- INI ---------- */
+/* ---------- INI (with semantic localization filtering) ---------- */
 
-export function parseIniLocalization(content: string): ParsedTextRecord[] {
+const NON_LOC_INI_SECTION_RE =
+  /^(?:\/script\/|core\.system|systemsettings|engine\.engine|url|paths|internationalization|consolevariables|shadercompiling|rendering|scalability|audio|networking|online|windows|linux|mac|android|ios|packaging)/i;
+
+export function parseIniLocalizationDetailed(content: string): {
+  records: ParsedTextRecord[];
+  excludedCount: number;
+} {
   const records: ParsedTextRecord[] = [];
+  let excludedCount = 0;
   let section = 'Default';
+
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith(';') || line.startsWith('#')) continue;
     const secMatch = line.match(/^\[([^\]]+)\]$/);
     if (secMatch) {
-      section = secMatch[1];
+      section = secMatch[1].trim();
       continue;
     }
     const eqIdx = line.indexOf('=');
     if (eqIdx > 0) {
       const key = line.slice(0, eqIdx).trim();
       const val = line.slice(eqIdx + 1).trim();
-      if (val && !val.startsWith('/') && !val.endsWith('.uasset')) {
-        records.push({ namespace: section, key, sourceText: val, translatedText: '' });
+      if (!val) continue;
+      if (NON_LOC_INI_SECTION_RE.test(section) || !isLikelyLocalizableString(key, val)) {
+        excludedCount += 1;
+        continue;
       }
+      records.push({ namespace: section, key, sourceText: val, translatedText: '' });
     }
   }
-  return records;
+  return { records, excludedCount };
+}
+
+export function parseIniLocalization(content: string): ParsedTextRecord[] {
+  return parseIniLocalizationDetailed(content).records;
 }
 
 /* ---------- Subtitles: SRT & VTT ---------- */

@@ -23,24 +23,32 @@ import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 import { UnrealEngineAdapter } from './unrealAdapter.js';
 import {
   deduplicateLocEntries,
-  detectLocalizationCulture,
   isGenuineLocalizationTextFile,
+  isSameCultureFamily,
   selectPrimaryLocresCulture,
+  shouldIncludeEntryInPrimaryQueue,
   validateExtractedLocEntry,
 } from '../../src/shared/parsers/locEntryValidator.js';
+import type { ResourceFingerprint } from '../../src/shared/types.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
   /(localization|stringtable|datatable|dialogue|subtit|locres|locmeta|\/fonts\/|st_|dt_|loc_|ui_text)/i;
 
+export interface ArchiveTargetSelectionResult {
+  selected: string[];
+  skipped: string[];
+  totalMatched: number;
+}
+
 /**
- * Selects archive localization, font, subtitle, and text targets based on the selected extraction profile.
- * Preserves backwards compatibility with 2-arg calls (returning `.locres`, `.ttf`, `.ufont`, `.srt`, etc.).
+ * Selects archive localization, font, subtitle, and text targets without silent truncation.
+ * Returns both selected targets and any matched targets skipped due to maxFiles limit.
  */
-export function selectArchiveLocalizationTargets(
+export function selectArchiveLocalizationTargetsDetailed(
   entries: ArchiveEntry[],
-  maxFiles = 300,
+  maxFiles = 500,
   profile: ExtractionProfile = 'localization_and_fonts',
-): string[] {
+): ArchiveTargetSelectionResult {
   const prioritized: Array<{ path: string; score: number }> = [];
 
   for (const entry of entries) {
@@ -73,13 +81,27 @@ export function selectArchiveLocalizationTargets(
       }
     }
 
-    if (profile === 'full_advanced' && (ext === '.uasset' || ext === '.uexp') && LOCALIZATION_ASSET_NAME_RE.test(lower)) {
+    if (profile === 'full_advanced' && (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') && LOCALIZATION_ASSET_NAME_RE.test(lower)) {
       prioritized.push({ path: cleanPath, score: 50 });
     }
   }
 
   prioritized.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return prioritized.slice(0, maxFiles).map((item) => item.path);
+  const limit = maxFiles > 0 ? maxFiles : prioritized.length;
+  const selected = prioritized.slice(0, limit).map((item) => item.path);
+  const skipped = prioritized.slice(limit).map((item) => item.path);
+  return { selected, skipped, totalMatched: prioritized.length };
+}
+
+/**
+ * Backwards-compatible wrapper returning selected archive targets.
+ */
+export function selectArchiveLocalizationTargets(
+  entries: ArchiveEntry[],
+  maxFiles = 300,
+  profile: ExtractionProfile = 'localization_and_fonts',
+): string[] {
+  return selectArchiveLocalizationTargetsDetailed(entries, maxFiles, profile).selected;
 }
 
 const TEXT_SUBFOLDER_EXTENSIONS = new Set(['.csv', '.json', '.xml', '.ini']);
@@ -177,16 +199,21 @@ export async function autoAnalyzeAndExtractGame(params: {
   const audioAssets: AudioAsset[] = [];
   const advancedCandidates: TranslationEntry[] = [];
 
-  // 1. Scan loose files on disk
+  // 1. Scan loose files on disk (always filter out non-localization JSON/INI/CSV/XML)
   const looseSupportedRels = assets
     .filter((a) => {
-      if (a.isEngineBuiltIn && profile === 'localization_only') return false;
+      if (a.isEngineBuiltIn && profile !== 'full_advanced') return false;
       const ext = a.format.toLowerCase();
-      if (profile === 'localization_only') {
-        return ['.locres', '.locmeta', '.po', '.pot', '.manifest', '.srt', '.vtt'].includes(ext) ||
-          (TEXT_SUBFOLDER_EXTENSIONS.has(ext) && isGenuineLocalizationTextFile(a.relativePath));
+      if (['.locres', '.locmeta', '.po', '.pot', '.manifest', '.srt', '.vtt'].includes(ext)) {
+        return true;
       }
-      return a.supported && a.category !== 'archive' && a.supportLevel === 'full';
+      if (profile !== 'localization_only' && (ext === '.ttf' || ext === '.otf' || ext === '.ufont')) {
+        return true;
+      }
+      if (TEXT_SUBFOLDER_EXTENSIONS.has(ext)) {
+        return isGenuineLocalizationTextFile(a.relativePath);
+      }
+      return false;
     })
     .map((a) => a.relativePath);
 
@@ -243,6 +270,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     });
 
   let archivesInspectedCount = 0;
+  const allSkippedTargets: string[] = [];
 
   for (let i = 0; i < archiveAssets.length; i += 1) {
     const arch = archiveAssets[i];
@@ -297,7 +325,34 @@ export async function autoAnalyzeAndExtractGame(params: {
       continue;
     }
 
-    const targets = selectArchiveLocalizationTargets(listRes.entries, 350, profile);
+    const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, 500, profile);
+    const targets = targetSelection.selected;
+    if (targetSelection.skipped.length > 0) {
+      allSkippedTargets.push(...targetSelection.skipped.map((p) => `${arch.relativePath}::${p}`));
+      warnings.push(
+        `${arch.relativePath}: ${targetSelection.skipped.length} matched resource(s) exceeded the batch extraction cap (500) and were explicitly marked as skipped — inspect Extraction Report to review.`,
+      );
+      for (const skippedPath of targetSelection.skipped) {
+        resourceReports.push({
+          id: `res_skip_${i}_${resourceReports.length}`,
+          archivePath: arch.relativePath,
+          internalPath: skippedPath,
+          detectedLanguage: 'unknown',
+          isEngineResource: skippedPath.toLowerCase().startsWith('engine/'),
+          resourceType: 'OTHER',
+          parserUsed: 'none',
+          rawEntriesFound: 0,
+          validEntriesCount: 0,
+          duplicateCount: 0,
+          invalidCount: 0,
+          exclusionReason: 'exceeded_batch_extraction_cap',
+          status: 'skipped',
+          includedInMainTable: false,
+          warnings: ['Skipped because archive exceeded the 500-file selective extraction cap.'],
+          errors: [],
+        });
+      }
+    }
     if (targets.length === 0) continue;
 
     const archOutDir = path.join(projectExtractRoot, `arch_${i}_${path.basename(arch.relativePath, arch.format)}`);
@@ -339,7 +394,11 @@ export async function autoAnalyzeAndExtractGame(params: {
     if (!extractionOk || !fs.existsSync(archOutDir)) continue;
 
     const directExts = new Set(['.locres', '.po', '.pot', '.manifest', '.csv', '.json', '.xml', '.ini', '.srt', '.vtt', '.ttf', '.otf']);
-    const extractedRels = collectFilesRecursively(archOutDir, directExts);
+    const extractedRels = collectFilesRecursively(archOutDir, directExts).filter((rel) => {
+      const ext = path.extname(rel).toLowerCase();
+      if (TEXT_SUBFOLDER_EXTENSIONS.has(ext)) return isGenuineLocalizationTextFile(rel);
+      return true;
+    });
     if (extractedRels.length > 0) {
       const parsedArch = extractAssetsFromDisk(params.projectId, archOutDir, extractedRels, {
         archivePath: arch.relativePath,
@@ -351,9 +410,93 @@ export async function autoAnalyzeAndExtractGame(params: {
       warnings.push(...parsedArch.warnings);
       resourceReports.push(...parsedArch.resourceReports);
     }
+    // Extract embedded font binaries (.ufont) if profile includes fonts
+    if (profile !== 'localization_only') {
+      const ufontRels = collectFilesRecursively(archOutDir, new Set(['.ufont']));
+      for (const urel of ufontRels) {
+        const absUfont = path.join(archOutDir, urel);
+        const outTtf = path.join(archOutDir, urel.replace(/\.ufont$/i, '.extracted.ttf'));
+        const fontRes = await runUeHelper({
+          toolsDir: params.toolsDir,
+          mode: 'extract-font',
+          inputPath: absUfont,
+          outputPath: outTtf,
+        });
+        if (fontRes.ok && fs.existsSync(outTtf)) {
+          const parsedFont = extractAssetsFromDisk(
+            params.projectId,
+            archOutDir,
+            [path.relative(archOutDir, outTtf).replace(/\\/g, '/')],
+            { archivePath: arch.relativePath, targetLanguage: targetLang },
+          );
+          fonts.push(...parsedFont.fonts);
+          resourceReports.push(...parsedFont.resourceReports);
+        } else {
+          let uSize = 0;
+          try {
+            uSize = fs.statSync(absUfont).size;
+          } catch {
+            uSize = 0;
+          }
+          fonts.push({
+            id: `${params.projectId}_ufnt_${fonts.length + 1}`,
+            projectId: params.projectId,
+            name: path.basename(urel),
+            internalPath: urel,
+            format: 'ufont',
+            sizeBytes: uSize,
+            usedInGame: true,
+            hasGeorgianGlyphs: false,
+            georgianCoveragePct: 0,
+            missingCharsSample: [],
+            status: 'unsupported',
+            adapterNote: fontRes.error || 'Could not extract usable SFNT font from .ufont package (QartuUeHelper unavailable or non-SFNT format).',
+          });
+        }
+      }
+    }
+    // Optional advanced UAsset string table/data table extraction into separate bucket
+    if (profile === 'full_advanced') {
+      const ueJson = path.join(archOutDir, '_qartu_uasset_strings.json');
+      const ueRes = await extractStringsWithUeHelper({
+        toolsDir: params.toolsDir,
+        inputPath: archOutDir,
+        outputJsonPath: ueJson,
+      });
+      if (ueRes.ok && ueRes.entries.length > 0) {
+        ueHelperUsed = true;
+        rawCandidatesCount += ueRes.entries.length;
+        for (const ue of ueRes.entries) {
+          advancedCandidates.push({
+            id: `${params.projectId}_adv_${advancedCandidates.length + 1}`,
+            projectId: params.projectId,
+            sourceKey: ue.key,
+            namespace: ue.namespace || ue.assetClass,
+            sourceText: ue.sourceText,
+            translatedText: '',
+            sourceLang: sourceLang,
+            targetLang,
+            filePath: ue.filePath,
+            assetType: ue.assetClass === 'StringTable' ? 'string_table' : ue.assetClass === 'DataTable' ? 'data_table' : 'uasset',
+            category: 'ui',
+            contextNote: `[${ue.assetClass}] Extracted via QartuUeHelper.`,
+            status: 'untranslated',
+            translationSource: 'none',
+            aiGenerated: false,
+            bookmarked: false,
+            tags: ['advanced_candidate', ue.assetClass.toLowerCase()],
+            notes: '',
+            validationWarnings: [],
+            lastModified: new Date().toISOString(),
+            parserUsed: 'QartuUeHelper',
+            archivePath: arch.relativePath,
+          });
+        }
+      }
+    }
   }
 
-  // 3. Culture Selection & Primary Table Filtering
+  // 3. Culture Selection & Strict Primary Table Filtering
   const detectedCultures = Array.from(
     new Set(
       resourceReports
@@ -364,39 +507,62 @@ export async function autoAnalyzeAndExtractGame(params: {
 
   const selectedPrimaryCulture = selectPrimaryLocresCulture(resourceReports, sourceLang) ?? sourceLang;
 
-  // Mark includedInMainTable for resources matching primary culture & non-engine (or matching sourceLang)
   let extractedLocalizationFilesCount = 0;
-  let validUniqueCount = 0;
   let duplicateCount = 0;
   let invalidCount = 0;
+  let excludedEntriesCount = 0;
+
+  // Independent source-type counters (never lump everything into locresEntriesParsed!)
+  let locresEntriesCount = 0;
+  let stringTableEntriesCount = 0;
+  let dataTableEntriesCount = 0;
+  let otherStructuredEntriesCount = 0;
 
   const filteredEntries: TranslationEntry[] = [];
   const globalSig = new Set<string>();
+  const resourceFingerprints: ResourceFingerprint[] = [];
+  const nowIso = new Date().toISOString();
 
   for (const r of resourceReports) {
-    const isPrimary =
-      !r.isEngineResource &&
-      (r.detectedLanguage === selectedPrimaryCulture ||
-        r.detectedLanguage === 'unknown' ||
-        r.resourceType !== 'LOCALIZATION_RESOURCE');
-    if (isPrimary && r.status === 'parsed' && r.validEntriesCount > 0) {
+    const cultureMatches =
+      r.detectedLanguage === 'unknown' || isSameCultureFamily(r.detectedLanguage, selectedPrimaryCulture);
+    const isPrimary = !r.isEngineResource && cultureMatches;
+    if (isPrimary && r.status === 'parsed' && r.validEntriesCount > 0 && r.resourceType !== 'FONT_RESOURCE') {
       r.includedInMainTable = true;
       extractedLocalizationFilesCount += 1;
     } else {
       r.includedInMainTable = false;
+      if (r.status === 'parsed' && !cultureMatches && r.resourceType !== 'FONT_RESOURCE') {
+        r.exclusionReason = `secondary_culture_${r.detectedLanguage}`;
+      } else if (r.status === 'parsed' && r.isEngineResource) {
+        r.exclusionReason = 'engine_builtin_resource';
+      }
+    }
+    if (r.excludedCount) {
+      excludedEntriesCount += r.excludedCount;
+    }
+    if (r.sha256 && r.status === 'parsed' && r.resourceType === 'LOCALIZATION_RESOURCE') {
+      resourceFingerprints.push({
+        archivePath: r.archivePath,
+        internalPath: r.internalPath,
+        sizeBytes: r.fileSizeBytes ?? 0,
+        sha256: r.sha256,
+        entryCount: r.validEntriesCount,
+        detectedLanguage: r.detectedLanguage,
+        capturedAt: nowIso,
+      });
     }
   }
 
-  // Filter entries to strictly match primary culture & valid validation status
   for (const entry of allEntriesRaw) {
-    const entryCulture = (entry.sourceCulture ?? sourceLang).toLowerCase();
-    const isPrimaryMatch =
-      !entry.filePath.toLowerCase().startsWith('engine/') &&
-      (entryCulture === selectedPrimaryCulture.toLowerCase() ||
-        entryCulture === 'unknown' ||
-        entry.assetType !== 'locres');
+    if (entry.assetType === 'locres') locresEntriesCount += 1;
+    else if (entry.assetType === 'string_table') stringTableEntriesCount += 1;
+    else if (entry.assetType === 'data_table') dataTableEntriesCount += 1;
+    else otherStructuredEntriesCount += 1;
 
-    if (!isPrimaryMatch && profile === 'localization_only') {
+    const inclusion = shouldIncludeEntryInPrimaryQueue(entry, selectedPrimaryCulture, profile);
+    if (!inclusion.include) {
+      excludedEntriesCount += 1;
       continue;
     }
 
@@ -412,6 +578,8 @@ export async function autoAnalyzeAndExtractGame(params: {
       continue;
     }
 
+    const entryCulture = (entry.sourceCulture ?? sourceLang).toLowerCase();
+    // Preserve identical source text under distinct keys!
     const sig = `${entryCulture}::${entry.namespace}::${entry.sourceKey}::${entry.sourceText}`;
     if (globalSig.has(sig)) {
       duplicateCount += 1;
@@ -419,7 +587,11 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
     globalSig.add(sig);
     filteredEntries.push(entry);
-    validUniqueCount += 1;
+  }
+
+  for (const cand of advancedCandidates) {
+    if (cand.assetType === 'string_table') stringTableEntriesCount += 1;
+    else if (cand.assetType === 'data_table') dataTableEntriesCount += 1;
   }
 
   const elapsedSeconds = Math.round((Date.now() - startMs) / 1000);
@@ -428,11 +600,20 @@ export async function autoAnalyzeAndExtractGame(params: {
     archivesInspected: archivesInspectedCount,
     locresDiscovered: resourceReports.filter((r) => r.resourceType === 'LOCALIZATION_RESOURCE').length,
     locresParsed: resourceReports.filter((r) => r.parserUsed === 'parseLocres' && r.status === 'parsed').length,
+    locresEntries: locresEntriesCount,
+    stringTableEntries: stringTableEntriesCount,
+    dataTableEntries: dataTableEntriesCount,
+    ftextEntries: 0,
+    fstringEntries: 0,
+    otherStructuredEntries: otherStructuredEntriesCount,
     rawCandidates: rawCandidatesCount,
-    locresEntriesParsed: allEntriesRaw.length,
+    rawDiagnosticCandidates: advancedCandidates.length,
+    locresEntriesParsed: locresEntriesCount, // STRICTLY .locres entries only
     validUniqueEntries: filteredEntries.length,
     duplicateEntries: duplicateCount,
     invalidRecords: invalidCount,
+    excludedEntries: excludedEntriesCount,
+    skippedResources: allSkippedTargets.length,
     unsupportedResources: resourceReports.filter((r) => r.status === 'unsupported' || r.status === 'error').length,
     fontsDiscovered: fonts.length,
     audioDiscovered: audioAssets.length,
@@ -456,6 +637,8 @@ export async function autoAnalyzeAndExtractGame(params: {
     advancedCandidatesCount: advancedCandidates.length,
     counts,
     resources: resourceReports,
+    skippedTargets: allSkippedTargets.length > 0 ? allSkippedTargets : undefined,
+    resourceFingerprints: resourceFingerprints.length > 0 ? resourceFingerprints : undefined,
     warnings: Array.from(new Set(warnings)),
   };
 

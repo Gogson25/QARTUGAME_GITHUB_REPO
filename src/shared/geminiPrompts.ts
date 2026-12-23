@@ -13,13 +13,14 @@ export const GEMINI_PRIVACY_NOTICE_EN =
 export const GEMINI_PRIVACY_NOTICE_KA =
   'თარგმნისთვის Google Gemini-ში იგზავნება მხოლოდ თქვენ მიერ არჩეული ტექსტური სტრიქონები (და შესაბამისი მოსაუბრის/ლექსიკონის კონტექსტი). სრული თამაშის არქივები (.pak/.utoc/.ucas) არასოდეს იტვირთება.';
 
-export const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash';
+export const GEMINI_DEFAULT_MODEL = 'gemini-helium';
 
 export const DEFAULT_GEMINI_FALLBACK_ORDER: Array<{ id: string; enabled: boolean }> = [
-  { id: 'gemini-4-argon', enabled: true },
-  { id: 'gemini-3.8-flash', enabled: true },
   { id: 'gemini-3.5-flash-lite', enabled: true },
   { id: 'gemini-helium', enabled: true },
+  { id: 'gemini-3.1-flash-lite', enabled: true },
+  { id: 'gemini-2.5-flash', enabled: true },
+  { id: 'gemini-3.8-flash', enabled: true },
 ];
 
 export const GEMINI_CANDIDATE_MODELS: Array<{
@@ -94,6 +95,17 @@ export const MODE_GUIDANCE: Record<TranslationMode, string> = {
   manual: 'MODE: Manual (AI disabled).',
 };
 
+const RANDOM_HASH_KEY_RE = /^(?:[0-9A-Fa-f]{16,}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/;
+
+/**
+ * Returns true when an Unreal localization key is an opaque generated hex hash or GUID
+ * (e.g. `0EA96C7343462B570C15AEB1BB23F352`) that carries no human-readable meaning.
+ */
+export function isOpaqueHashKey(key: string | undefined | null): boolean {
+  if (!key) return false;
+  return RANDOM_HASH_KEY_RE.test(key.trim());
+}
+
 export function buildGeminiTranslationSystemPrompt(params: {
   gameTitle?: string;
   mode: TranslationMode;
@@ -104,79 +116,73 @@ export function buildGeminiTranslationSystemPrompt(params: {
   approvedExamples?: Array<{ sourceText: string; targetText: string; speaker?: string }>;
 }): string {
   const glossaryLines = params.glossary
-    .slice(0, 80)
+    .slice(0, 60)
     .map((g) => {
       const alt = g.alternatives.length ? ` (alt: ${g.alternatives.join(', ')})` : '';
       const lock = g.locked ? ' [LOCKED]' : '';
-      return `- "${g.sourceTerm}" => "${g.targetTerm}"${alt}${lock}${g.context ? ` — ${g.context}` : ''}`;
+      return `- "${g.sourceTerm}"=>"${g.targetTerm}"${alt}${lock}${g.context ? ` (${g.context})` : ''}`;
     })
     .join('\n');
 
   const charLines = params.characters
-    .slice(0, 40)
+    .slice(0, 30)
     .map((c) => {
       const parts = [
-        `Name: ${c.name}`,
-        c.role ? `Role: ${c.role}` : '',
-        c.gender !== 'unknown' ? `Gender: ${c.gender}` : '',
-        `Formality: ${c.formality}`,
-        c.personality ? `Personality: ${c.personality}` : '',
-        c.speechStyle ? `Speech style: ${c.speechStyle}` : '',
-        c.relationships ? `Relationships: ${c.relationships}` : '',
-        c.commonExpressions.length ? `Expressions: ${c.commonExpressions.join(' | ')}` : '',
+        c.name,
+        c.role || '',
+        c.gender !== 'unknown' ? c.gender : '',
+        c.formality,
+        c.personality || '',
+        c.speechStyle || '',
+        c.relationships || '',
+        c.commonExpressions.length ? c.commonExpressions.join(' | ') : '',
       ].filter(Boolean);
       return `- ${parts.join(' | ')}`;
     })
     .join('\n');
 
   const exampleLines = (params.approvedExamples ?? [])
-    .slice(0, 12)
-    .map((ex) => `- ${ex.speaker ? `[${ex.speaker}] ` : ''}"${ex.sourceText}" => "${ex.targetText}"`)
+    .slice(0, 6)
+    .map((ex) => `- ${ex.speaker ? `[${ex.speaker}] ` : ''}"${ex.sourceText}"=>"${ex.targetText}"`)
     .join('\n');
 
   return [
-    'You are a senior Georgian video game localization director and native Georgian translator.',
-    'Translate every game string into natural, authentic, publication-grade Georgian (ქართული ენა).',
-    '',
-    'ABSOLUTE LOCALIZATION PRINCIPLES (priority order):',
-    '1. Preserve exact meaning, intent, and subtext — never add filler or drop crucial details.',
-    '2. Natural Georgian grammar, morphology, cases, verb agreement, and idiomatic word order.',
-    '3. Match each character’s voice, age, formality, humor, sarcasm, slang, aggression, or tenderness.',
-    '4. Adapt English idioms, irony, jokes, and wordplay into natural Georgian equivalents — NEVER translate idioms word-for-word.',
-    '5. Avoid robotic literal calques, stiff bureaucratic Georgian for casual dialogue, and any Cyrillic characters.',
-    '6. Use natural Georgian punctuation (quotes „…“, dashes, commas) appropriate to spoken or UI text.',
-    '7. Keep terminology strictly consistent with the project glossary and approved examples.',
-    '8. STRICT TOKEN PROTECTION: Preserve every masked placeholder token (⟦QG_0⟧, ⟦QG_1⟧, etc.) EXACTLY as given — never translate, delete, reorder inconsistently, duplicate, alter spacing inside, or invent tokens.',
-    '',
+    'Senior Georgian video game localization director. Translate every entry into living, idiomatic Georgian (ქართული) that feels written natively for a game — never robotic, textbook, or literal.',
+    'RULES: (1) Exact meaning & subtext. (2) Natural Georgian grammar, cases, verb agreement, word order. (3) Match character voice, age, formality, humor, sarcasm, emotion — use natural spoken/colloquial Georgian in dialogue and crisp, punchy phrasing in UI/buttons/HUD. (4) Adapt idioms, slang, and jokes into natural Georgian equivalents — never literal calques or awkward stiff phrasing. (5) No Cyrillic characters and never mix stray Latin letters inside Georgian words (keep Latin only inside preserved tokens/brand names). (6) Natural Georgian punctuation („…“, –, ,). (7) Enforce glossary terms strictly. (8) Preserve every placeholder token (e.g. ⟦QG_0⟧, ⟦QG_1⟧) EXACTLY verbatim.',
     MODE_GUIDANCE[params.mode] || MODE_GUIDANCE.natural,
-    `Style profile: ${params.profile || 'Natural Georgian'}`,
-    params.gameTitle ? `Game title: ${params.gameTitle}` : '',
-    params.gameInstructions?.trim() ? `Project-specific instructions:\n${params.gameInstructions.trim()}` : '',
-    charLines ? `Character profiles (maintain consistent voice throughout the game):\n${charLines}` : '',
-    glossaryLines ? `Project glossary (use these exact Georgian terms for [LOCKED] items):\n${glossaryLines}` : '',
-    exampleLines ? `Previously approved translations (tone & terminology reference):\n${exampleLines}` : '',
-    '',
-    'Return ONLY valid JSON matching the requested schema. Keep every input "id" unchanged and in the exact same order.',
+    `Profile: ${params.profile || 'Natural Georgian'}${params.gameTitle ? ` | Game: ${params.gameTitle}` : ''}`,
+    params.gameInstructions?.trim() ? `Notes: ${params.gameInstructions.trim()}` : '',
+    charLines ? `Characters:\n${charLines}` : '',
+    glossaryLines ? `Glossary ([LOCKED]=exact):\n${glossaryLines}` : '',
+    exampleLines ? `Approved examples:\n${exampleLines}` : '',
+    'Output ONLY valid JSON matching schema. Keep every "id" unchanged.',
   ]
-    .filter((line) => line !== undefined)
+    .filter(Boolean)
     .join('\n');
 }
 
 export function buildGeminiBatchUserPrompt(
   items: Array<GeminiBatchEntryInput & { maskedText: string }>,
 ): string {
-  const payload = items.map((item) => ({
-    id: item.id,
-    key: item.sourceKey,
-    category: item.category,
-    ...(item.sceneId ? { scene: item.sceneId } : {}),
-    ...(item.speaker ? { speaker: item.speaker } : {}),
-    ...(item.contextNote ? { context: item.contextNote } : {}),
-    ...(item.previousLine ? { previousLine: item.previousLine } : {}),
-    ...(item.nextLine ? { nextLine: item.nextLine } : {}),
-    text: item.maskedText,
-  }));
-  return `Translate the following ${items.length} game localization entries into natural Georgian.\nPreserve every ⟦QG_N⟧ placeholder token verbatim.\n\nINPUT JSON:\n${JSON.stringify(payload, null, 2)}`;
+  // Omit previousLine/nextLine when already adjacent in the same batch, and omit random hex/GUID
+  // sourceKeys (which carry zero semantic meaning and waste thousands of input tokens).
+  const payload = items.map((item, idx) => {
+    const prevInBatch = idx > 0 ? items[idx - 1].maskedText : undefined;
+    const nextInBatch = idx < items.length - 1 ? items[idx + 1].maskedText : undefined;
+    const compact: Record<string, string> = {
+      id: item.id,
+      text: item.maskedText,
+    };
+    if (item.category) compact.cat = item.category;
+    if (item.sourceKey && !isOpaqueHashKey(item.sourceKey)) compact.k = item.sourceKey;
+    if (item.sceneId) compact.sc = item.sceneId;
+    if (item.speaker) compact.sp = item.speaker;
+    if (item.contextNote) compact.ctx = item.contextNote;
+    if (item.previousLine && item.previousLine !== prevInBatch) compact.prev = item.previousLine;
+    if (item.nextLine && item.nextLine !== nextInBatch) compact.next = item.nextLine;
+    return compact;
+  });
+  return `${items.length} entries (cat=category,k=key,sc=scene,sp=speaker,ctx=context,prev/next=adjacent):\n${JSON.stringify(payload)}`;
 }
 
 export const GEMINI_BATCH_JSON_SCHEMA = {
@@ -291,11 +297,12 @@ export function parseGeminiReviewPayload(rawText: string, model: string): Omit<G
 /**
  * Groups translation entries into context-aware batches keeping scene/file/speaker lines together
  * while preserving deterministic ordering and original entry IDs.
+ * Short UI strings are packed more densely to minimize HTTP round-trips without sacrificing quality.
  */
 export function buildContextAwareBatches<
   T extends { id: string; filePath?: string; sceneId?: string; speaker?: string; category?: string; sourceText: string },
->(entries: T[], maxBatchSize: number, maxApproxChars = 4800): T[][] {
-  const safeSize = Math.max(1, Math.min(50, Math.floor(maxBatchSize || 12)));
+>(entries: T[], maxBatchSize: number, maxApproxChars = 12000): T[][] {
+  const safeSize = Math.max(1, Math.min(100, Math.floor(maxBatchSize || 50)));
   if (entries.length === 0) return [];
 
   // Group by scene/file preserving insertion order so consecutive dialogue stays together
@@ -313,7 +320,7 @@ export function buildContextAwareBatches<
     let currentChars = 0;
 
     for (const item of groupEntries) {
-      const itemLen = item.sourceText.length + 120; // overhead for metadata
+      const itemLen = item.sourceText.length + 60; // compact JSON metadata overhead
       if (current.length > 0 && (current.length >= safeSize || currentChars + itemLen > maxApproxChars)) {
         batches.push(current);
         current = [];
@@ -329,4 +336,18 @@ export function buildContextAwareBatches<
   }
 
   return batches;
+}
+
+/**
+ * Builds a deterministic deduplication key for exact duplicate untranslated entries
+ * that share identical source text, category, speaker, and context note so each unique
+ * string is translated once per batch run and fanned out identically.
+ */
+export function buildEntryDedupKey(entry: {
+  sourceText: string;
+  category?: string;
+  speaker?: string;
+  contextNote?: string;
+}): string {
+  return `${entry.category ?? ''}\u0000${entry.speaker ?? ''}\u0000${entry.contextNote ?? ''}\u0000${entry.sourceText}`;
 }

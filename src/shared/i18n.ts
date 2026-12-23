@@ -49,13 +49,15 @@ export const PROFILE_LABELS: Record<TranslationProfileId, { ka: string; en: stri
 export const NAV_LABELS: Record<string, { ka: string; en: string }> = {
   dashboard: { ka: 'მთავარი', en: 'Dashboard' },
   setup: { ka: 'ინსტალაციის ცენტრი', en: 'Setup Center' },
-  games: { ka: 'ჩემი თამაშები', en: 'Game Library' },
+  games: { ka: 'ჩემი თამაშები', en: 'My Games' },
+  resources: { ka: 'რესურსები', en: 'Resources' },
   archives: { ka: 'არქივები (.pak / .utoc)', en: 'Archive Explorer' },
-  translation: { ka: 'თარგმნა', en: 'Translation' },
-  models: { ka: 'AI პროვაიდერი (Gemini)', en: 'AI Provider (Gemini)' },
-  fonts: { ka: 'ფონტები', en: 'Fonts' },
-  audio: { ka: 'სუბტიტრები / აუდიო', en: 'Audio & Subtitles' },
-  build: { ka: 'აგება და დაყენება', en: 'Build & Install' },
+  translation: { ka: 'თარგმნის სტუდია', en: 'Localization Studio' },
+  tm: { ka: 'თარგმანის მეხსიერება', en: 'Translation Memory' },
+  models: { ka: 'AI მოდელები', en: 'Models' },
+  fonts: { ka: 'ფონტები', en: 'Font Manager' },
+  audio: { ka: 'აუდიო და სუბტიტრები', en: 'Audio & Subtitles' },
+  build: { ka: 'აგება და ტესტი', en: 'Build & Test' },
   tools: { ka: 'ინსტრუმენტები', en: 'Dependencies' },
   settings: { ka: 'პარამეტრები', en: 'Settings' },
   help: { ka: 'დახმარება', en: 'Help' },
@@ -88,12 +90,12 @@ export const UI_TEXT = {
     en: 'Google Gemini · Natural Georgian · Projects stay local',
   },
   creatorLine: {
-    ka: 'Created by Gogson25 — გოგა ოთარაშვილი',
-    en: 'Created by Gogson25 — გოგა ოთარაშვილი',
+    ka: 'Created by Gogson25 — Goga Otarashvili',
+    en: 'Created by Gogson25 — Goga Otarashvili',
   },
   founderLine: {
     ka: 'Founder & Developer: Gogson25 (გოგა ოთარაშვილი)',
-    en: 'Founder & Developer: Gogson25 (გოგა ოთარაშვილი)',
+    en: 'Founder & Developer: Gogson25 (Goga Otarashvili)',
   },
 };
 

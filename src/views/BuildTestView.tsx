@@ -75,13 +75,13 @@ export function BuildTestView({
   if (!project) {
     return (
       <div className="mx-auto flex max-w-[960px] flex-col items-center justify-center p-16 text-center">
-        <FolderPlus className="mb-4 h-12 w-12 text-[#38BDF8]/80" />
+        <FolderPlus className="mb-4 h-12 w-12 text-[var(--qg-accent)]/80" />
         <h2 className="text-base font-semibold text-white">
           {isKa ? 'პაჩის ასაგებად აირჩიეთ პროექტი' : 'Select or import a project to build a patch'}
         </h2>
         <button
           onClick={onOpenWizard}
-          className="mt-5 rounded-lg bg-[#38BDF8] px-5 py-2.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]"
+          className="mt-5 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
         >
           {isKa ? 'თამაშის / ფაილის დამატება' : 'Add Game / File'}
         </button>
@@ -289,10 +289,10 @@ export function BuildTestView({
       </div>
 
       {/* Coverage Strip */}
-      <div className="grid grid-cols-1 divide-y divide-[#212C42] rounded-xl border border-[#212C42] bg-[#111724] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+      <div className="grid grid-cols-1 divide-y divide-[var(--qg-border)] rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
         <div className="p-5">
           <div className="text-xs text-slate-400">TEXT COVERAGE</div>
-          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#38BDF8]">{textCoveragePct}%</div>
+          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--qg-accent)]">{textCoveragePct}%</div>
           <div className="mt-1 text-[11px] text-slate-500">{translatedStrings} / {totalStrings} strings</div>
         </div>
         <div className="p-5">
@@ -357,7 +357,7 @@ export function BuildTestView({
         </div>
 
         {blockingEntries.length > 0 && (
-          <div className="mt-3 divide-y divide-red-500/20 rounded-lg border border-red-500/25 bg-[#0B0F17]/60">
+          <div className="mt-3 divide-y divide-red-500/20 rounded-lg border border-red-500/25 bg-[var(--qg-canvas)]/60">
             {blockingEntries.slice(0, 12).map((entry) => {
               const firstErr = entry.validationWarnings.find((w) => w.severity === 'error');
               const reason = firstErr
@@ -432,11 +432,11 @@ export function BuildTestView({
       )}
 
       {/* Format Selector & Real Actions */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
         <select
           value={format}
           onChange={(e) => setFormat(e.target.value as BuildFormat)}
-          className="rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2.5 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+          className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
         >
           <option value="locres">Unreal Binary .locres (Compact v1 UTF-16LE)</option>
           {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
@@ -448,7 +448,7 @@ export function BuildTestView({
         <button
           onClick={() => void handleRunBuild(true)}
           disabled={entries.length === 0 || busy}
-          className="rounded-lg border border-[#2E3D5A] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+          className="rounded-lg border border-[var(--qg-border)] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
         >
           {isKa ? 'სატესტო აგება (Dry Run)' : 'Dry Run'}
         </button>
@@ -456,7 +456,7 @@ export function BuildTestView({
         <button
           onClick={() => void handleRunBuild(false)}
           disabled={buildBlocked || busy}
-          className="flex items-center gap-2 rounded-lg bg-[#38BDF8] px-5 py-2.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+          className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
         >
           {isDesktop ? <PackageCheck className="h-4 w-4" /> : <Download className="h-4 w-4" />}
           <span>
@@ -486,12 +486,12 @@ export function BuildTestView({
               : `Confirm installing patch into: ${project.patchInstallPath} (a SHA-256 backup will be created first).`}
           </span>
           <div className="flex items-center gap-2">
-            <button onClick={() => setConfirmInstallBuildId(null)} className="rounded border border-[#2E3D5A] px-3 py-1.5 text-slate-200">
+            <button onClick={() => setConfirmInstallBuildId(null)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
               {isKa ? 'გაუქმება' : 'Cancel'}
             </button>
             <button
               onClick={() => void handleInstallBuild(confirmInstallBuildId)}
-              className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-[#0B0F17]"
+              className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-[#101119]"
             >
               {isKa ? 'დადასტურება' : 'Confirm Install'}
             </button>
@@ -500,20 +500,20 @@ export function BuildTestView({
       )}
 
       {buildMsg && (
-        <div className="rounded-lg border border-[#2E3D5A] bg-[#0E131F] px-4 py-3 text-xs text-slate-200">
+        <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-3 text-xs text-slate-200">
           {buildMsg}
         </div>
       )}
 
       {/* Checklist + History */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-[#212C42] bg-[#111724] p-5">
+        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
           <h2 className="mb-3 text-sm font-semibold text-white">
             {isKa ? 'თამაშში შემოწმების სია' : 'In-Game Testing Checklist'}
           </h2>
           <div className="space-y-2">
             {checklist.map((item) => (
-              <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-[#172033]">
+              <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--qg-surface)]">
                 <input
                   type="checkbox"
                   checked={item.checked}
@@ -528,12 +528,12 @@ export function BuildTestView({
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#212C42] bg-[#111724] p-5">
+        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
           <h2 className="mb-3 text-sm font-semibold text-white">{isKa ? 'აგების ისტორია' : 'Build History'}</h2>
           {builds.length === 0 ? (
             <p className="text-xs text-slate-500">{isKa ? 'აგება ჯერ არ შესრულებულა.' : 'No builds executed yet.'}</p>
           ) : (
-            <div className="divide-y divide-[#1A2336]">
+            <div className="divide-y divide-[var(--qg-elevated)]">
               {builds.map((b) => (
                 <div key={b.id} className="space-y-1.5 py-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
@@ -554,7 +554,7 @@ export function BuildTestView({
                           ? setConfirmInstallBuildId(b.id)
                           : void handleInstallBuild(b.id)
                       }
-                      className="rounded bg-[#172033] px-2.5 py-1 text-[11px] text-[#38BDF8] hover:bg-[#1C273D]"
+                      className="rounded bg-[var(--qg-surface)] px-2.5 py-1 text-[11px] text-[var(--qg-accent)] hover:bg-[var(--qg-elevated)]"
                     >
                       {isKa ? 'თამაშში დაყენება' : 'Install into Game'}
                     </button>

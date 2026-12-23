@@ -16,14 +16,43 @@ declare module 'electron' {
       sandbox?: boolean;
     };
   }
+  export interface MenuItemConstructorOptions {
+    role?: string;
+    type?: 'normal' | 'separator' | 'submenu' | 'checkbox' | 'radio';
+    label?: string;
+    enabled?: boolean;
+    click?: () => void;
+  }
+  export class Menu {
+    popup(options?: { window?: BrowserWindow }): void;
+    static buildFromTemplate(template: MenuItemConstructorOptions[]): Menu;
+  }
   export class BrowserWindow {
     constructor(options?: BrowserWindowConstructorOptions);
     loadURL(url: string): Promise<void>;
     loadFile(filePath: string): Promise<void>;
+    isDestroyed(): boolean;
     on(event: string, listener: (...args: unknown[]) => void): this;
     static getAllWindows(): BrowserWindow[];
     webContents: {
       send(channel: string, ...args: unknown[]): void;
+      on(
+        event: 'context-menu',
+        listener: (
+          event: unknown,
+          params: {
+            editFlags: {
+              canUndo: boolean;
+              canRedo: boolean;
+              canCut: boolean;
+              canCopy: boolean;
+              canPaste: boolean;
+              canDelete: boolean;
+            };
+          },
+        ) => void,
+      ): void;
+      on(event: string, listener: (...args: unknown[]) => void): void;
       setWindowOpenHandler(handler: () => { action: 'deny' | 'allow' }): void;
       session: {
         webRequest: {
@@ -46,9 +75,14 @@ declare module 'electron' {
   };
   export const ipcMain: {
     handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
+    on(
+      channel: string,
+      listener: (event: { returnValue?: unknown }, ...args: unknown[]) => void,
+    ): void;
   };
   export const ipcRenderer: {
     invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+    sendSync(channel: string, ...args: unknown[]): unknown;
     on(channel: string, listener: (event: unknown, ...args: unknown[]) => void): void;
     removeListener(channel: string, listener: (event: unknown, ...args: unknown[]) => void): void;
   };

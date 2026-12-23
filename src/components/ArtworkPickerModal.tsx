@@ -127,10 +127,10 @@ export function ArtworkPickerModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#232F46] bg-[#0E131F] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#212C42] px-5 py-3.5">
+      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[var(--qg-border)] px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <ImageIcon className="h-4 w-4 text-[#38BDF8]" />
+            <ImageIcon className="h-4 w-4 text-[var(--qg-accent)]" />
             <h2 className="text-sm font-semibold text-white">
               {isKa ? `ქავერის არჩევა · ${project.name}` : `Choose Official Game Cover · ${project.name}`}
             </h2>
@@ -138,7 +138,7 @@ export function ArtworkPickerModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-slate-400 hover:bg-[#172033] hover:text-white"
+            className="rounded p-1 text-slate-400 hover:bg-[var(--qg-surface)] hover:text-white"
             aria-label="Close"
           >
             <X className="h-4 w-4" />
@@ -156,14 +156,14 @@ export function ArtworkPickerModal({
                   if (e.key === 'Enter') void runSearch(query);
                 }}
                 placeholder={isKa ? 'თამაშის ზუსტი სახელი…' : 'Exact game title…'}
-                className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] py-1.5 pl-9 pr-3 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] py-1.5 pl-9 pr-3 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
               />
             </div>
             <button
               type="button"
               onClick={() => void runSearch(query)}
               disabled={loading || !query.trim()}
-              className="flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+              className="flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
             >
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               <span>{isKa ? 'ძებნა' : 'Search'}</span>
@@ -178,7 +178,7 @@ export function ArtworkPickerModal({
             <button
               type="button"
               onClick={() => void handleDesktopUpload()}
-              className="flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#172033]"
+              className="flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)]"
             >
               <Upload className="h-3.5 w-3.5" />
               <span>{isKa ? 'საკუთარი სურათი' : 'Upload Custom Cover'}</span>
@@ -193,11 +193,11 @@ export function ArtworkPickerModal({
 
           {loading ? (
             <div className="flex items-center justify-center py-12 text-xs text-slate-400">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#38BDF8]" />
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--qg-accent)]" />
               <span>{isKa ? 'იძებნება Steam / IGDB / RAWG ბაზებში…' : 'Searching Steam, IGDB, RAWG & local assets…'}</span>
             </div>
           ) : candidates.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#232F46] bg-[#0B0F17] p-8 text-center text-xs text-slate-400">
+            <div className="rounded-lg border border-dashed border-[var(--qg-border)] bg-[var(--qg-canvas)] p-8 text-center text-xs text-slate-400">
               {isKa
                 ? 'ავტომატური კანდიდატები ვერ მოიძებნა. სცადე ზუსტი ინგლისური სათაური ან ატვირთე სურათი.'
                 : 'No candidates found yet. Try adjusting the search title or upload a custom cover image.'}
@@ -210,9 +210,9 @@ export function ArtworkPickerModal({
                   type="button"
                   disabled={applyingId !== null}
                   onClick={() => void handleSelectCandidate(cand)}
-                  className="group flex flex-col overflow-hidden rounded-lg border border-[#212C42] bg-[#0B0F17] text-left transition-colors hover:border-[#38BDF8] disabled:opacity-50"
+                  className="group flex flex-col overflow-hidden rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] text-left transition-colors hover:border-[var(--qg-accent)] disabled:opacity-50"
                 >
-                  <div className="relative h-40 w-full bg-[#111724]">
+                  <div className="relative h-40 w-full bg-[var(--qg-rail)]">
                     <CoverImage
                       src={cand.thumbnailUrl || cand.imageUrl}
                       alt={cand.title}
@@ -223,12 +223,12 @@ export function ArtworkPickerModal({
                     />
                     {applyingId === cand.id && (
                       <div className="absolute inset-0 flex items-center justify-center bg-black/60">
-                        <Loader2 className="h-5 w-5 animate-spin text-[#38BDF8]" />
+                        <Loader2 className="h-5 w-5 animate-spin text-[var(--qg-accent)]" />
                       </div>
                     )}
                   </div>
                   <div className="space-y-0.5 p-2.5">
-                    <div className="truncate text-xs font-semibold text-white group-hover:text-[#38BDF8]">
+                    <div className="truncate text-xs font-semibold text-white group-hover:text-[var(--qg-accent)]">
                       {cand.title}
                     </div>
                     <div className="truncate text-[10px] text-slate-400">

@@ -227,3 +227,78 @@ export function selectPrimaryLocresCulture(
   }
   return bestCulture;
 }
+
+/**
+ * Classifies an asset type into one of the four strictly separated extraction buckets.
+ */
+export function classifyExtractionCategory(
+  assetType: TranslationEntry['assetType'],
+  tags: string[] = [],
+): 'primary_localization' | 'structured_text' | 'unreal_asset_text' | 'raw_diagnostic' {
+  if (tags.includes('unstructured_candidate')) return 'raw_diagnostic';
+  if (assetType === 'locres' || assetType === 'po' || assetType === 'manifest') {
+    return 'primary_localization';
+  }
+  if (assetType === 'uasset') return 'unreal_asset_text';
+  if (
+    assetType === 'string_table' ||
+    assetType === 'data_table' ||
+    assetType === 'dialogue' ||
+    assetType === 'ui' ||
+    assetType === 'subtitle' ||
+    assetType === 'csv' ||
+    assetType === 'json' ||
+    assetType === 'xml' ||
+    assetType === 'ini'
+  ) {
+    return 'structured_text';
+  }
+  return 'raw_diagnostic';
+}
+
+/**
+ * Strict primary queue inclusion rule:
+ * - Never includes Engine built-in boilerplate
+ * - Never lets non-LOCRES files bypass culture filtering when they carry an explicit non-matching culture
+ */
+export function shouldIncludeEntryInPrimaryQueue(
+  entry: Pick<TranslationEntry, 'filePath' | 'sourceCulture' | 'sourceLang' | 'assetType' | 'tags'>,
+  primaryCulture: string,
+  profile: 'localization_only' | 'localization_and_fonts' | 'full_advanced',
+): { include: boolean; reason?: string } {
+  const lowerPath = entry.filePath.replace(/\\/g, '/').toLowerCase();
+  if (lowerPath.startsWith('engine/') || lowerPath.includes('/engine/content/localization/')) {
+    return { include: false, reason: 'engine_builtin_resource' };
+  }
+  if (entry.tags?.includes('unstructured_candidate')) {
+    return { include: false, reason: 'raw_diagnostic_candidate' };
+  }
+
+  const detectedCulture = (entry.sourceCulture ?? '').trim().toLowerCase();
+  if (
+    detectedCulture &&
+    detectedCulture !== 'unknown' &&
+    !isSameCultureFamily(detectedCulture, primaryCulture)
+  ) {
+    return { include: false, reason: `secondary_culture_${detectedCulture}` };
+  }
+
+  if (profile === 'localization_only') {
+    const allowedTypes = new Set<TranslationEntry['assetType']>([
+      'locres',
+      'po',
+      'manifest',
+      'subtitle',
+      'csv',
+      'json',
+      'xml',
+      'ini',
+    ]);
+    if (!allowedTypes.has(entry.assetType)) {
+      return { include: false, reason: 'excluded_by_localization_only_profile' };
+    }
+  }
+
+  return { include: true };
+}
+

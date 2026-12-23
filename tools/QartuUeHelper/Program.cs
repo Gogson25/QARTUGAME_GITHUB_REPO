@@ -80,6 +80,7 @@ internal static class Program
                 "import-strings" => RunImportStrings(args.Skip(1).ToArray()),
                 "extract-pak-loc" => RunExtractPakLoc(args.Skip(1).ToArray()),
                 "extract-font" => RunExtractFont(args.Skip(1).ToArray()),
+                "inspect-fonts" => RunInspectFonts(args.Skip(1).ToArray()),
                 _ => WriteError($"Unknown command: {command}"),
             };
         }
@@ -500,9 +501,14 @@ internal static class Program
         {
             return p.Contains("/localization/") || p.Contains("/dialogue/") || p.Contains("/subtitles/");
         }
-        if (p.EndsWith(".uasset") || p.EndsWith(".uexp"))
+        if (p.EndsWith(".uasset") || p.EndsWith(".uexp") || p.EndsWith(".ubulk") || p.EndsWith(".uptnl"))
         {
-            return p.Contains("/localization/") || p.Contains("stringtable") || p.Contains("st_");
+            return p.Contains("/localization/")
+                || p.Contains("/fonts/")
+                || p.Contains("/font/")
+                || p.Contains("stringtable")
+                || p.Contains("st_")
+                || p.Contains("fontface");
         }
         return false;
     }
@@ -632,6 +638,189 @@ internal static class Program
             ok = true,
             outputPath,
             sizeBytes = fontLen,
+        });
+    }
+
+    private static readonly string[] FontExportClassHints =
+    {
+        "Font",
+        "FontFace",
+        "CompositeFont",
+        "Typeface",
+        "SlateFontInfo",
+        "FontBulkData",
+    };
+
+    private static bool IsFontClassName(string className)
+    {
+        if (string.IsNullOrWhiteSpace(className)) return false;
+        foreach (string hint in FontExportClassHints)
+        {
+            if (string.Equals(className, hint, StringComparison.OrdinalIgnoreCase)
+                || className.Contains(hint, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasValidSfntPayload(byte[] buf)
+    {
+        int offset = FindSfntHeaderOffset(buf);
+        if (offset < 0) return false;
+        int numTables = (buf[offset + 4] << 8) | buf[offset + 5];
+        if (numTables <= 0 || numTables > 128 || offset + 12 + numTables * 16 > buf.Length) return false;
+        int maxEnd = offset + 12 + numTables * 16;
+        for (int i = 0; i < numTables; i++)
+        {
+            int rec = offset + 12 + i * 16;
+            uint tblOff = (uint)((buf[rec + 8] << 24) | (buf[rec + 9] << 16) | (buf[rec + 10] << 8) | buf[rec + 11]);
+            uint tblLen = (uint)((buf[rec + 12] << 24) | (buf[rec + 13] << 16) | (buf[rec + 14] << 8) | buf[rec + 15]);
+            long end = offset + (long)tblOff + (long)tblLen;
+            if (end > maxEnd && end <= buf.Length) maxEnd = (int)end;
+        }
+        return (maxEnd - offset) >= 128;
+    }
+
+    private static List<string> FindCompanionFiles(string basePathNoExt)
+    {
+        string[] exts = { ".uasset", ".uexp", ".ubulk", ".uptnl", ".ufont", ".ttf", ".otf" };
+        var companions = new List<string>();
+        foreach (string ext in exts)
+        {
+            string candidate = basePathNoExt + ext;
+            if (File.Exists(candidate)) companions.Add(candidate);
+        }
+        return companions;
+    }
+
+    private static int RunInspectFonts(string[] args)
+    {
+        if (args.Length < 1) return WriteError("Usage: inspect-fonts <directory>");
+        string targetDir = Path.GetFullPath(args[0]);
+        if (!Directory.Exists(targetDir)) return WriteError($"Directory not found: {targetDir}");
+
+        var results = new List<object>();
+        var uassets = Directory.GetFiles(targetDir, "*.uasset", SearchOption.AllDirectories);
+        var ufonts = Directory.GetFiles(targetDir, "*.ufont", SearchOption.AllDirectories);
+        var rawFonts = Directory.GetFiles(targetDir, "*.*", SearchOption.AllDirectories)
+            .Where(p => p.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        foreach (string path in uassets)
+        {
+            var (asset, ver, _) = TryLoadUAsset(path);
+            if (asset is null) continue;
+
+            var matchedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hasFontAtlasTexture = false;
+            var importDeps = new List<string>();
+
+            foreach (var export in asset.Exports)
+            {
+                string cls = export.GetExportClassType()?.ToString() ?? string.Empty;
+                if (IsFontClassName(cls))
+                {
+                    matchedClasses.Add(cls);
+                }
+                else if (string.Equals(cls, "Texture2D", StringComparison.OrdinalIgnoreCase)
+                    && (export.ObjectName?.ToString()?.Contains("font", StringComparison.OrdinalIgnoreCase) == true
+                        || export.ObjectName?.ToString()?.Contains("atlas", StringComparison.OrdinalIgnoreCase) == true))
+                {
+                    hasFontAtlasTexture = true;
+                }
+            }
+
+            if (matchedClasses.Count == 0 && !hasFontAtlasTexture) continue;
+
+            foreach (var imp in asset.Imports)
+            {
+                string cls = imp.ClassName?.ToString() ?? string.Empty;
+                string obj = imp.ObjectName?.ToString() ?? string.Empty;
+                if (IsFontClassName(cls) || obj.Contains("font", StringComparison.OrdinalIgnoreCase))
+                {
+                    importDeps.Add($"{cls}:{obj}");
+                }
+            }
+
+            string noExt = Path.Combine(Path.GetDirectoryName(path) ?? targetDir, Path.GetFileNameWithoutExtension(path));
+            var companions = FindCompanionFiles(noExt);
+            bool extractedValidSfnt = false;
+            long sizeBytes = new FileInfo(path).Length;
+
+            foreach (string comp in companions)
+            {
+                if (comp.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase)
+                    || comp.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase)
+                    || comp.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
+                {
+                    byte[] bytes = File.ReadAllBytes(comp);
+                    if (HasValidSfntPayload(bytes))
+                    {
+                        extractedValidSfnt = true;
+                        break;
+                    }
+                }
+            }
+
+            results.Add(new
+            {
+                path = Path.GetRelativePath(targetDir, path).Replace('\\', '/'),
+                kind = matchedClasses.Count > 0 ? "ue_font_asset" : "font_atlas_texture",
+                ueVersion = ver?.ToString(),
+                exportClasses = matchedClasses.OrderBy(c => c).ToArray(),
+                hasFontAtlasTexture,
+                companions = companions.Select(c => Path.GetRelativePath(targetDir, c).Replace('\\', '/')).ToArray(),
+                dependencies = importDeps.Distinct().Take(30).ToArray(),
+                sizeBytes,
+                extracted = extractedValidSfnt,
+            });
+        }
+
+        foreach (string uf in ufonts)
+        {
+            byte[] bytes = File.ReadAllBytes(uf);
+            bool validSfnt = HasValidSfntPayload(bytes);
+            string noExt = Path.Combine(Path.GetDirectoryName(uf) ?? targetDir, Path.GetFileNameWithoutExtension(uf));
+            results.Add(new
+            {
+                path = Path.GetRelativePath(targetDir, uf).Replace('\\', '/'),
+                kind = "ufont_container",
+                ueVersion = (string?)null,
+                exportClasses = new[] { "FontFace" },
+                hasFontAtlasTexture = false,
+                companions = FindCompanionFiles(noExt).Select(c => Path.GetRelativePath(targetDir, c).Replace('\\', '/')).ToArray(),
+                dependencies = Array.Empty<string>(),
+                sizeBytes = bytes.LongLength,
+                extracted = validSfnt,
+            });
+        }
+
+        foreach (string rf in rawFonts)
+        {
+            byte[] bytes = File.ReadAllBytes(rf);
+            bool validSfnt = HasValidSfntPayload(bytes);
+            results.Add(new
+            {
+                path = Path.GetRelativePath(targetDir, rf).Replace('\\', '/'),
+                kind = "sfnt_font",
+                ueVersion = (string?)null,
+                exportClasses = Array.Empty<string>(),
+                hasFontAtlasTexture = false,
+                companions = new[] { Path.GetRelativePath(targetDir, rf).Replace('\\', '/') },
+                dependencies = Array.Empty<string>(),
+                sizeBytes = bytes.LongLength,
+                extracted = validSfnt,
+            });
+        }
+
+        return WriteJson(new
+        {
+            ok = true,
+            directory = targetDir,
+            fontAssetCount = results.Count,
+            fonts = results,
         });
     }
 

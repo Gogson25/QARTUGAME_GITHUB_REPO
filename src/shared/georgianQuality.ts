@@ -6,8 +6,8 @@ import type {
   TranslationMemoryEntry,
   TranslationMode,
   ValidationIssue,
-} from './types';
-import { validateTokenPreservation } from './tokenProtector';
+} from './types.js';
+import { validateTokenPreservation } from './tokenProtector.js';
 
 export const GEORGIAN_CHAR_REGEX = /[\u10D0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
 export const CYRILLIC_CHAR_REGEX = /[\u0400-\u04FF]/;
@@ -98,6 +98,24 @@ export function validateTranslationEntry(
     });
   }
 
+  // Deterministic markup balance check (unclosed angle tags or mismatched braces)
+  const openAngles = (target.match(/<[a-zA-Z][a-zA-Z0-9_.:=-]*(?:\s+[^<>]*)?>/g) ?? []).filter((t) => !t.endsWith('/>')).length;
+  const closeAngles = (target.match(/<\/[a-zA-Z0-9_.:=-]*>/g) ?? []).length;
+  const openBraces = (target.match(/\{/g) ?? []).length;
+  const closeBraces = (target.match(/\}/g) ?? []).length;
+  const srcOpenBraces = (source.match(/\{/g) ?? []).length;
+  const srcCloseBraces = (source.match(/\}/g) ?? []).length;
+  const angleMismatch = openAngles !== closeAngles && (source.match(/</g) ?? []).length === (source.match(/>/g) ?? []).length;
+  const braceMismatch = openBraces !== closeBraces && srcOpenBraces === srcCloseBraces;
+  if (angleMismatch || braceMismatch) {
+    issues.push({
+      code: 'broken_markup',
+      severity: 'warning',
+      messageKa: 'დარღვეულია მარკაპი (<tag> ან {...} ფრჩხილების ბალანსი).',
+      messageEn: 'Broken markup detected (unbalanced <tag> or {...} braces).',
+    });
+  }
+
   const lowerSource = source.toLowerCase();
   for (const term of glossary) {
     if (!term.locked) continue;
@@ -154,21 +172,121 @@ function levenshtein(a: string, b: string): number {
   return row[b.length];
 }
 
+export interface TranslationMemoryIndex {
+  exact: Map<string, TranslationMemoryEntry[]>;
+  normalized: Map<string, TranslationMemoryEntry>;
+  trigrams: Map<string, number[]>;
+  normTexts: string[];
+  entries: TranslationMemoryEntry[];
+}
+
+function extractTrigrams(norm: string): string[] {
+  if (norm.length <= 3) return norm ? [norm] : [];
+  const padded = ` ${norm} `;
+  const set = new Set<string>();
+  for (let i = 0; i <= padded.length - 3; i += 1) {
+    set.add(padded.slice(i, i + 3));
+  }
+  return Array.from(set);
+}
+
+export function buildTmIndex(tmEntries: TranslationMemoryEntry[]): TranslationMemoryIndex {
+  const exact = new Map<string, TranslationMemoryEntry[]>();
+  const normalized = new Map<string, TranslationMemoryEntry>();
+  const trigrams = new Map<string, number[]>();
+  const normTexts: string[] = new Array(tmEntries.length);
+
+  for (let i = 0; i < tmEntries.length; i += 1) {
+    const entry = tmEntries[i];
+    const trimmed = entry.sourceText.trim();
+    const list = exact.get(trimmed);
+    if (list) list.push(entry);
+    else exact.set(trimmed, [entry]);
+
+    const norm = normalizeForMatch(entry.sourceText);
+    normTexts[i] = norm;
+    if (!norm) continue;
+    if (!normalized.has(norm)) normalized.set(norm, entry);
+    if (norm.length > 240) continue;
+
+    for (const tri of extractTrigrams(norm)) {
+      const bucket = trigrams.get(tri);
+      if (bucket) bucket.push(i);
+      else trigrams.set(tri, [i]);
+    }
+  }
+
+  return { exact, normalized, trigrams, normTexts, entries: tmEntries };
+}
+
 export function findTranslationMemoryMatches(
   sourceText: string,
   tmEntries: TranslationMemoryEntry[],
   limit = 5,
   minSimilarityPct = 45,
+  index?: TranslationMemoryIndex,
 ): TranslationMemoryMatch[] {
   const normSource = normalizeForMatch(sourceText);
   if (!normSource) return [];
 
+  const trimmedSource = sourceText.trim();
+  let candidateIndices: number[] | null = null;
+  let normCache: string[] | null = null;
+
+  if (index || tmEntries.length > 40) {
+    const activeIndex = index ?? buildTmIndex(tmEntries);
+    normCache = activeIndex.normTexts;
+    const hitCounts = new Map<number, number>();
+    const sourceTrigrams = extractTrigrams(normSource);
+    for (const tri of sourceTrigrams) {
+      const bucket = activeIndex.trigrams.get(tri);
+      if (!bucket) continue;
+      for (const idx of bucket) {
+        hitCounts.set(idx, (hitCounts.get(idx) ?? 0) + 1);
+      }
+    }
+    const minShared = Math.max(1, Math.floor(sourceTrigrams.length * 0.18));
+    const filtered: number[] = [];
+    for (const [idx, count] of hitCounts) {
+      if (count >= minShared) filtered.push(idx);
+    }
+    // Always include exact matches even if source exceeded 240 chars
+    const exactHits = activeIndex.exact.get(trimmedSource);
+    if (exactHits && exactHits.length > 0) {
+      const scoredExact: TranslationMemoryMatch[] = exactHits.map((e) => ({
+        entry: e,
+        similarityPct: 100,
+        exact: true,
+      }));
+      const seenIds = new Set(exactHits.map((e) => e.id));
+      const scored: TranslationMemoryMatch[] = [...scoredExact];
+      for (const idx of filtered) {
+        const entry = activeIndex.entries[idx];
+        if (seenIds.has(entry.id)) continue;
+        const normCandidate = activeIndex.normTexts[idx];
+        if (!normCandidate) continue;
+        const maxLen = Math.max(normSource.length, normCandidate.length);
+        if (maxLen > 240) continue;
+        const dist = levenshtein(normSource, normCandidate);
+        const pct = Math.round(((maxLen - dist) / maxLen) * 100);
+        if (pct >= minSimilarityPct) {
+          scored.push({ entry, similarityPct: pct, exact: normSource === normCandidate });
+        }
+      }
+      return scored.sort((a, b) => b.similarityPct - a.similarityPct).slice(0, limit);
+    }
+    candidateIndices = filtered;
+  }
+
   const scored: TranslationMemoryMatch[] = [];
-  for (const entry of tmEntries) {
-    const normCandidate = normalizeForMatch(entry.sourceText);
+  const total = candidateIndices ? candidateIndices.length : tmEntries.length;
+  for (let k = 0; k < total; k += 1) {
+    const idx = candidateIndices ? candidateIndices[k] : k;
+    const entry = tmEntries[idx];
+    const normCandidate = normCache ? normCache[idx] : normalizeForMatch(entry.sourceText);
     if (!normCandidate) continue;
 
-    if (entry.sourceText.trim() === sourceText.trim()) {
+    if (entry.sourceText.trim() === trimmedSource) {
       scored.push({ entry, similarityPct: 100, exact: true });
       continue;
     }

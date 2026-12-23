@@ -600,11 +600,11 @@ export function ArchiveExplorerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[#212C42] bg-[#111724] p-0.5 text-xs">
+          <div className="inline-flex rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] p-0.5 text-xs">
             <button
               onClick={() => setViewTab('browse')}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
-                viewTab === 'browse' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'text-slate-300 hover:text-white'
+                viewTab === 'browse' ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'text-slate-300 hover:text-white'
               }`}
             >
               <Archive className="h-3.5 w-3.5" />
@@ -613,7 +613,7 @@ export function ArchiveExplorerView({
             <button
               onClick={() => setViewTab('compare')}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
-                viewTab === 'compare' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'text-slate-300 hover:text-white'
+                viewTab === 'compare' ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'text-slate-300 hover:text-white'
               }`}
             >
               <GitCompare className="h-3.5 w-3.5" />
@@ -625,7 +625,7 @@ export function ArchiveExplorerView({
               <button
                 onClick={() => setPackOpen((v) => !v)}
                 disabled={!isDesktop}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#111724] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
               >
                 <PackagePlus className="h-3.5 w-3.5" />
                 <span>{isKa ? '.pak შეფუთვა' : 'Pack .pak'}</span>
@@ -633,7 +633,7 @@ export function ArchiveExplorerView({
               <button
                 onClick={() => void handleSelectArchive()}
                 disabled={!isDesktop || busy}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 <span>{isKa ? 'არქივის გახსნა' : 'Open Archive'}</span>
@@ -660,9 +660,9 @@ export function ArchiveExplorerView({
       )}
 
       {isDesktop && (!repak?.installed || !retoc?.installed) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#212C42] bg-[#111724] p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4 text-xs">
           <div className="flex items-center gap-2 text-slate-300">
-            <Archive className="h-4 w-4 text-[#38BDF8]" />
+            <Archive className="h-4 w-4 text-[var(--qg-accent)]" />
             <span>
               RePak:{' '}
               <strong className={repak?.installed ? 'text-emerald-400' : 'text-amber-400'}>
@@ -679,7 +679,7 @@ export function ArchiveExplorerView({
               <button
                 onClick={() => void handleInstallTool('repak')}
                 disabled={installingTool !== null}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3 py-1.5 text-[11px] font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 text-[11px] font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-50"
               >
                 {installingTool === 'repak' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                 <span>{isKa ? 'RePak-ის დაყენება' : 'Install RePak'}</span>
@@ -689,7 +689,7 @@ export function ArchiveExplorerView({
               <button
                 onClick={() => void handleInstallTool('retoc')}
                 disabled={installingTool !== null}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#0B0F17] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[#172033] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-canvas)] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[var(--qg-surface)] disabled:opacity-50"
               >
                 {installingTool === 'retoc' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                 <span>{isKa ? 'Retoc-ის დაყენება' : 'Install Retoc'}</span>
@@ -706,7 +706,7 @@ export function ArchiveExplorerView({
       )}
 
       {packOpen && isDesktop && (
-        <div className="space-y-3 rounded-xl border border-[#212C42] bg-[#111724] p-4">
+        <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">{isKa ? 'ახალი .pak არქივის შექმნა (RePak)' : 'Pack Folder into .pak (RePak)'}</h2>
             <button onClick={() => setPackOpen(false)} className="text-xs text-slate-400 hover:text-white">
@@ -721,14 +721,14 @@ export function ArchiveExplorerView({
                   value={packInputDir}
                   onChange={(e) => setPackInputDir(e.target.value)}
                   placeholder="C:\mod_staging"
-                  className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1.5 font-mono text-xs text-white"
+                  className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 font-mono text-xs text-white"
                 />
                 <button
                   onClick={async () => {
                     const dir = await window.qartuAPI?.selectOutputDirectory();
                     if (dir) setPackInputDir(dir);
                   }}
-                  className="rounded-lg border border-[#212C42] bg-[#172033] px-2.5 text-xs text-slate-200 hover:bg-[#1E2940]"
+                  className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-xs text-slate-200 hover:bg-[var(--qg-elevated)]"
                 >
                   ...
                 </button>
@@ -739,7 +739,7 @@ export function ArchiveExplorerView({
               <input
                 value={packOutputName}
                 onChange={(e) => setPackOutputName(e.target.value)}
-                className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1.5 font-mono text-xs text-white"
+                className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 font-mono text-xs text-white"
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -748,7 +748,7 @@ export function ArchiveExplorerView({
                 <select
                   value={packVersion}
                   onChange={(e) => setPackVersion(e.target.value)}
-                  className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-2 py-1.5 text-xs text-white"
+                  className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1.5 text-xs text-white"
                 >
                   <option value="V11">V11</option>
                   <option value="V10">V10</option>
@@ -762,7 +762,7 @@ export function ArchiveExplorerView({
                 <input
                   value={packMountPoint}
                   onChange={(e) => setPackMountPoint(e.target.value)}
-                  className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-2 py-1.5 font-mono text-xs text-white"
+                  className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1.5 font-mono text-xs text-white"
                 />
               </div>
             </div>
@@ -771,7 +771,7 @@ export function ArchiveExplorerView({
             <button
               onClick={() => void handlePack()}
               disabled={busy || !packInputDir}
-              className="rounded-lg bg-[#38BDF8] px-4 py-1.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+              className="rounded-lg bg-[var(--qg-accent)] px-4 py-1.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
             >
               {isKa ? 'არქივის აწყობა' : 'Choose Destination & Pack'}
             </button>
@@ -780,12 +780,12 @@ export function ArchiveExplorerView({
       )}
 
       {/* Optional AES-256 key row */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#212C42] bg-[#111724] px-4 py-3 text-xs">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-3 text-xs">
         <button
           onClick={() => setShowAes((v) => !v)}
           className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white"
         >
-          <KeyRound className="h-3.5 w-3.5 text-[#8B5CF6]" />
+          <KeyRound className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
           <span>{isKa ? 'AES-256 გასაღები (მხოლოდ დაშიფრული არქივებისთვის)' : 'AES-256 Key (encrypted archives only)'}</span>
         </button>
         {showAes && (
@@ -795,13 +795,13 @@ export function ArchiveExplorerView({
               value={aesKey}
               onChange={(e) => setAesKey(e.target.value)}
               placeholder="0x... (64 hex chars)"
-              className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1 font-mono text-xs text-white"
+              className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1 font-mono text-xs text-white"
             />
             {archivePath && (
               <button
                 onClick={() => void handleInspectAndList()}
                 disabled={busy || !isDesktop}
-                className="rounded-lg border border-[#212C42] bg-[#172033] px-3 py-1 text-xs text-white hover:bg-[#1E2940] disabled:opacity-40"
+                className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1 text-xs text-white hover:bg-[var(--qg-elevated)] disabled:opacity-40"
               >
                 {isKa ? 'თავიდან წაკითხვა' : 'Reload'}
               </button>
@@ -812,9 +812,9 @@ export function ArchiveExplorerView({
 
       {/* Live job status & errors */}
       {(busy || progress) && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-4 py-2.5 text-xs text-sky-100">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--qg-accent)]/30 bg-[var(--qg-accent)]/10 px-4 py-2.5 text-xs text-sky-100">
           <div className="flex items-center gap-2">
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#38BDF8]" />}
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--qg-accent)]" />}
             <span>{progress?.message ?? (isKa ? 'მუშავდება...' : 'Processing...')}</span>
           </div>
           {busy && activeJobId && (
@@ -840,7 +840,7 @@ export function ArchiveExplorerView({
 
       {/* Archive Metadata & Diagnostics Header */}
       {info && (
-        <div className="grid gap-3 rounded-xl border border-[#212C42] bg-[#111724] p-4 text-xs sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4 text-xs sm:grid-cols-2 lg:grid-cols-5">
           <div className="sm:col-span-2">
             <div className="flex items-center gap-2">
               <div className="text-[10px] uppercase text-slate-500">{isKa ? 'ფაილი' : 'Archive File'}</div>
@@ -874,7 +874,7 @@ export function ArchiveExplorerView({
           <div>
             <div className="text-[10px] uppercase text-slate-500">{isKa ? 'ჩანაწერები / ბექენდი' : 'Entries / Backend'}</div>
             <div className="mt-0.5 tabular-nums text-white">
-              {info.entryCount.toLocaleString()} · <span className="font-mono text-[#38BDF8]">{info.backendTool}</span>
+              {info.entryCount.toLocaleString()} · <span className="font-mono text-[var(--qg-accent)]">{info.backendTool}</span>
               {info.repakVersion ? <span className="ml-1 text-[10px] text-slate-400">({info.repakVersion})</span> : null}
             </div>
           </div>
@@ -885,7 +885,7 @@ export function ArchiveExplorerView({
             </div>
           </div>
           {(info.mountPoint || info.command || info.diagnosticReason || info.requiresOodle || info.requiresAesKey) && (
-            <div className="sm:col-span-2 lg:col-span-5 space-y-2 border-t border-[#1A2336] pt-2 text-[11px] text-slate-400">
+            <div className="sm:col-span-2 lg:col-span-5 space-y-2 border-t border-[var(--qg-elevated)] pt-2 text-[11px] text-slate-400">
               {info.mountPoint && (
                 <div>
                   Mount Point: <span className="font-mono text-slate-200">{info.mountPoint}</span>
@@ -941,14 +941,14 @@ export function ArchiveExplorerView({
 
       {/* Extraction & One-Click Import Bar */}
       {entries.length > 0 && (
-        <div className="space-y-2.5 rounded-xl border border-[#212C42] bg-[#0E131F] px-4 py-3 text-xs">
+        <div className="space-y-2.5 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <button
                 onClick={() => void handleSelectOutputDir()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#111724] px-3 py-1.5 text-slate-200 hover:bg-[#172033]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-1.5 text-slate-200 hover:bg-[var(--qg-surface)]"
               >
-                <HardDrive className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <HardDrive className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
                 <span className="max-w-[260px] truncate font-mono">
                   {outputDir || (isKa ? 'ამოღების საქაღალდის არჩევა' : 'Select Output Folder')}
                 </span>
@@ -956,7 +956,7 @@ export function ArchiveExplorerView({
               {outputDir && isDesktop && (
                 <button
                   onClick={() => void handleShowInFolder(outputDir)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#212C42] bg-[#111724] px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-[#172033]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-[var(--qg-surface)]"
                 >
                   <ExternalLink className="h-3 w-3" />
                   <span>{isKa ? 'საქაღალდე' : 'Open Folder'}</span>
@@ -970,7 +970,7 @@ export function ArchiveExplorerView({
               )}
               <button
                 onClick={selectLocalizableEntries}
-                className="rounded-lg border border-[#2E3D5A] bg-[#111724] px-2.5 py-1.5 text-[11px] font-medium text-sky-300 hover:bg-[#172033]"
+                className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 text-[11px] font-medium text-sky-300 hover:bg-[var(--qg-surface)]"
               >
                 {isKa ? 'ლოკალიზაციის მონიშვნა (.locres/.ttf)' : 'Select Localizable (.locres/.ttf)'}
               </button>
@@ -979,7 +979,7 @@ export function ArchiveExplorerView({
               <button
                 onClick={() => void handleExtractAndImport()}
                 disabled={busy || selectedPaths.size === 0}
-                className="rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-[#0B0F17] hover:bg-emerald-400 disabled:opacity-40"
+                className="rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-[#101119] hover:bg-emerald-400 disabled:opacity-40"
               >
                 {isKa
                   ? `ამოღება და პროექტში იმპორტი (${selectedPaths.size})`
@@ -988,21 +988,21 @@ export function ArchiveExplorerView({
               <button
                 onClick={() => void handleExtract(true)}
                 disabled={busy || selectedPaths.size === 0}
-                className="rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-3 py-1.5 font-medium text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-40"
+                className="rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/10 px-3 py-1.5 font-medium text-[var(--qg-accent)] hover:bg-[var(--qg-accent)]/20 disabled:opacity-40"
               >
                 {isKa ? `მხოლოდ ამოღება (${selectedPaths.size})` : `Extract Only (${selectedPaths.size})`}
               </button>
               <button
                 onClick={() => void handleExtract(false)}
                 disabled={busy}
-                className="rounded-lg bg-[#38BDF8] px-3 py-1.5 font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+                className="rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
               >
                 {isKa ? 'სრული ამოღება' : 'Extract All'}
               </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1A2336] pt-2 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--qg-elevated)] pt-2 text-[11px] text-slate-400">
             <span>
               {activeProject
                 ? isKa
@@ -1027,7 +1027,7 @@ export function ArchiveExplorerView({
       )}
 
       {viewTab === 'compare' && (
-        <section className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+        <section className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
           <div>
             <h2 className="text-sm font-semibold text-white">
               {isKa ? 'ორი .pak / .utoc არქივის შედარება (Base vs Mod/Patch)' : 'Compare Two Unreal Archives (Base Game vs Mod / Patch)'}
@@ -1040,7 +1040,7 @@ export function ArchiveExplorerView({
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-2 rounded-lg border border-[#212C42] bg-[#0B0F17] p-3">
+            <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
               <div className="text-[11px] font-semibold uppercase text-slate-400">
                 {isKa ? 'არქივი A (ორიგინალი თამაში)' : 'Archive A (Base Game)'}
               </div>
@@ -1049,7 +1049,7 @@ export function ArchiveExplorerView({
                   value={comparePathA}
                   onChange={(e) => setComparePathA(e.target.value)}
                   placeholder="C:\Games\Game\Content\Paks\Game-Windows.pak"
-                  className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1.5 font-mono text-xs text-white"
+                  className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 font-mono text-xs text-white"
                 />
                 <button
                   onClick={async () => {
@@ -1057,7 +1057,7 @@ export function ArchiveExplorerView({
                     if (f) setComparePathA(f);
                   }}
                   disabled={!isDesktop}
-                  className="rounded border border-[#212C42] bg-[#172033] px-3 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+                  className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 text-xs text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
                 >
                   {isKa ? 'არჩევა' : 'Browse'}
                 </button>
@@ -1067,12 +1067,12 @@ export function ArchiveExplorerView({
                 value={compareAesA}
                 onChange={(e) => setCompareAesA(e.target.value)}
                 placeholder="Optional AES-256 hex key A"
-                className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1 font-mono text-[11px] text-slate-300"
+                className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1 font-mono text-[11px] text-slate-300"
               />
             </div>
 
-            <div className="space-y-2 rounded-lg border border-[#212C42] bg-[#0B0F17] p-3">
-              <div className="text-[11px] font-semibold uppercase text-[#38BDF8]">
+            <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
+              <div className="text-[11px] font-semibold uppercase text-[var(--qg-accent)]">
                 {isKa ? 'არქივი B (პატჩი / მოდი / ქართული პაკეტი)' : 'Archive B (Patch / Mod / ~mods PAK)'}
               </div>
               <div className="flex gap-2">
@@ -1080,7 +1080,7 @@ export function ArchiveExplorerView({
                   value={comparePathB}
                   onChange={(e) => setComparePathB(e.target.value)}
                   placeholder="C:\Games\Game\Content\Paks\~mods\zzz_ka_P.pak"
-                  className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1.5 font-mono text-xs text-white"
+                  className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 font-mono text-xs text-white"
                 />
                 <button
                   onClick={async () => {
@@ -1088,7 +1088,7 @@ export function ArchiveExplorerView({
                     if (f) setComparePathB(f);
                   }}
                   disabled={!isDesktop}
-                  className="rounded border border-[#212C42] bg-[#172033] px-3 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+                  className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 text-xs text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
                 >
                   {isKa ? 'არჩევა' : 'Browse'}
                 </button>
@@ -1098,7 +1098,7 @@ export function ArchiveExplorerView({
                 value={compareAesB}
                 onChange={(e) => setCompareAesB(e.target.value)}
                 placeholder="Optional AES-256 hex key B"
-                className="w-full rounded border border-[#212C42] bg-[#111724] px-2.5 py-1 font-mono text-[11px] text-slate-300"
+                className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1 font-mono text-[11px] text-slate-300"
               />
             </div>
           </div>
@@ -1107,7 +1107,7 @@ export function ArchiveExplorerView({
             <button
               onClick={() => void handleRunCompare()}
               disabled={!isDesktop || compareBusy || !comparePathA.trim() || !comparePathB.trim()}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+              className="inline-flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
             >
               {compareBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCompare className="h-3.5 w-3.5" />}
               <span>{isKa ? 'შედარების გაშვება' : 'Compare Archives'}</span>
@@ -1126,7 +1126,7 @@ export function ArchiveExplorerView({
           </div>
 
           {compareResult && (
-            <div className="space-y-3 border-t border-[#1A2336] pt-4">
+            <div className="space-y-3 border-t border-[var(--qg-elevated)] pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5 text-xs">
                   {(
@@ -1143,8 +1143,8 @@ export function ArchiveExplorerView({
                       onClick={() => setCompareFilter(id)}
                       className={`rounded-lg px-3 py-1.5 font-medium ${
                         compareFilter === id
-                          ? 'bg-[#38BDF8] text-[#0B0F17]'
-                          : 'border border-[#212C42] bg-[#0B0F17] text-slate-300 hover:bg-[#172033]'
+                          ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
+                          : 'border border-[var(--qg-border)] bg-[var(--qg-canvas)] text-slate-300 hover:bg-[var(--qg-surface)]'
                       }`}
                     >
                       {label}
@@ -1155,13 +1155,13 @@ export function ArchiveExplorerView({
                   value={compareSearch}
                   onChange={(e) => setCompareSearch(e.target.value)}
                   placeholder={isKa ? 'ფილტრი გზის მიხედვით...' : 'Filter diff paths...'}
-                  className="rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1.5 text-xs text-white"
+                  className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 text-xs text-white"
                 />
               </div>
 
-              <div className="max-h-96 overflow-auto rounded-lg border border-[#212C42] bg-[#0B0F17]">
+              <div className="max-h-96 overflow-auto rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
                 <table className="w-full text-left text-xs">
-                  <thead className="sticky top-0 border-b border-[#212C42] bg-[#111724] text-[11px] uppercase text-slate-400">
+                  <thead className="sticky top-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] text-[11px] uppercase text-slate-400">
                     <tr>
                       <th className="px-3 py-2">{isKa ? 'სტატუსი' : 'Status'}</th>
                       <th className="px-3 py-2">{isKa ? 'გზა არქივში' : 'Archive Path'}</th>
@@ -1169,9 +1169,9 @@ export function ArchiveExplorerView({
                       <th className="px-3 py-2 text-right">{isKa ? 'ზომა A / B' : 'Size A / B'}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#1A2336]">
+                  <tbody className="divide-y divide-[var(--qg-elevated)]">
                     {compareRows.slice(0, 400).map((row) => (
-                      <tr key={`${row.status}:${row.path}`} className="hover:bg-[#141C2B]">
+                      <tr key={`${row.status}:${row.path}`} className="hover:bg-[var(--qg-rail)]">
                         <td className="px-3 py-1.5">
                           <span
                             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
@@ -1204,7 +1204,7 @@ export function ArchiveExplorerView({
       {viewTab === 'browse' && (
       <div className="grid gap-4 lg:grid-cols-12">
         {entries.length > 0 && (
-          <aside className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-4 lg:col-span-3">
+          <aside className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4 lg:col-span-3">
             <div>
               <div className="mb-2 text-[11px] font-semibold uppercase text-slate-400">
                 {isKa ? 'ფორმატები' : 'Extensions'}
@@ -1216,7 +1216,7 @@ export function ArchiveExplorerView({
                     setPage(1);
                   }}
                   className={`rounded px-2 py-1 text-[11px] ${
-                    extFilter === 'all' ? 'bg-[#38BDF8] font-semibold text-[#0B0F17]' : 'bg-[#0E131F] text-slate-300 hover:bg-[#172033]'
+                    extFilter === 'all' ? 'bg-[var(--qg-accent)] font-semibold text-[var(--qg-accent-contrast)]' : 'bg-[var(--qg-canvas)] text-slate-300 hover:bg-[var(--qg-surface)]'
                   }`}
                 >
                   all ({entries.length.toLocaleString()})
@@ -1229,7 +1229,7 @@ export function ArchiveExplorerView({
                       setPage(1);
                     }}
                     className={`rounded px-2 py-1 font-mono text-[11px] ${
-                      extFilter === ext ? 'bg-[#38BDF8] font-semibold text-[#0B0F17]' : 'bg-[#0E131F] text-slate-300 hover:bg-[#172033]'
+                      extFilter === ext ? 'bg-[var(--qg-accent)] font-semibold text-[var(--qg-accent-contrast)]' : 'bg-[var(--qg-canvas)] text-slate-300 hover:bg-[var(--qg-surface)]'
                     }`}
                   >
                     {ext} ({count})
@@ -1250,7 +1250,7 @@ export function ArchiveExplorerView({
                       setPage(1);
                     }}
                     className={`flex w-full items-center justify-between rounded px-2 py-1 text-left ${
-                      dirFilter === '' ? 'bg-[#172033] text-[#38BDF8]' : 'text-slate-400 hover:bg-[#141C2B] hover:text-white'
+                      dirFilter === '' ? 'bg-[var(--qg-surface)] text-[var(--qg-accent)]' : 'text-slate-400 hover:bg-[var(--qg-rail)] hover:text-white'
                     }`}
                   >
                     <span>/</span>
@@ -1264,7 +1264,7 @@ export function ArchiveExplorerView({
                         setPage(1);
                       }}
                       className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left ${
-                        dirFilter === dir ? 'bg-[#172033] text-[#38BDF8]' : 'text-slate-400 hover:bg-[#141C2B] hover:text-white'
+                        dirFilter === dir ? 'bg-[var(--qg-surface)] text-[var(--qg-accent)]' : 'text-slate-400 hover:bg-[var(--qg-rail)] hover:text-white'
                       }`}
                     >
                       <span className="truncate font-mono" title={dir}>
@@ -1280,8 +1280,8 @@ export function ArchiveExplorerView({
         )}
 
         <div className={entries.length > 0 ? 'lg:col-span-9' : 'lg:col-span-12'}>
-          <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#212C42] bg-[#0E131F] px-4 py-2.5">
+          <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-2.5">
               <div className="relative min-w-[220px] flex-1">
                 <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
                 <input
@@ -1291,7 +1291,7 @@ export function ArchiveExplorerView({
                     setPage(1);
                   }}
                   placeholder={isKa ? 'ძებნა არქივის გზებში (.locres, .uasset, .ttf)...' : 'Search archive paths (.locres, .uasset, .ttf)...'}
-                  className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-500"
+                  className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-500"
                 />
               </div>
               <div className="flex items-center gap-3 text-[11px] text-slate-400">
@@ -1324,12 +1324,12 @@ export function ArchiveExplorerView({
               <>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-[#212C42] bg-[#0B0F17]/60 text-[11px] uppercase text-slate-400">
+                    <thead className="border-b border-[var(--qg-border)] bg-[var(--qg-canvas)]/60 text-[11px] uppercase text-slate-400">
                       <tr>
                         <th className="w-10 px-4 py-2">
                           <button onClick={toggleSelectPage} className="text-slate-400 hover:text-white" aria-label="Select page">
                             {pageItems.length > 0 && pageItems.every((e) => selectedPaths.has(e.path)) ? (
-                              <CheckSquare className="h-4 w-4 text-[#38BDF8]" />
+                              <CheckSquare className="h-4 w-4 text-[var(--qg-accent)]" />
                             ) : (
                               <Square className="h-4 w-4" />
                             )}
@@ -1341,7 +1341,7 @@ export function ArchiveExplorerView({
                         <th className="w-24 px-4 py-2 text-right">{isKa ? 'სტატუსი' : 'Status'}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1A2336]">
+                    <tbody className="divide-y divide-[var(--qg-elevated)]">
                       {pageItems.map((entry) => {
                         const checked = selectedPaths.has(entry.path);
                         const isExtracted = extractedSet.has(entry.path) || Boolean(entry.extracted);
@@ -1350,17 +1350,17 @@ export function ArchiveExplorerView({
                           <tr
                             key={entry.path}
                             onClick={() => toggleSelect(entry.path)}
-                            className={`cursor-pointer transition-colors ${checked ? 'bg-[#38BDF8]/10' : 'hover:bg-[#141C2B]'}`}
+                            className={`cursor-pointer transition-colors ${checked ? 'bg-[var(--qg-accent)]/10' : 'hover:bg-[var(--qg-rail)]'}`}
                           >
                             <td className="px-4 py-1.5">
-                              {checked ? <CheckSquare className="h-3.5 w-3.5 text-[#38BDF8]" /> : <Square className="h-3.5 w-3.5 text-slate-600" />}
+                              {checked ? <CheckSquare className="h-3.5 w-3.5 text-[var(--qg-accent)]" /> : <Square className="h-3.5 w-3.5 text-slate-600" />}
                             </td>
                             <td className="px-2 py-1.5">
                               <div className="font-mono text-[11px] text-white">{entry.name}</div>
                               <div className="truncate font-mono text-[10px] text-slate-500" title={entry.path}>{entry.path}</div>
                             </td>
                             <td className="px-2 py-1.5">
-                              <span className="rounded border border-[#212C42] bg-[#0B0F17] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                              <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                                 {(entry.resourceType ?? 'OTHER').replace('_RESOURCE', '')}
                               </span>
                             </td>
@@ -1384,7 +1384,7 @@ export function ArchiveExplorerView({
                   </table>
                 </div>
 
-                <div className="flex items-center justify-between border-t border-[#212C42] bg-[#0E131F] px-4 py-2.5 text-xs text-slate-400">
+                <div className="flex items-center justify-between border-t border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-2.5 text-xs text-slate-400">
                   <span className="tabular-nums">
                     {isKa ? 'გვერდი' : 'Page'} {safePage} / {totalPages}
                   </span>
@@ -1392,14 +1392,14 @@ export function ArchiveExplorerView({
                     <button
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                       disabled={safePage <= 1}
-                      className="rounded border border-[#212C42] p-1 hover:bg-[#172033] disabled:opacity-40"
+                      className="rounded border border-[var(--qg-border)] p-1 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                       disabled={safePage >= totalPages}
-                      className="rounded border border-[#212C42] p-1 hover:bg-[#172033] disabled:opacity-40"
+                      className="rounded border border-[var(--qg-border)] p-1 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                     >
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
@@ -1413,7 +1413,7 @@ export function ArchiveExplorerView({
       )}
 
       {showLogs && (
-        <div className="grid gap-3 rounded-xl border border-[#212C42] bg-[#0B0F17] p-4 font-mono text-[11px] lg:grid-cols-2">
+        <div className="grid gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4 font-mono text-[11px] lg:grid-cols-2">
           <div>
             <div className="mb-1 text-[10px] uppercase text-slate-500">stdout (tail)</div>
             <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-slate-300">{stdoutTail || '—'}</pre>

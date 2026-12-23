@@ -10,18 +10,25 @@ import type {
   BuildHistoryEntry,
   CharacterProfile,
   DiagnosticLogEntry,
+  EntriesPageRequest,
   GameFontAsset,
   GameProject,
   GeminiBatchEntryInput,
   GeminiThinkingLevel,
+  GeminiUsageRecord,
   GlossaryTerm,
+  KnowledgeBaseEntry,
+  ResourceFingerprint,
   SubtitleCue,
+  TmPageRequest,
+  TmUsageEvent,
   ToolRegistryEntry,
   TranslationCheckpoint,
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationMode,
 } from '../src/shared/types.js';
+import { compareGameUpdate } from './services/gameUpdateService.js';
 import { ExternalMetadataCredentialStore, GeminiCredentialStore } from './services/credentialStore.js';
 import {
   fetchAndCacheOfficialArtwork,
@@ -128,7 +135,12 @@ function createWindow() {
       }
       const { editFlags } = params;
       const hasText = String(clipboard.readText()).trim().length > 0;
-      const menuTemplate = [
+      const menuTemplate: Array<{
+        role?: string;
+        type?: 'separator';
+        label?: string;
+        enabled?: boolean;
+      }> = [
         { role: 'undo', label: 'დაბრუნება (Undo)', enabled: editFlags.canUndo },
         { role: 'redo', label: 'გამეორება (Redo)', enabled: editFlags.canRedo },
         { type: 'separator' },
@@ -139,7 +151,6 @@ function createWindow() {
         { type: 'separator' },
         { role: 'selectAll', label: 'ყველას მონიშვნა' },
       ];
-      // @ts-expect-error electron menu template items
       const menu = Menu.buildFromTemplate(menuTemplate);
       menu.popup({ window: mainWindow });
     } catch (err) {
@@ -251,9 +262,11 @@ function registerIpcHandlers() {
     if (typeof fontPath !== 'string' || !fs.existsSync(fontPath)) {
       throw new Error('Font file not found');
     }
+    const stat = fs.statSync(fontPath);
     const buf = fs.readFileSync(fontPath);
     const texts = Array.isArray(projectTexts) ? projectTexts.filter((s): s is string => typeof s === 'string') : [];
-    return inspectFontBinary(buf, texts);
+    const result = inspectFontBinary(buf, texts);
+    return { ...result, fileSizeBytes: stat.size };
   });
 
   ipcMain.handle('ai:hardwareInfo', async () => detectSystemHardware());
@@ -315,6 +328,7 @@ function registerIpcHandlers() {
     }
     const p = payload as {
       jobId?: string;
+      parentJobId?: string;
       model: string;
       fallbackModels?: string[];
       thinkingLevel?: GeminiThinkingLevel;
@@ -604,7 +618,7 @@ function registerIpcHandlers() {
   ipcMain.handle('tool:uehelper', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return { ok: false, stdout: '', stderr: '', error: 'Invalid params' };
     const p = params as {
-      mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font';
+      mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font' | 'inspect-fonts';
       inputPath: string;
       outputPath?: string;
       extraJsonPath?: string;
@@ -819,6 +833,27 @@ function registerIpcHandlers() {
     db.saveTm(entries as TranslationMemoryEntry[]);
     return true;
   });
+  ipcMain.handle('db:getTmPage', async (_event, req: unknown) =>
+    db.getTmPage((req && typeof req === 'object' ? req : {}) as TmPageRequest),
+  );
+  ipcMain.handle('db:upsertTmRecord', async (_event, entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return false;
+    db.upsertTmRecord(entry as TranslationMemoryEntry);
+    return true;
+  });
+  ipcMain.handle('db:deleteTmRecord', async (_event, id: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    db.deleteTmRecord(id);
+    return true;
+  });
+  ipcMain.handle('db:getTmUsageEvents', async (_event, projectId: unknown) =>
+    db.getTmUsageEvents(typeof projectId === 'string' ? projectId : undefined),
+  );
+  ipcMain.handle('db:saveTmUsageEvent', async (_event, event: unknown) => {
+    if (!event || typeof event !== 'object') return false;
+    db.saveTmUsageEvent(event as TmUsageEvent);
+    return true;
+  });
   ipcMain.handle('db:getFonts', async (_event, projectId: unknown) =>
     typeof projectId === 'string' ? db.getFonts(projectId) : [],
   );
@@ -877,6 +912,57 @@ function registerIpcHandlers() {
     if (!log || typeof log !== 'object') return false;
     db.saveLog(log as DiagnosticLogEntry);
     return true;
+  });
+  ipcMain.handle('db:getInfo', async () => db.getInfo());
+  ipcMain.handle('db:createBackup', async () => db.createDatabaseBackup());
+  ipcMain.handle('db:getEntriesPage', async (_event, projectId: unknown, req: unknown) => {
+    if (typeof projectId !== 'string' || !req || typeof req !== 'object') {
+      return { items: [], total: 0, page: 1, pageSize: 50 };
+    }
+    return db.getEntriesPage(projectId, req as EntriesPageRequest);
+  });
+  ipcMain.handle('db:getEntryCounts', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getEntryCounts(projectId) : { total: 0 },
+  );
+  ipcMain.handle('db:getUsageHistory', async (_event, projectId: unknown) =>
+    db.getUsageHistory(typeof projectId === 'string' ? projectId : undefined),
+  );
+  ipcMain.handle('db:saveUsageRecord', async (_event, record: unknown) => {
+    if (!record || typeof record !== 'object') return false;
+    db.saveUsageRecord(record as GeminiUsageRecord);
+    return true;
+  });
+  ipcMain.handle('db:getKnowledgeBase', async () => db.getKnowledgeBase());
+  ipcMain.handle('db:saveKnowledgeBaseEntry', async (_event, entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return false;
+    db.saveKnowledgeBaseEntry(entry as KnowledgeBaseEntry);
+    return true;
+  });
+  ipcMain.handle('db:deleteKnowledgeBaseEntry', async (_event, id: unknown) => {
+    if (typeof id !== 'string') return false;
+    db.deleteKnowledgeBaseEntry(id);
+    return true;
+  });
+  ipcMain.handle('db:getResourceFingerprints', async (_event, projectId: unknown) =>
+    typeof projectId === 'string' ? db.getResourceFingerprints(projectId) : [],
+  );
+  ipcMain.handle('db:saveResourceFingerprints', async (_event, projectId: unknown, fps: unknown) => {
+    if (typeof projectId !== 'string' || !Array.isArray(fps)) return false;
+    db.saveResourceFingerprints(projectId, fps as ResourceFingerprint[]);
+    return true;
+  });
+  ipcMain.handle('game:compareUpdate', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      throw new Error('Invalid compareUpdate parameters');
+    }
+    const p = params as {
+      projectId: string;
+      oldEntries: TranslationEntry[];
+      newEntries: TranslationEntry[];
+      oldFingerprints?: ResourceFingerprint[];
+      newFingerprints?: ResourceFingerprint[];
+    };
+    return compareGameUpdate(p);
   });
   ipcMain.handle('clipboard:readText', async () => clipboard.readText());
   ipcMain.handle('clipboard:writeText', async (_event, text: unknown) => {

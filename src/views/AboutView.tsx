@@ -9,13 +9,13 @@ export function AboutView({ lang }: AboutViewProps) {
   const isKa = lang === 'ka';
   return (
     <div className="mx-auto max-w-[820px] space-y-6 p-6 lg:p-10">
-      <div className="flex flex-col items-center rounded-xl border border-[#212C42] bg-[#111724] px-8 py-12 text-center">
+      <div className="flex flex-col items-center rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] px-8 py-12 text-center">
         <QartuLogo size={72} />
         <h1 className="mt-5 font-[var(--font-display)] text-3xl font-bold tracking-tight text-white">
           QartuGame
         </h1>
-        <p className="mt-3 text-base font-semibold text-[#38BDF8]">
-          Created by Gogson25 — გოგა ოთარაშვილი
+        <p className="mt-3 text-base font-semibold text-[var(--qg-accent)]">
+          Created by Gogson25 — Goga Otarashvili
         </p>
         <p className="mt-1.5 text-sm font-medium text-slate-200">
           Founder &amp; Developer: Gogson25 (გოგა ოთარაშვილი)
@@ -34,7 +34,7 @@ export function AboutView({ lang }: AboutViewProps) {
         </div>
       </div>
 
-      <div className="rounded-xl border border-[#212C42] bg-[#111724] p-6 space-y-3 text-xs text-slate-300">
+      <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6 space-y-3 text-xs text-slate-300">
         <h2 className="text-sm font-semibold text-white">
           {isKa ? 'ლიცენზიები და მადლობა' : 'Licenses & Credits'}
         </h2>

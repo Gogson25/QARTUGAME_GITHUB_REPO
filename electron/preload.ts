@@ -153,6 +153,12 @@ const api: ElectronQartuAPI = {
   dbSaveCharacters: (projectId, characters) => ipcRenderer.invoke('db:saveCharacters', projectId, characters) as Promise<boolean>,
   dbGetTm: () => ipcRenderer.invoke('db:getTm') as Promise<TranslationMemoryEntry[]>,
   dbSaveTm: (entries) => ipcRenderer.invoke('db:saveTm', entries) as Promise<boolean>,
+  dbGetTmPage: (req) => ipcRenderer.invoke('db:getTmPage', req) as ReturnType<NonNullable<ElectronQartuAPI['dbGetTmPage']>>,
+  dbUpsertTmRecord: (entry) => ipcRenderer.invoke('db:upsertTmRecord', entry) as Promise<boolean>,
+  dbDeleteTmRecord: (id) => ipcRenderer.invoke('db:deleteTmRecord', id) as Promise<boolean>,
+  dbGetTmUsageEvents: (projectId) =>
+    ipcRenderer.invoke('db:getTmUsageEvents', projectId) as ReturnType<NonNullable<ElectronQartuAPI['dbGetTmUsageEvents']>>,
+  dbSaveTmUsageEvent: (event) => ipcRenderer.invoke('db:saveTmUsageEvent', event) as Promise<boolean>,
   dbGetFonts: (projectId) => ipcRenderer.invoke('db:getFonts', projectId) as ReturnType<ElectronQartuAPI['dbGetFonts']>,
   dbSaveFonts: (projectId, fonts) => ipcRenderer.invoke('db:saveFonts', projectId, fonts) as Promise<boolean>,
   dbGetAudioAssets: (projectId) =>
@@ -198,6 +204,27 @@ const api: ElectronQartuAPI = {
   dbGetRestorePoints: (projectId) => ipcRenderer.invoke('db:getRestorePoints', projectId) as ReturnType<ElectronQartuAPI['dbGetRestorePoints']>,
   dbGetLogs: (projectId) => ipcRenderer.invoke('db:getLogs', projectId) as ReturnType<ElectronQartuAPI['dbGetLogs']>,
   dbSaveLog: (log) => ipcRenderer.invoke('db:saveLog', log) as Promise<boolean>,
+  dbGetInfo: () => ipcRenderer.invoke('db:getInfo') as ReturnType<NonNullable<ElectronQartuAPI['dbGetInfo']>>,
+  dbCreateBackup: () => ipcRenderer.invoke('db:createBackup') as Promise<string | null>,
+  dbGetEntriesPage: (projectId, req) =>
+    ipcRenderer.invoke('db:getEntriesPage', projectId, req) as ReturnType<NonNullable<ElectronQartuAPI['dbGetEntriesPage']>>,
+  dbGetEntryCounts: (projectId) =>
+    ipcRenderer.invoke('db:getEntryCounts', projectId) as ReturnType<NonNullable<ElectronQartuAPI['dbGetEntryCounts']>>,
+  dbGetUsageHistory: (projectId) =>
+    ipcRenderer.invoke('db:getUsageHistory', projectId) as ReturnType<NonNullable<ElectronQartuAPI['dbGetUsageHistory']>>,
+  dbSaveUsageRecord: (record) => ipcRenderer.invoke('db:saveUsageRecord', record) as Promise<boolean>,
+  dbGetKnowledgeBase: () =>
+    ipcRenderer.invoke('db:getKnowledgeBase') as ReturnType<NonNullable<ElectronQartuAPI['dbGetKnowledgeBase']>>,
+  dbSaveKnowledgeBaseEntry: (entry) => ipcRenderer.invoke('db:saveKnowledgeBaseEntry', entry) as Promise<boolean>,
+  dbDeleteKnowledgeBaseEntry: (id) => ipcRenderer.invoke('db:deleteKnowledgeBaseEntry', id) as Promise<boolean>,
+  dbGetResourceFingerprints: (projectId) =>
+    ipcRenderer.invoke('db:getResourceFingerprints', projectId) as ReturnType<
+      NonNullable<ElectronQartuAPI['dbGetResourceFingerprints']>
+    >,
+  dbSaveResourceFingerprints: (projectId, fps) =>
+    ipcRenderer.invoke('db:saveResourceFingerprints', projectId, fps) as Promise<boolean>,
+  gameCompareUpdate: (params) =>
+    ipcRenderer.invoke('game:compareUpdate', params) as ReturnType<NonNullable<ElectronQartuAPI['gameCompareUpdate']>>,
   clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:writeText', text) as Promise<boolean>,
   contextMenuClaimCustom: () => ipcRenderer.sendSync('context-menu:claim') as boolean,

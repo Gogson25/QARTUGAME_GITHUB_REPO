@@ -9,14 +9,24 @@ export type NavSection =
   | 'games'
   | 'archives'
   | 'translation'
+  | 'tm'
   | 'models'
   | 'fonts'
   | 'audio'
+  | 'resources'
   | 'build'
   | 'tools'
   | 'settings'
   | 'help'
   | 'about';
+
+export type ProcessingMode = 'balanced' | 'performance' | 'conservative';
+
+export type ExtractionCategory =
+  | 'primary_localization'
+  | 'structured_text'
+  | 'unreal_asset_text'
+  | 'raw_diagnostic';
 
 export type GameEngineType = 'UE4' | 'UE5' | 'Unknown';
 
@@ -143,6 +153,7 @@ export interface ExtractionResourceReport {
   isEngineResource: boolean;
   isModResource?: boolean;
   resourceType: ResourceType;
+  extractionCategory?: ExtractionCategory;
   parserUsed:
     | 'parseLocres'
     | 'parseLocmeta'
@@ -157,21 +168,44 @@ export interface ExtractionResourceReport {
   validEntriesCount: number;
   duplicateCount: number;
   invalidCount: number;
+  excludedCount?: number;
+  exclusionReason?: string;
+  fileSizeBytes?: number;
+  sha256?: string;
   status: 'parsed' | 'skipped' | 'unsupported' | 'error';
   includedInMainTable: boolean;
   warnings: string[];
   errors: string[];
 }
 
+export interface ResourceFingerprint {
+  archivePath: string;
+  internalPath: string;
+  sizeBytes: number;
+  sha256: string;
+  entryCount: number;
+  detectedLanguage: string;
+  capturedAt: string;
+}
+
 export interface ExtractionScanCounts {
   archivesInspected: number;
   locresDiscovered: number;
   locresParsed: number;
+  locresEntries?: number;
+  stringTableEntries?: number;
+  dataTableEntries?: number;
+  ftextEntries?: number;
+  fstringEntries?: number;
+  otherStructuredEntries?: number;
   rawCandidates: number;
+  rawDiagnosticCandidates?: number;
   locresEntriesParsed: number;
   validUniqueEntries: number;
   duplicateEntries: number;
   invalidRecords: number;
+  excludedEntries?: number;
+  skippedResources?: number;
   unsupportedResources: number;
   fontsDiscovered: number;
   audioDiscovered: number;
@@ -308,6 +342,22 @@ export interface CharacterProfile {
   relationships: string;
 }
 
+export type TmApprovalStatus = 'approved' | 'unreviewed' | 'needs_review' | 'rejected' | 'outdated';
+
+export type TmScope = 'global' | 'project';
+
+export type TmMatchType = 'exact' | 'normalized' | 'fuzzy' | 'contextual';
+
+export type TmConfidenceBand = 'exact' | 'extremely_similar' | 'high' | 'possible' | 'weak';
+
+export interface TmVersionRecord {
+  previousText: string;
+  updatedText: string;
+  changedAt: string;
+  changeSource: 'manual' | 'ai_edit' | 'import' | 'merge' | 'review';
+  reason?: string;
+}
+
 export interface TranslationMemoryEntry {
   id: string;
   sourceText: string;
@@ -319,6 +369,115 @@ export interface TranslationMemoryEntry {
   contextCategory: string;
   approved: boolean;
   updatedAt: string;
+  // Translation Memory 2.0 extended context & lifecycle fields (all optional for safe migration)
+  approvalStatus?: TmApprovalStatus;
+  scope?: TmScope;
+  speaker?: string;
+  filePath?: string;
+  namespace?: string;
+  sourceKey?: string;
+  sceneId?: string;
+  genre?: string;
+  formality?: 'formal' | 'casual' | 'mixed' | 'archaic';
+  personality?: string;
+  contextNote?: string;
+  glossaryTerms?: string[];
+  translationSource?: TranslationEntry['translationSource'];
+  aiModel?: string;
+  createdAt?: string;
+  reuseCount?: number;
+  exactMatchCount?: number;
+  fuzzyMatchCount?: number;
+  contextualMatchCount?: number;
+  lastReusedAt?: string;
+  inappropriate?: boolean;
+  versionHistory?: TmVersionRecord[];
+}
+
+export interface TmSettings {
+  enabled: boolean;
+  enableGlobal: boolean;
+  enableProject: boolean;
+  priority: 'project_first' | 'global_first';
+  autoApplyExactApproved: boolean;
+  autoApplyNormalizedApproved: boolean;
+  minFuzzyPct: number;
+  extremelySimilarPct: number;
+  highSimilarityPct: number;
+  excludedProjectIds: string[];
+  preserveCaseInExact: boolean;
+  preservePunctuationInExact: boolean;
+  maxExamplesForAi: number;
+}
+
+export interface TmMatchResult {
+  entry: TranslationMemoryEntry;
+  similarityPct: number;
+  baseSimilarityPct: number;
+  contextScore: number;
+  matchType: TmMatchType;
+  confidenceBand: TmConfidenceBand;
+  exact: boolean;
+  placeholderCompatible: boolean;
+  reasons: string[];
+  glossaryConflicts: Array<{ sourceTerm: string; expectedTarget: string }>;
+}
+
+export interface TmUsageEvent {
+  id: string;
+  tmId: string;
+  projectId?: string;
+  matchType: TmMatchType;
+  reused: boolean;
+  avoidedGeminiRequest: boolean;
+  estimatedTokensSaved?: number;
+  timestamp: string;
+}
+
+export interface TmAnalytics {
+  totalRecords: number;
+  approvedRecords: number;
+  unreviewedRecords: number;
+  needsReviewRecords: number;
+  rejectedRecords: number;
+  outdatedRecords: number;
+  globalRecords: number;
+  projectRecords: number;
+  exactMatches: number;
+  fuzzyMatches: number;
+  contextualMatches: number;
+  totalReuses: number;
+  avoidedGeminiRequests: number;
+  estimatedTokensSaved: number | null;
+  avgTokensPerEntryMeasured: number | null;
+  topReused: Array<{ id: string; sourceText: string; targetText: string; reuseCount: number; projectName: string }>;
+  topRepeatedSources: Array<{ sourceText: string; count: number }>;
+  growthByDay: Array<{ date: string; count: number }>;
+}
+
+export interface TmImportPreview {
+  totalParsed: number;
+  newRecords: TranslationMemoryEntry[];
+  duplicates: Array<{ incoming: TranslationMemoryEntry; existing: TranslationMemoryEntry }>;
+  conflicts: Array<{ incoming: TranslationMemoryEntry; existing: TranslationMemoryEntry }>;
+  invalid: Array<{ index: number; reason: string; raw?: string }>;
+}
+
+export interface TmPageRequest {
+  offset?: number;
+  limit?: number;
+  search?: string;
+  scope?: 'all' | TmScope;
+  approvalStatus?: 'all' | TmApprovalStatus;
+  projectId?: string;
+  category?: string;
+}
+
+export interface TmPageResult {
+  entries: TranslationMemoryEntry[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 
 export interface GameFontAsset {
@@ -684,11 +843,13 @@ export interface GeminiBatchEntryResult {
 
 export type GeminiErrorKind =
   | 'model_quota_or_rate_limit'
+  | 'daily_quota_exhausted'
   | 'project_quota_exhausted'
   | 'api_key_invalid'
   | 'permission_denied'
   | 'model_not_found'
   | 'network_error'
+  | 'invalid_json_response'
   | 'cancelled'
   | 'other';
 
@@ -708,12 +869,86 @@ export interface GeminiFallbackEvent {
 export interface TranslationCheckpoint {
   projectId: string;
   jobId: string;
+  sourceFingerprint?: string;
   queueIds: string[];
   completedIds: string[];
   failedIds: string[];
   activeModel: string;
   paused: boolean;
   updatedAt: string;
+}
+
+export interface GeminiUsageRecord {
+  id: string;
+  projectId?: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  entriesTranslated: number;
+  durationMs: number;
+  retries: number;
+  fallbackUsed: boolean;
+  measured: boolean;
+  timestamp: string;
+}
+
+export interface KnowledgeBaseEntry {
+  id: string;
+  title: string;
+  category: 'engine' | 'archives' | 'fonts' | 'translation' | 'audio' | 'troubleshooting';
+  tags: string[];
+  content: string;
+  updatedAt: string;
+}
+
+export interface GameUpdateDiffEntry {
+  key: string;
+  namespace: string;
+  filePath: string;
+  status: 'new' | 'removed' | 'changed' | 'unchanged';
+  oldSourceText?: string;
+  newSourceText?: string;
+  preservedApprovedTranslation?: boolean;
+  existingTranslation?: string;
+}
+
+export interface GameUpdateDiffResult {
+  projectId: string;
+  comparedAt: string;
+  newEntries: GameUpdateDiffEntry[];
+  removedEntries: GameUpdateDiffEntry[];
+  changedEntries: GameUpdateDiffEntry[];
+  unchangedCount: number;
+  preservedApprovedCount: number;
+  changedResources: string[];
+  addedResources: string[];
+  removedResources: string[];
+}
+
+export interface DatabaseInfo {
+  driver: 'sqlite' | 'json-atomic';
+  dbPath: string;
+  driverError?: string;
+  schemaVersion: number;
+  fileSizeBytes: number;
+  projectCount: number;
+  entryCount: number;
+}
+
+export interface EntriesPageRequest {
+  offset: number;
+  limit: number;
+  status?: TranslationStatus | 'all' | 'errors';
+  category?: TranslationEntry['category'] | 'all';
+  search?: string;
+}
+
+export interface EntriesPageResult {
+  entries: TranslationEntry[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 
 export type PakDiffStatus = 'added' | 'replaced' | 'removed' | 'unchanged';
@@ -763,6 +998,8 @@ export interface AutoExtractionSummary {
   advancedCandidatesCount: number;
   counts: ExtractionScanCounts;
   resources: ExtractionResourceReport[];
+  skippedTargets?: string[];
+  resourceFingerprints?: ResourceFingerprint[];
   warnings: string[];
 }
 
@@ -922,6 +1159,21 @@ export interface InGameChecklistItem {
   note: string;
 }
 
+export type ThemePresetId =
+  | 'royal_violet'
+  | 'crimson'
+  | 'emerald'
+  | 'rose'
+  | 'amber'
+  | 'arctic'
+  | 'custom';
+
+export interface ThemeSettings {
+  presetId: ThemePresetId;
+  customHex?: string;
+  compactDensity?: boolean;
+}
+
 export interface AppSettings {
   interfaceLang: InterfaceLang;
   defaultProjectDir: string;
@@ -949,7 +1201,10 @@ export interface AppSettings {
   requireInstallConfirmation: boolean;
   restorePointRetention: number;
   advancedMode: boolean;
+  processingMode?: ProcessingMode;
   oodleDllPath?: string;
+  tmSettings?: TmSettings;
+  theme?: ThemeSettings;
 }
 
 export interface ScanProgressEvent {
@@ -1030,6 +1285,7 @@ export interface ElectronQartuAPI {
   geminiTestModel: (model: string) => Promise<GeminiTestResponse>;
   geminiTranslateBatch: (payload: {
     jobId?: string;
+    parentJobId?: string;
     model: string;
     fallbackModels?: string[];
     thinkingLevel?: GeminiThinkingLevel;
@@ -1120,7 +1376,7 @@ export interface ElectronQartuAPI {
     jobId: string;
   }) => Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>;
   runUeHelper: (params: {
-    mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font';
+    mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font' | 'inspect-fonts';
     inputPath: string;
     outputPath?: string;
     extraJsonPath?: string;
@@ -1159,6 +1415,11 @@ export interface ElectronQartuAPI {
   dbSaveCharacters: (projectId: string, characters: CharacterProfile[]) => Promise<boolean>;
   dbGetTm: () => Promise<TranslationMemoryEntry[]>;
   dbSaveTm: (entries: TranslationMemoryEntry[]) => Promise<boolean>;
+  dbGetTmPage?: (req: TmPageRequest) => Promise<TmPageResult>;
+  dbUpsertTmRecord?: (entry: TranslationMemoryEntry) => Promise<boolean>;
+  dbDeleteTmRecord?: (id: string) => Promise<boolean>;
+  dbGetTmUsageEvents?: (projectId?: string) => Promise<TmUsageEvent[]>;
+  dbSaveTmUsageEvent?: (event: TmUsageEvent) => Promise<boolean>;
   dbGetFonts: (projectId: string) => Promise<GameFontAsset[]>;
   dbSaveFonts: (projectId: string, fonts: GameFontAsset[]) => Promise<boolean>;
   dbGetAudioAssets: (projectId: string) => Promise<AudioAsset[]>;
@@ -1209,6 +1470,22 @@ export interface ElectronQartuAPI {
   dbGetRestorePoints: (projectId: string) => Promise<RestorePoint[]>;
   dbGetLogs: (projectId?: string) => Promise<DiagnosticLogEntry[]>;
   dbSaveLog: (log: DiagnosticLogEntry) => Promise<boolean>;
+  dbGetInfo?: () => Promise<DatabaseInfo>;
+  dbCreateBackup?: () => Promise<string | null>;
+  dbGetEntriesPage?: (projectId: string, req: EntriesPageRequest) => Promise<EntriesPageResult>;
+  dbGetEntryCounts?: (projectId: string) => Promise<Record<string, number>>;
+  dbGetUsageHistory?: (projectId?: string) => Promise<GeminiUsageRecord[]>;
+  dbSaveUsageRecord?: (record: GeminiUsageRecord) => Promise<boolean>;
+  dbGetKnowledgeBase?: () => Promise<KnowledgeBaseEntry[]>;
+  dbSaveKnowledgeBaseEntry?: (entry: KnowledgeBaseEntry) => Promise<boolean>;
+  dbDeleteKnowledgeBaseEntry?: (id: string) => Promise<boolean>;
+  dbGetResourceFingerprints?: (projectId: string) => Promise<ResourceFingerprint[]>;
+  dbSaveResourceFingerprints?: (projectId: string, fps: ResourceFingerprint[]) => Promise<boolean>;
+  gameCompareUpdate?: (params: {
+    projectId: string;
+    newEntries: TranslationEntry[];
+    newFingerprints?: ResourceFingerprint[];
+  }) => Promise<GameUpdateDiffResult>;
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<boolean>;
   contextMenuClaimCustom?: () => boolean;

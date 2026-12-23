@@ -97,7 +97,7 @@ export interface UeHelperStringEntry {
 
 export async function runUeHelper(params: {
   toolsDir: string;
-  mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font';
+  mode: 'version' | 'inspect-dir' | 'extract-strings' | 'import-strings' | 'extract-pak-loc' | 'extract-font' | 'inspect-fonts';
   inputPath: string;
   outputPath?: string;
   extraJsonPath?: string;
@@ -147,6 +147,9 @@ export async function runUeHelper(params: {
     case 'extract-font':
       if (!params.outputPath) return { ok: false, stdout: '', stderr: '', error: 'Missing output font path.' };
       args = ['extract-font', input, path.resolve(params.outputPath)];
+      break;
+    case 'inspect-fonts':
+      args = ['inspect-fonts', input];
       break;
     default:
       return { ok: false, stdout: '', stderr: '', error: `Unsupported QartuUeHelper mode: ${String(params.mode)}` };

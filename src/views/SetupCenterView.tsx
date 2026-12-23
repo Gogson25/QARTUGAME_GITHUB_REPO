@@ -56,7 +56,7 @@ function getStatusBadge(status: SetupRowStatus, isKa: boolean): { text: string; 
     case 'checking':
       return { text: isKa ? 'მოწმდება' : 'Checking', color: 'text-sky-300' };
     case 'downloading':
-      return { text: isKa ? 'იტვირთება' : 'Downloading', color: 'text-[#38BDF8]' };
+      return { text: isKa ? 'იტვირთება' : 'Downloading', color: 'text-[var(--qg-accent)]' };
     case 'installing':
       return { text: isKa ? 'ინსტალირდება' : 'Installing', color: 'text-violet-300' };
     case 'verifying':
@@ -333,10 +333,10 @@ export function SetupCenterView({
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
       {/* Header & Big One-Click CTA */}
-      <section className="rounded-xl border border-[#212C42] bg-[#111724] p-6">
+      <section className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6">
         <div className="flex flex-wrap items-center justify-between gap-5">
           <div className="max-w-2xl space-y-2">
-            <div className="flex items-center gap-2 text-xs font-medium text-[#38BDF8]">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--qg-accent)]">
               <Sparkles className="h-4 w-4" />
               <span>{isKa ? 'QartuGame ინსტალაციის ცენტრი' : 'QartuGame Setup Center'}</span>
             </div>
@@ -354,7 +354,7 @@ export function SetupCenterView({
           <button
             onClick={handleInstallAllRequired}
             disabled={!isDesktop || runningBatch}
-            className="flex shrink-0 items-center gap-2.5 rounded-xl bg-[#38BDF8] px-6 py-4 text-sm font-bold text-[#0B0F17] transition-colors hover:bg-[#7DD3FC] disabled:opacity-40"
+            className="flex shrink-0 items-center gap-2.5 rounded-xl bg-[var(--qg-accent)] px-6 py-4 text-sm font-bold text-[var(--qg-accent-contrast)] transition-colors hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
           >
             {runningBatch ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}
             <span>{isKa ? 'ყველა საჭირო კომპონენტის დაყენება' : 'Install All Required Components'}</span>
@@ -362,7 +362,7 @@ export function SetupCenterView({
         </div>
 
         {/* Single Overall Progress Indicator */}
-        <div className="mt-5 space-y-2 border-t border-[#1E2940] pt-4">
+        <div className="mt-5 space-y-2 border-t border-[var(--qg-elevated)] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-300">
               {currentOp ||
@@ -370,10 +370,10 @@ export function SetupCenterView({
                   ? `დაყენებულია ${installedCount} / ${allItems.length} კომპონენტი`
                   : `${installedCount} / ${allItems.length} components ready`)}
             </span>
-            <span className="font-mono tabular-nums text-[#38BDF8]">{overallPercent}%</span>
+            <span className="font-mono tabular-nums text-[var(--qg-accent)]">{overallPercent}%</span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-[#0B0F17]">
-            <div className="h-full bg-[#38BDF8] transition-all duration-300" style={{ width: `${overallPercent}%` }} />
+          <div className="h-2 overflow-hidden rounded-full bg-[var(--qg-canvas)]">
+            <div className="h-full bg-[var(--qg-accent)] transition-all duration-300" style={{ width: `${overallPercent}%` }} />
           </div>
         </div>
 
@@ -382,7 +382,7 @@ export function SetupCenterView({
           <button
             onClick={handleInstallAllRequired}
             disabled={!isDesktop || runningBatch}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-1.5 text-xs font-medium text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/10 px-3 py-1.5 text-xs font-medium text-[var(--qg-accent)] hover:bg-[var(--qg-accent)]/20 disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
             <span>{isKa ? 'ყველას დაყენება' : 'Install All'}</span>
@@ -390,7 +390,7 @@ export function SetupCenterView({
           <button
             onClick={() => void runBatchInstall(Array.from(selectedIds), 'install')}
             disabled={!isDesktop || runningBatch || selectedIds.size === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#172033] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
           >
             <CheckSquare className="h-3.5 w-3.5" />
             <span>{isKa ? `მონიშნულის დაყენება (${selectedIds.size})` : `Install Selected (${selectedIds.size})`}</span>
@@ -398,7 +398,7 @@ export function SetupCenterView({
           <button
             onClick={() => void handleUpdateAll()}
             disabled={!isDesktop || runningBatch}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#172033] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{isKa ? 'ყველას განახლება' : 'Update All'}</span>
@@ -406,7 +406,7 @@ export function SetupCenterView({
           <button
             onClick={() => void runBatchInstall(Array.from(selectedIds).filter((id) => id !== 'ollama'), 'repair')}
             disabled={!isDesktop || runningBatch}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] bg-[#172033] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
           >
             <Wrench className="h-3.5 w-3.5" />
             <span>{isKa ? 'ინსტალაციის შეკეთება' : 'Repair Installation'}</span>
@@ -425,7 +425,7 @@ export function SetupCenterView({
           )}
           <button
             onClick={() => setLogsOpen((v) => !v)}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-[#212C42] px-3 py-1.5 text-xs text-slate-300 hover:bg-[#172033]"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-1.5 text-xs text-slate-300 hover:bg-[var(--qg-surface)]"
           >
             <Terminal className="h-3.5 w-3.5" />
             <span>{isKa ? 'დეტალური ლოგი' : 'Output Log'}</span>
@@ -447,7 +447,7 @@ export function SetupCenterView({
 
       {/* Expandable Real Output Log */}
       {logsOpen && (
-        <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-4 font-mono text-[11px] text-slate-300">
+        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4 font-mono text-[11px] text-slate-300">
           <div className="mb-2 flex items-center justify-between text-[10px] uppercase text-slate-500">
             <span>{isKa ? 'მიმდინარე პროცესის ლოგი' : 'Live Setup Output'}</span>
             <button onClick={() => setLogs([])} className="hover:text-white">
@@ -469,20 +469,20 @@ export function SetupCenterView({
       )}
 
       {/* Component Rows */}
-      <section className="divide-y divide-[#1A2336] overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
+      <section className="divide-y divide-[var(--qg-elevated)] overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
         {allItems.map((item) => {
           const badge = getStatusBadge(item.status, isKa);
           const checked = selectedIds.has(item.id);
           const busyRow = ['checking', 'downloading', 'installing', 'verifying'].includes(item.status);
           return (
-            <div key={item.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 hover:bg-[#141C2B]">
+            <div key={item.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 hover:bg-[var(--qg-rail)]">
               <div className="flex min-w-0 flex-1 items-start gap-3">
                 <button
                   onClick={() => toggleSelect(item.id)}
                   className="mt-0.5 shrink-0 text-slate-400 hover:text-white"
                   aria-label={`Select ${item.name}`}
                 >
-                  {checked ? <CheckSquare className="h-4 w-4 text-[#38BDF8]" /> : <Square className="h-4 w-4" />}
+                  {checked ? <CheckSquare className="h-4 w-4 text-[var(--qg-accent)]" /> : <Square className="h-4 w-4" />}
                 </button>
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -522,7 +522,7 @@ export function SetupCenterView({
                       {onNavigate && (
                         <button
                           onClick={() => onNavigate('tools')}
-                          className="text-[#38BDF8] hover:underline"
+                          className="text-[var(--qg-accent)] hover:underline"
                         >
                           {isKa ? 'Oodle-ის მართვა →' : 'Configure / Test Oodle →'}
                         </button>
@@ -548,7 +548,7 @@ export function SetupCenterView({
                   <button
                     onClick={() => void runBatchInstall([item.id], 'install')}
                     disabled={!isDesktop || runningBatch}
-                    className="rounded-lg border border-[#212C42] bg-[#0E131F] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+                    className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                   >
                     {item.status === 'installed'
                       ? isKa
@@ -566,10 +566,10 @@ export function SetupCenterView({
       </section>
 
       {/* Integrated Ollama Model Setup (User-confirmed, Hardware-aware) */}
-      <section className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+      <section className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Cpu className="h-5 w-5 text-[#8B5CF6]" />
+            <Cpu className="h-5 w-5 text-[var(--qg-accent)]" />
             <div>
               <h2 className="text-sm font-semibold text-white">
                 {isKa ? 'Ollama მოდელები (არასავალდებულო ოფლაინ რეჟიმი)' : 'Ollama Model Setup (Optional Offline Fallback)'}
@@ -600,8 +600,8 @@ export function SetupCenterView({
             return (
               <div
                 key={model.id}
-                className={`space-y-2 rounded-lg border bg-[#0E131F] p-4 ${
-                  isRec ? 'border-[#38BDF8]/40' : 'border-[#212C42]'
+                className={`space-y-2 rounded-lg border bg-[var(--qg-canvas)] p-4 ${
+                  isRec ? 'border-[var(--qg-accent)]/40' : 'border-[var(--qg-border)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -609,7 +609,7 @@ export function SetupCenterView({
                     <div className="flex items-center gap-2 text-xs font-semibold text-white">
                       <span>{model.name}</span>
                       {isRec && (
-                        <span className="rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] text-[#38BDF8]">
+                        <span className="rounded bg-[var(--qg-accent)]/15 px-1.5 py-0.5 text-[10px] text-[var(--qg-accent)]">
                           {isKa ? 'რეკომენდებული' : 'Recommended'}
                         </span>
                       )}
@@ -631,13 +631,13 @@ export function SetupCenterView({
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => setModelConfirmId(null)}
-                          className="rounded border border-[#212C42] px-2 py-1 text-[11px] text-slate-300"
+                          className="rounded border border-[var(--qg-border)] px-2 py-1 text-[11px] text-slate-300"
                         >
                           {isKa ? 'არა' : 'Cancel'}
                         </button>
                         <button
                           onClick={() => void handleConfirmPullModel(model.id)}
-                          className="rounded bg-[#38BDF8] px-2.5 py-1 text-[11px] font-semibold text-[#0B0F17]"
+                          className="rounded bg-[var(--qg-accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--qg-accent-contrast)]"
                         >
                           {isKa ? 'ჩამოტვირთვა' : 'Confirm'}
                         </button>
@@ -646,7 +646,7 @@ export function SetupCenterView({
                       <button
                         onClick={() => setModelConfirmId(model.id)}
                         disabled={!isDesktop || !ollamaStatus?.reachable || Boolean(pulling)}
-                        className="rounded bg-[#172033] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#1E2940] disabled:opacity-40"
+                        className="rounded bg-[var(--qg-surface)] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
                       >
                         {isKa ? 'ჩამოტვირთვა' : 'Download'}
                       </button>
@@ -662,8 +662,8 @@ export function SetupCenterView({
                         {formatBytes(pull.completed)} {pull.total ? `/ ${formatBytes(pull.total)}` : ''} {pull.percent ?? ''}%
                       </span>
                     </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-[#0B0F17]">
-                      <div className="h-full bg-[#38BDF8]" style={{ width: `${pull.percent ?? 20}%` }} />
+                    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--qg-canvas)]">
+                      <div className="h-full bg-[var(--qg-accent)]" style={{ width: `${pull.percent ?? 20}%` }} />
                     </div>
                   </div>
                 )}

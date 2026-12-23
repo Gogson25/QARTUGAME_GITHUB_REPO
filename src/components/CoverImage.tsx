@@ -37,9 +37,9 @@ export function CoverImage({
   if (!src || failed) {
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#172033] via-[#111724] to-[#0B0F17] p-4 text-center ${className}`}
+        className={`flex flex-col items-center justify-center bg-gradient-to-br from-[var(--qg-surface)] via-[var(--qg-rail)] to-[var(--qg-canvas)] p-4 text-center ${className}`}
       >
-        <Gamepad2 className="mb-2 h-8 w-8 text-[#38BDF8]/70" />
+        <Gamepad2 className="mb-2 h-8 w-8 text-[var(--qg-accent)]/70" />
         <span className="line-clamp-2 text-xs font-medium text-slate-300">{title}</span>
       </div>
     );
@@ -55,7 +55,7 @@ export function CoverImage({
         className="h-full w-full object-cover"
       />
       {showBadge && source && SOURCE_LABELS[source] && (
-        <span className="absolute bottom-1.5 left-1.5 rounded bg-[#0B0F17]/85 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm">
+        <span className="absolute bottom-1.5 left-1.5 rounded bg-[var(--qg-canvas)]/85 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm">
           {SOURCE_LABELS[source]}
         </span>
       )}

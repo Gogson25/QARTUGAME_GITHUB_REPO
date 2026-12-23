@@ -59,11 +59,11 @@ export function ExtractionReportModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl border border-[#2A3752] bg-[#0E131F] shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#212C42] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--qg-border)] px-6 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#38BDF8]/10 text-[#38BDF8]">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--qg-accent)]/10 text-[var(--qg-accent)]">
               <Archive className="h-5 w-5" />
             </div>
             <div>
@@ -71,14 +71,14 @@ export function ExtractionReportModal({
                 {isKa ? 'ექსტრაქციისა და რესურსების ანგარიში' : 'Extraction & Resource Report'}
               </h2>
               <p className="text-xs text-slate-400">
-                {gameName} · {engine} · {profile} · Primary Culture: <span className="font-semibold text-[#38BDF8]">{selectedCulture ?? 'en'}</span>
+                {gameName} · {engine} · {profile} · Primary Culture: <span className="font-semibold text-[var(--qg-accent)]">{selectedCulture ?? 'en'}</span>
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-2 text-slate-400 hover:bg-[#1A233A] hover:text-white"
+            className="rounded-lg p-2 text-slate-400 hover:bg-[var(--qg-elevated)] hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
@@ -86,36 +86,36 @@ export function ExtractionReportModal({
 
         {/* Stats Grid */}
         {counts && (
-          <div className="grid grid-cols-2 gap-3 border-b border-[#212C42] bg-[#0B0F17] p-6 sm:grid-cols-4 lg:grid-cols-8">
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+          <div className="grid grid-cols-2 gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] p-6 sm:grid-cols-4 lg:grid-cols-8">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'არქივები' : 'Archives'}</div>
               <div className="text-lg font-bold text-white">{counts.archivesInspected}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'LOCRES ნაპოვნი' : 'LOCRES Found'}</div>
-              <div className="text-lg font-bold text-[#38BDF8]">{counts.locresDiscovered}</div>
+              <div className="text-lg font-bold text-[var(--qg-accent)]">{counts.locresDiscovered}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'LOCRES დამუშავებული' : 'LOCRES Parsed'}</div>
               <div className="text-lg font-bold text-emerald-400">{counts.locresParsed}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'უნიკალური სტრიქონი' : 'Valid Unique'}</div>
               <div className="text-lg font-bold text-emerald-400">{counts.validUniqueEntries}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'დუბლიკატი' : 'Duplicates'}</div>
               <div className="text-lg font-bold text-amber-400">{counts.duplicateEntries}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'არავალიდური' : 'Invalid'}</div>
               <div className="text-lg font-bold text-red-400">{counts.invalidRecords}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'შრიფტები' : 'Fonts'}</div>
               <div className="text-lg font-bold text-purple-400">{counts.fontsDiscovered}</div>
             </div>
-            <div className="rounded-xl border border-[#212C42] bg-[#111724] p-3 text-center">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-center">
               <div className="text-[10px] font-medium text-slate-400">{isKa ? 'დრო (წმ)' : 'Elapsed (s)'}</div>
               <div className="text-lg font-bold text-slate-200">{counts.elapsedSeconds}s</div>
             </div>
@@ -123,13 +123,13 @@ export function ExtractionReportModal({
         )}
 
         {/* Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#212C42] px-6 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] px-6 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setFilterType('all')}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                filterType === 'all' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'bg-[#161E30] text-slate-300 hover:bg-[#1C273E]'
+                filterType === 'all' ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'bg-[var(--qg-surface)] text-slate-300 hover:bg-[var(--qg-elevated)]'
               }`}
             >
               {isKa ? 'ყველა რესურსი' : `All Resources (${resources.length})`}
@@ -138,7 +138,7 @@ export function ExtractionReportModal({
               type="button"
               onClick={() => setFilterType('included')}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                filterType === 'included' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'bg-[#161E30] text-slate-300 hover:bg-[#1C273E]'
+                filterType === 'included' ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'bg-[var(--qg-surface)] text-slate-300 hover:bg-[var(--qg-elevated)]'
               }`}
             >
               {isKa ? 'მთავარ ცხრილში ჩართული' : `Included in Table (${resources.filter((r) => r.includedInMainTable).length})`}
@@ -147,7 +147,7 @@ export function ExtractionReportModal({
               type="button"
               onClick={() => setFilterType('engine')}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                filterType === 'engine' ? 'bg-[#38BDF8] text-[#0B0F17]' : 'bg-[#161E30] text-slate-300 hover:bg-[#1C273E]'
+                filterType === 'engine' ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'bg-[var(--qg-surface)] text-slate-300 hover:bg-[var(--qg-elevated)]'
               }`}
             >
               {isKa ? 'ძრავის რესურსები' : `Engine Built-in (${resources.filter((r) => r.isEngineResource).length})`}
@@ -156,7 +156,7 @@ export function ExtractionReportModal({
               type="button"
               onClick={() => setFilterType('errors')}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                filterType === 'errors' ? 'bg-red-500 text-white' : 'bg-[#161E30] text-slate-300 hover:bg-[#1C273E]'
+                filterType === 'errors' ? 'bg-red-500 text-white' : 'bg-[var(--qg-surface)] text-slate-300 hover:bg-[var(--qg-elevated)]'
               }`}
             >
               {isKa ? 'გაფრთხილებები / შეცდომები' : `Errors / Unsupported (${resources.filter((r) => r.status === 'error' || r.status === 'unsupported').length})`}
@@ -169,7 +169,7 @@ export function ExtractionReportModal({
               placeholder={isKa ? 'ძებნა გზით ან არქივით...' : 'Search path or archive...'}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="rounded-lg border border-[#2A3752] bg-[#111724] px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-[#38BDF8] focus:outline-none"
+              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-[var(--qg-accent)] focus:outline-none"
             />
           </div>
         </div>
@@ -181,9 +181,9 @@ export function ExtractionReportModal({
               {isKa ? 'რესურსები ვერ მოიძებნა ამ ფილტრით.' : 'No resources match the selected filter.'}
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-[#212C42]">
+            <div className="overflow-x-auto rounded-xl border border-[var(--qg-border)]">
               <table className="w-full text-left text-xs text-slate-300">
-                <thead className="bg-[#111724] text-[10px] uppercase tracking-wider text-slate-400">
+                <thead className="bg-[var(--qg-rail)] text-[10px] uppercase tracking-wider text-slate-400">
                   <tr>
                     <th className="px-4 py-3">{isKa ? 'არქივი / წყარო' : 'Archive / Source'}</th>
                     <th className="px-4 py-3">{isKa ? 'შიდა გზა' : 'Internal Path'}</th>
@@ -195,9 +195,9 @@ export function ExtractionReportModal({
                     <th className="px-4 py-3 text-center">{isKa ? 'სტატუსი' : 'Status'}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#212C42]">
+                <tbody className="divide-y divide-[var(--qg-border)]">
                   {filteredResources.map((res) => (
-                    <tr key={res.id} className="hover:bg-[#131A29]">
+                    <tr key={res.id} className="hover:bg-[var(--qg-rail)]">
                       <td className="max-w-[180px] truncate px-4 py-3 font-medium text-slate-200" title={res.archivePath}>
                         {res.archivePath}
                       </td>
@@ -205,7 +205,7 @@ export function ExtractionReportModal({
                         {res.internalPath}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="rounded bg-[#1A233A] px-2 py-0.5 font-mono text-[10px] text-[#38BDF8]">
+                        <span className="rounded bg-[var(--qg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--qg-accent)]">
                           {res.detectedLanguage}
                         </span>
                         {res.isEngineResource && (
@@ -257,14 +257,14 @@ export function ExtractionReportModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[#212C42] px-6 py-4">
+        <div className="flex items-center justify-between border-t border-[var(--qg-border)] px-6 py-4">
           <div className="text-xs text-slate-400">
             Detected Cultures: <span className="font-semibold text-slate-200">{detectedCultures.join(', ') || 'None'}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl bg-[#38BDF8] px-5 py-2 text-xs font-bold text-[#0B0F17] hover:bg-[#7dd3fc]"
+            className="rounded-xl bg-[var(--qg-accent)] px-5 py-2 text-xs font-bold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
           >
             {isKa ? 'დახურვა' : 'Close Report'}
           </button>

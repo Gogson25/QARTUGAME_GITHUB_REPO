@@ -1,44 +1,73 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Bookmark,
   BookOpen,
   Check,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Download,
+  ChevronUp,
+  Copy,
+  Database,
+  FileText,
+  Folder,
+  FolderOpen,
   FolderPlus,
   History,
   Maximize2,
   Minimize2,
+  PanelLeft,
+  PanelRight,
   Pause,
   Play,
   Redo2,
   Replace,
   RotateCcw,
+  Save,
   Search,
+  SkipForward,
   Sparkles,
   Square,
   Undo2,
-  Upload,
   Users,
+  Wand2,
+  X,
+  XCircle,
 } from 'lucide-react';
 import type {
   AppSettings,
   CharacterProfile,
   GameProject,
+  GeminiUsageRecord,
   GlossaryTerm,
   InterfaceLang,
   NavSection,
+  TmMatchResult,
+  TmUsageEvent,
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationMode,
   TranslationStatus,
 } from '../shared/types';
 import { MODE_LABELS, PROFILE_LABELS, STATUS_LABELS } from '../shared/i18n';
-import { buildLocalAIPrompt, findTranslationMemoryMatches } from '../shared/georgianQuality';
-import { buildContextAwareBatches, DEFAULT_GEMINI_FALLBACK_ORDER } from '../shared/geminiPrompts';
+import { buildLocalAIPrompt } from '../shared/georgianQuality';
+import {
+  applyTmBeforeGeminiBatch,
+  buildTmEngineIndex,
+  normalizeTmRecord,
+  queryTranslationMemory,
+  resolveTmSettings,
+} from '../shared/tmEngine';
+import {
+  buildContextAwareBatches,
+  buildEntryDedupKey,
+  DEFAULT_GEMINI_FALLBACK_ORDER,
+  isOpaqueHashKey,
+} from '../shared/geminiPrompts';
 import {
   cancelGeminiRequest,
   countGeminiTokens,
@@ -58,6 +87,7 @@ import {
   EditorContextMenu,
   type ContextMenuState,
 } from '../components/EditorContextMenu';
+import { ExpImpModal } from '../components/ExpImpModal';
 
 interface TranslationWorkspaceViewProps {
   lang: InterfaceLang;
@@ -67,6 +97,8 @@ interface TranslationWorkspaceViewProps {
   glossary: GlossaryTerm[];
   characters: CharacterProfile[];
   tmEntries: TranslationMemoryEntry[];
+  tmUsageEvents?: TmUsageEvent[];
+  usageHistory?: GeminiUsageRecord[];
   settings: AppSettings;
   onUpdateEntry: (id: string, patch: Partial<TranslationEntry>, recordHistory?: boolean) => void;
   onBatchUpdateEntries: (
@@ -88,6 +120,12 @@ interface TranslationWorkspaceViewProps {
   onUpdateCharacter: (id: string, patch: Partial<CharacterProfile>) => void;
   onDeleteCharacter: (id: string) => void;
   onSaveToTm: (entry: TranslationEntry) => void;
+  onSaveTmEntries?: (next: TranslationMemoryEntry[]) => void;
+  onRecordTmUsageEvents?: (
+    events: TmUsageEvent[],
+    hitCountsByTmId?: Record<string, { exact?: number; fuzzy?: number; contextual?: number; reuse?: number }>,
+  ) => void;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   onOpenWizard: () => void;
   onNavigate?: (section: NavSection) => void;
   focusEntryId?: string | null;
@@ -97,6 +135,149 @@ interface TranslationWorkspaceViewProps {
 
 const PAGE_SIZE = 50;
 
+function formatEta(seconds: number | null, isKa: boolean): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) {
+    return isKa ? 'ითვლება…' : 'Calculating…';
+  }
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) {
+    return isKa ? `~${total} წმ` : `~${total}s`;
+  }
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins < 60) {
+    return isKa ? `~${mins}წთ ${secs}წმ` : `~${mins}m ${secs}s`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return isKa ? `~${hrs}სთ ${remMins}წთ` : `~${hrs}h ${remMins}m`;
+}
+
+function formatEntryDisplayLabel(entry: TranslationEntry, rowNumber: number): string {
+  if (!isOpaqueHashKey(entry.sourceKey)) {
+    return entry.speaker ? `${entry.sourceKey} · ${entry.speaker}` : entry.sourceKey;
+  }
+  return entry.speaker ? `#${rowNumber} · ${entry.speaker}` : `#${rowNumber} · ${entry.category}`;
+}
+
+function formatEditorHeaderLabel(entry: TranslationEntry, rowNumber: number): string {
+  const cleanNs = entry.namespace && !isOpaqueHashKey(entry.namespace) ? entry.namespace : '';
+  const cleanKey = !isOpaqueHashKey(entry.sourceKey) ? entry.sourceKey : '';
+  if (cleanNs && cleanKey) return `${cleanNs} :: ${cleanKey}`;
+  if (cleanKey) return cleanKey;
+  if (cleanNs) return `${cleanNs} · #${rowNumber}`;
+  return `#${rowNumber} · ${entry.category}`;
+}
+
+interface FileTreeFile {
+  path: string;
+  name: string;
+  total: number;
+  translated: number;
+  pct: number;
+}
+
+interface FileTreeFolder {
+  dir: string;
+  label: string;
+  total: number;
+  translated: number;
+  pct: number;
+  files: FileTreeFile[];
+}
+
+function buildFileTree(entries: TranslationEntry[]): FileTreeFolder[] {
+  const fileMap = new Map<string, { total: number; translated: number }>();
+  for (const e of entries) {
+    const fp = e.filePath?.trim() || 'Ungrouped';
+    const cur = fileMap.get(fp) ?? { total: 0, translated: 0 };
+    cur.total += 1;
+    if (e.status === 'translated' || e.status === 'verified') cur.translated += 1;
+    fileMap.set(fp, cur);
+  }
+
+  const folderMap = new Map<string, FileTreeFolder>();
+  for (const [fullPath, counts] of fileMap.entries()) {
+    const normalized = fullPath.replace(/\\/g, '/');
+    const lastSlash = normalized.lastIndexOf('/');
+    const dir = lastSlash >= 0 ? normalized.slice(0, lastSlash) : 'Root';
+    const name = lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized;
+    const label = dir.split('/').slice(-2).join('/') || 'Root';
+    const folder = folderMap.get(dir) ?? {
+      dir,
+      label,
+      total: 0,
+      translated: 0,
+      pct: 0,
+      files: [],
+    };
+    folder.total += counts.total;
+    folder.translated += counts.translated;
+    folder.files.push({
+      path: fullPath,
+      name,
+      total: counts.total,
+      translated: counts.translated,
+      pct: counts.total > 0 ? Math.round((counts.translated / counts.total) * 100) : 0,
+    });
+    folderMap.set(dir, folder);
+  }
+
+  return Array.from(folderMap.values())
+    .map((f) => ({
+      ...f,
+      pct: f.total > 0 ? Math.round((f.translated / f.total) * 100) : 0,
+      files: f.files.sort((a, b) => a.name.localeCompare(b.name)),
+    }))
+    .sort((a, b) => a.dir.localeCompare(b.dir));
+}
+
+const WS_LAYOUT_STORAGE_KEY = 'qartugame_ws_layout_v1';
+
+interface WorkspaceLayoutPrefs {
+  leftOpen: boolean;
+  rightOpen: boolean;
+  leftWidth: number;
+  rightWidth: number;
+  editorOpen: boolean;
+  editorHeight: number;
+}
+
+function loadWorkspaceLayout(): WorkspaceLayoutPrefs {
+  const defaults: WorkspaceLayoutPrefs = {
+    leftOpen: true,
+    rightOpen: true,
+    leftWidth: 245,
+    rightWidth: 330,
+    editorOpen: true,
+    editorHeight: 248,
+  };
+  try {
+    const raw = localStorage.getItem(WS_LAYOUT_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<WorkspaceLayoutPrefs>;
+    return {
+      leftOpen: typeof parsed.leftOpen === 'boolean' ? parsed.leftOpen : defaults.leftOpen,
+      rightOpen: typeof parsed.rightOpen === 'boolean' ? parsed.rightOpen : defaults.rightOpen,
+      leftWidth:
+        typeof parsed.leftWidth === 'number'
+          ? Math.max(190, Math.min(340, parsed.leftWidth))
+          : defaults.leftWidth,
+      rightWidth:
+        typeof parsed.rightWidth === 'number'
+          ? Math.max(270, Math.min(440, parsed.rightWidth))
+          : defaults.rightWidth,
+      editorOpen: typeof parsed.editorOpen === 'boolean' ? parsed.editorOpen : defaults.editorOpen,
+      editorHeight:
+        typeof parsed.editorHeight === 'number'
+          ? Math.max(145, Math.min(480, parsed.editorHeight))
+          : defaults.editorHeight,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 export function TranslationWorkspaceView({
   lang,
   isDesktop,
@@ -105,6 +286,7 @@ export function TranslationWorkspaceView({
   glossary,
   characters,
   tmEntries,
+  usageHistory = [],
   settings,
   onUpdateEntry,
   onBatchUpdateEntries,
@@ -115,6 +297,8 @@ export function TranslationWorkspaceView({
   onUpdateCharacter,
   onDeleteCharacter,
   onSaveToTm,
+  onSaveTmEntries,
+  onRecordTmUsageEvents,
   onOpenWizard,
   onNavigate,
   focusEntryId,
@@ -122,6 +306,7 @@ export function TranslationWorkspaceView({
   onClearFocus,
 }: TranslationWorkspaceViewProps) {
   const isKa = lang === 'ka';
+  const [tmCompareId, setTmCompareId] = useState<string | null>(null);
   const [viewLayout, setViewLayout] = useState<'split' | 'table'>('split');
   const [focusMode, setFocusMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -129,14 +314,73 @@ export function TranslationWorkspaceView({
   const [showReplace, setShowReplace] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | TranslationStatus | 'bookmarked' | 'errors' | 'variables' | 'review'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [fileFilter, setFileFilter] = useState<string>('all');
+  const [fileSearch, setFileSearch] = useState('');
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
   const [sortBy, setSortBy] = useState<'key' | 'status' | 'source'>('key');
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string>(entries[0]?.id ?? '');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [translationMode, setTranslationMode] = useState<TranslationMode>(settings.defaultTranslationMode);
-  const [contextTab, setContextTab] = useState<'review' | 'tm' | 'glossary' | 'characters' | 'history'>('review');
+  const [contextTab, setContextTab] = useState<'tm' | 'context' | 'glossary' | 'history' | 'gemini'>('tm');
+  const [glossaryPopoverOpen, setGlossaryPopoverOpen] = useState(false);
+  const [layoutPrefs, setLayoutPrefs] = useState<WorkspaceLayoutPrefs>(() => loadWorkspaceLayout());
+  const targetTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WS_LAYOUT_STORAGE_KEY, JSON.stringify(layoutPrefs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [layoutPrefs]);
+
+  const startPanelResize = (side: 'left' | 'right', ev: React.PointerEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const initialWidth = side === 'left' ? layoutPrefs.leftWidth : layoutPrefs.rightWidth;
+    const onMove = (moveEv: PointerEvent) => {
+      const delta = moveEv.clientX - startX;
+      setLayoutPrefs((prev) => {
+        if (side === 'left') {
+          return { ...prev, leftWidth: Math.max(190, Math.min(340, initialWidth + delta)) };
+        }
+        return { ...prev, rightWidth: Math.max(270, Math.min(440, initialWidth - delta)) };
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startEditorResize = (ev: React.PointerEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    const startY = ev.clientY;
+    const initialHeight = layoutPrefs.editorHeight;
+    const onMove = (moveEv: PointerEvent) => {
+      const delta = startY - moveEv.clientY;
+      setLayoutPrefs((prev) => ({
+        ...prev,
+        editorHeight: Math.max(145, Math.min(480, initialHeight + delta)),
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'row-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const [aiStatusMsg, setAiStatusMsg] = useState<string | null>(null);
+  const [aiStatusDetail, setAiStatusDetail] = useState<string | null>(null);
   const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -144,11 +388,33 @@ export function TranslationWorkspaceView({
   const [batchPaused, setBatchPaused] = useState(false);
   const [batchDoneCount, setBatchDoneCount] = useState(0);
   const [batchTotalCount, setBatchTotalCount] = useState(0);
+  const [batchElapsedMs, setBatchElapsedMs] = useState(0);
+  const [batchActiveModel, setBatchActiveModel] = useState('');
+  const [batchDedupSaved, setBatchDedupSaved] = useState(0);
+  const [expImpOpen, setExpImpOpen] = useState(false);
   const [failedBatchIds, setFailedBatchIds] = useState<string[]>([]);
-  const [sessionUsage, setSessionUsage] = useState<{ input: number; output: number; cached: number }>({
+  const [sessionUsage, setSessionUsage] = useState<{
+    input: number;
+    output: number;
+    cached: number;
+    requests: number;
+    totalLatencyMs: number;
+    entriesTranslated: number;
+    dedupSaved: number;
+    activeModel: string;
+    fallbackCount: number;
+    stringsPerSec: number;
+  }>({
     input: 0,
     output: 0,
     cached: 0,
+    requests: 0,
+    totalLatencyMs: 0,
+    entriesTranslated: 0,
+    dedupSaved: 0,
+    activeModel: '',
+    fallbackCount: 0,
+    stringsPerSec: 0,
   });
   const [pendingFallback, setPendingFallback] = useState<{
     failedModel: string;
@@ -162,6 +428,7 @@ export function TranslationWorkspaceView({
     completedCount: number;
     totalCount: number;
     activeModel: string;
+    sourceFingerprint?: string;
   } | null>(null);
   const [activeTokenCount, setActiveTokenCount] = useState<number | null>(null);
 
@@ -170,7 +437,11 @@ export function TranslationWorkspaceView({
 
   const batchStopRef = useRef(false);
   const batchPauseRef = useRef(false);
-  const activeJobIdRef = useRef<string | null>(null);
+  const batchStartedAtRef = useRef<number>(0);
+  const batchPausedAccumRef = useRef<number>(0);
+  const batchPauseStartedAtRef = useRef<number | null>(null);
+  const activeParentJobIdRef = useRef<string | null>(null);
+  const activeChildJobIdsRef = useRef<Set<string>>(new Set());
 
   const [savedIndicator, setSavedIndicator] = useState(false);
   const [newSourceTerm, setNewSourceTerm] = useState('');
@@ -189,7 +460,42 @@ export function TranslationWorkspaceView({
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, statusFilter, categoryFilter, sortBy, project?.id]);
+  }, [searchQuery, statusFilter, categoryFilter, fileFilter, sortBy, project?.id]);
+
+  // Live ticker for real-time batch speed (str/s) and ETA
+  useEffect(() => {
+    if (!batchRunning) return;
+    if (batchPaused) {
+      if (batchPauseStartedAtRef.current === null) {
+        batchPauseStartedAtRef.current = Date.now();
+      }
+      return;
+    }
+    if (batchPauseStartedAtRef.current !== null) {
+      batchPausedAccumRef.current += Date.now() - batchPauseStartedAtRef.current;
+      batchPauseStartedAtRef.current = null;
+    }
+    const tick = () => {
+      if (batchStartedAtRef.current > 0) {
+        setBatchElapsedMs(Math.max(0, Date.now() - batchStartedAtRef.current - batchPausedAccumRef.current));
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 250);
+    return () => window.clearInterval(id);
+  }, [batchRunning, batchPaused]);
+
+  const fileTree = useMemo(() => buildFileTree(entries), [entries]);
+
+  useEffect(() => {
+    if (fileTree.length > 0 && expandedDirs.size === 0) {
+      setExpandedDirs(new Set(fileTree.slice(0, 6).map((f) => f.dir)));
+    }
+  }, [fileTree, expandedDirs.size]);
+
+  useEffect(() => {
+    setFileFilter('all');
+  }, [project?.id]);
 
   useEffect(() => {
     if (!entries.some((e) => e.id === selectedId)) {
@@ -203,18 +509,21 @@ export function TranslationWorkspaceView({
       setStatusFilter('errors');
       setSearchQuery('');
       setCategoryFilter('all');
+      setFileFilter('all');
     }
     if (focusEntryId && entries.some((e) => e.id === focusEntryId)) {
       setSelectedId(focusEntryId);
       setStatusFilter('all');
       setSearchQuery('');
       setCategoryFilter('all');
+      setFileFilter('all');
     }
     onClearFocus?.();
   }, [focusEntryId, focusFilterErrors, entries, onClearFocus]);
 
   const filteredEntries = useMemo(() => {
     const base = entries.filter((e) => {
+      if (fileFilter !== 'all' && (e.filePath?.trim() || 'Ungrouped') !== fileFilter) return false;
       if (statusFilter === 'bookmarked' && !e.bookmarked) return false;
       if (statusFilter === 'errors' && e.validationWarnings.filter((w) => w.severity === 'error').length === 0) return false;
       if (statusFilter === 'variables' && extractProtectedTokens(e.sourceText).length === 0) return false;
@@ -248,7 +557,7 @@ export function TranslationWorkspaceView({
       if (sortBy === 'source') return a.sourceText.localeCompare(b.sourceText);
       return a.sourceKey.localeCompare(b.sourceKey);
     });
-  }, [entries, statusFilter, categoryFilter, searchQuery, sortBy]);
+  }, [entries, fileFilter, statusFilter, categoryFilter, searchQuery, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
   const pagedEntries = filteredEntries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -259,10 +568,90 @@ export function TranslationWorkspaceView({
   );
   const activeIndex = activeEntry ? filteredEntries.findIndex((e) => e.id === activeEntry.id) : -1;
 
-  const tmMatches = useMemo(
-    () => (activeEntry ? findTranslationMemoryMatches(activeEntry.sourceText, tmEntries, 5, 40) : []),
-    [activeEntry, tmEntries],
+  const tmSettings = useMemo(
+    () => resolveTmSettings(settings.tmSettings),
+    [settings.tmSettings],
   );
+
+  const tmEngineIndex = useMemo(
+    () => buildTmEngineIndex(tmEntries, tmSettings),
+    [tmEntries, tmSettings],
+  );
+
+  const tmMatches: TmMatchResult[] = useMemo(() => {
+    if (!activeEntry || !tmSettings.enabled || tmEntries.length === 0) return [];
+    const charProf = activeEntry.speaker
+      ? characters.find((c) => c.name.toLowerCase() === activeEntry.speaker!.toLowerCase())
+      : undefined;
+    return queryTranslationMemory(
+      {
+        sourceText: activeEntry.sourceText,
+        projectId: project?.id ?? '',
+        speaker: activeEntry.speaker,
+        category: activeEntry.category,
+        sceneId: activeEntry.sceneId,
+        filePath: activeEntry.filePath,
+        genre: project?.engine,
+        characterProfile: charProf,
+        glossary,
+      },
+      tmEntries,
+      { settings: tmSettings, index: tmEngineIndex, limit: 8 },
+    );
+  }, [activeEntry, tmEntries, tmSettings, tmEngineIndex, characters, project, glossary]);
+
+  const applyTmSuggestion = (match: TmMatchResult, mode: 'replace' | 'insert') => {
+    if (!activeEntry) return;
+    const nextText =
+      mode === 'replace'
+        ? match.entry.targetText
+        : activeEntry.translatedText.trim()
+          ? `${activeEntry.translatedText} ${match.entry.targetText}`
+          : match.entry.targetText;
+    onUpdateEntry(
+      activeEntry.id,
+      {
+        translatedText: nextText,
+        status: 'needs_review',
+        translationSource: 'tm',
+      },
+      true,
+    );
+    const ev: TmUsageEvent = {
+      id: `tmev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tmId: match.entry.id,
+      projectId: project?.id ?? activeEntry.projectId,
+      matchType: match.matchType,
+      reused: true,
+      avoidedGeminiRequest: false,
+      timestamp: new Date().toISOString(),
+    };
+    const hitKey =
+      match.matchType === 'exact' || match.matchType === 'normalized'
+        ? 'exact'
+        : match.matchType === 'contextual'
+          ? 'contextual'
+          : 'fuzzy';
+    onRecordTmUsageEvents?.([ev], {
+      [match.entry.id]: { reuse: 1, [hitKey]: 1 },
+    });
+  };
+
+  const handleMarkTmInappropriate = (tmId: string) => {
+    if (!onSaveTmEntries) return;
+    const next = tmEntries.map((rec) =>
+      rec.id === tmId
+        ? normalizeTmRecord({
+            ...rec,
+            inappropriate: true,
+            approvalStatus: 'rejected',
+            approved: false,
+            updatedAt: new Date().toISOString(),
+          })
+        : rec,
+    );
+    onSaveTmEntries(next);
+  };
 
   const activeTokens = useMemo(
     () => (activeEntry ? extractProtectedTokens(activeEntry.sourceText) : []),
@@ -275,11 +664,90 @@ export function TranslationWorkspaceView({
   const errorCount = entries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length;
   const pct = totalCount > 0 ? Math.round((translatedCount / totalCount) * 100) : 0;
 
+  const approvableEntries = useMemo(() => {
+    const scope = checkedIds.size > 0
+      ? entries.filter((e) => checkedIds.has(e.id))
+      : filteredEntries;
+    return scope.filter((e) => e.translatedText.trim().length > 0 && e.status !== 'verified');
+  }, [checkedIds, entries, filteredEntries]);
+
+  const handleApproveAll = () => {
+    if (approvableEntries.length === 0) return;
+    onBatchUpdateEntries(
+      approvableEntries.map((e) => ({
+        id: e.id,
+        translatedText: e.translatedText,
+        status: 'verified' as TranslationStatus,
+        translationSource: e.translationSource,
+        aiGenerated: e.aiGenerated,
+        aiModel: e.aiModel,
+      })),
+    );
+    const count = approvableEntries.length;
+    if (checkedIds.size > 0) {
+      setCheckedIds(new Set());
+    }
+    setSavedIndicator(true);
+    window.setTimeout(() => setSavedIndicator(false), 1100);
+    setAiStatusDetail(null);
+    setAiStatusMsg(
+      isKa
+        ? `დამტკიცდა ${count} სტრიქონი.`
+        : `Approved ${count} ${count === 1 ? 'entry' : 'entries'}.`,
+    );
+  };
+
   const jumpRelative = (delta: number) => {
     if (filteredEntries.length === 0) return;
     const nextIdx = Math.max(0, Math.min(filteredEntries.length - 1, activeIndex + delta));
     setSelectedId(filteredEntries[nextIdx].id);
     setPage(Math.floor(nextIdx / PAGE_SIZE) + 1);
+  };
+
+  const jumpNextMatching = (predicate: (entry: TranslationEntry) => boolean) => {
+    if (filteredEntries.length === 0) return;
+    const start = activeIndex >= 0 ? activeIndex : -1;
+    for (let offset = 1; offset <= filteredEntries.length; offset += 1) {
+      const idx = (start + offset) % filteredEntries.length;
+      if (predicate(filteredEntries[idx])) {
+        setSelectedId(filteredEntries[idx].id);
+        setPage(Math.floor(idx / PAGE_SIZE) + 1);
+        return;
+      }
+    }
+    setAiStatusMsg(isKa ? 'მეტი შესაბამისი სტრიქონი აღარ არის.' : 'No more matching strings in current view.');
+  };
+
+  const copyPlainText = async (text: string, labelKa: string, labelEn: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setAiStatusDetail(null);
+      setAiStatusMsg(isKa ? labelKa : labelEn);
+    } catch {
+      setAiErrorMsg(isKa ? 'ბუფერში კოპირება ვერ მოხერხდა.' : 'Could not copy to clipboard.');
+    }
+  };
+
+  const insertTokenOrTerm = (snippet: string) => {
+    if (!activeEntry) return;
+    const el = targetTextareaRef.current;
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const cur = activeEntry.translatedText;
+      const next = `${cur.slice(0, start)}${snippet}${cur.slice(end)}`;
+      applyEditedText(activeEntry, next, 'manual');
+      requestAnimationFrame(() => {
+        el.focus();
+        const pos = start + snippet.length;
+        el.setSelectionRange(pos, pos);
+      });
+    } else {
+      const cur = activeEntry.translatedText;
+      const spacer = cur && !cur.endsWith(' ') && !cur.endsWith('\n') ? ' ' : '';
+      applyEditedText(activeEntry, `${cur}${spacer}${snippet}`, 'manual');
+    }
   };
 
   const applyEditedText = (entry: TranslationEntry, nextText: string, source: TranslationEntry['translationSource'] = 'manual') => {
@@ -357,13 +825,18 @@ export function TranslationWorkspaceView({
       setSavedCheckpoint(null);
       return;
     }
+    const currentFingerprint = `${entries.length}:${entries[0]?.sourceKey ?? ''}:${entries[entries.length - 1]?.sourceKey ?? ''}`;
+    const validIds = new Set(entries.map((e) => e.id));
     const loadCheckpoint = async () => {
       if (isDesktop && window.qartuAPI?.dbGetCheckpoint) {
         try {
           const cp = await window.qartuAPI.dbGetCheckpoint(project.id);
           if (!cancelled && cp && cp.queueIds?.length > 0) {
+            if (cp.sourceFingerprint && cp.sourceFingerprint !== currentFingerprint) {
+              return;
+            }
             const completedSet = new Set(cp.completedIds ?? []);
-            const remainingIds = cp.queueIds.filter((id) => !completedSet.has(id));
+            const remainingIds = cp.queueIds.filter((id) => !completedSet.has(id) && validIds.has(id));
             if (remainingIds.length > 0) {
               setSavedCheckpoint({
                 projectId: project.id,
@@ -371,6 +844,7 @@ export function TranslationWorkspaceView({
                 completedCount: completedSet.size,
                 totalCount: cp.queueIds.length,
                 activeModel: cp.activeModel,
+                sourceFingerprint: cp.sourceFingerprint,
               });
               return;
             }
@@ -388,10 +862,18 @@ export function TranslationWorkspaceView({
             completedCount: number;
             totalCount: number;
             activeModel: string;
+            sourceFingerprint?: string;
           };
-          if (parsed.projectId === project.id && Array.isArray(parsed.remainingIds) && parsed.remainingIds.length > 0) {
-            setSavedCheckpoint(parsed);
-            return;
+          if (
+            parsed.projectId === project.id &&
+            Array.isArray(parsed.remainingIds) &&
+            (!parsed.sourceFingerprint || parsed.sourceFingerprint === currentFingerprint)
+          ) {
+            const filteredRemaining = parsed.remainingIds.filter((id) => validIds.has(id));
+            if (filteredRemaining.length > 0) {
+              setSavedCheckpoint({ ...parsed, remainingIds: filteredRemaining });
+              return;
+            }
           }
         }
       } catch {
@@ -403,12 +885,12 @@ export function TranslationWorkspaceView({
     return () => {
       cancelled = true;
     };
-  }, [project?.id, isDesktop]);
+  }, [project?.id, isDesktop, entries.length]);
 
   if (!project) {
     return (
       <div className="flex h-[calc(100vh-56px)] flex-col items-center justify-center p-8 text-center">
-        <FolderPlus className="mb-4 h-12 w-12 text-[#38BDF8]/80" />
+        <FolderPlus className="mb-4 h-12 w-12 text-[var(--qg-accent)]/80" />
         <h2 className="text-base font-semibold text-white">
           {isKa ? 'ჯერ არ არის არჩეული პროექტი' : 'No active project selected'}
         </h2>
@@ -419,7 +901,7 @@ export function TranslationWorkspaceView({
         </p>
         <button
           onClick={onOpenWizard}
-          className="mt-5 rounded-lg bg-[#38BDF8] px-5 py-2.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]"
+          className="mt-5 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
         >
           {isKa ? 'თამაშის / ფაილის დამატება' : 'Add Game / File'}
         </button>
@@ -427,16 +909,23 @@ export function TranslationWorkspaceView({
     );
   }
 
-  const activeGeminiModel = settings.geminiModelId || 'gemini-3.8-flash';
+  const activeGeminiModel = settings.geminiModelId || 'gemini-helium';
 
   const getOrderedFallbackModels = (primaryModel: string): string[] => {
-    if (settings.geminiFallbackPolicy !== 'fallback_to_backup') return [];
+    if (settings.geminiFallbackPolicy === 'stop') return [];
     const list = settings.geminiFallbackOrder?.length
       ? settings.geminiFallbackOrder
       : DEFAULT_GEMINI_FALLBACK_ORDER;
     const enabled = list.filter((m) => m.enabled).map((m) => m.id);
     if (settings.geminiBackupModelId && !enabled.includes(settings.geminiBackupModelId)) {
-      enabled.push(settings.geminiBackupModelId);
+      enabled.unshift(settings.geminiBackupModelId);
+    }
+    // Always append proven fast reserve models so hitting daily quota or timeout on one model
+    // never stalls the entire batch run.
+    for (const defaultId of ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']) {
+      if (!enabled.includes(defaultId)) {
+        enabled.push(defaultId);
+      }
     }
     return enabled.filter((id) => id !== primaryModel);
   };
@@ -454,17 +943,19 @@ export function TranslationWorkspaceView({
         setSavedCheckpoint(null);
         return;
       }
-      const next = { projectId, ...data };
+      const sourceFingerprint = `${entries.length}:${entries[0]?.sourceKey ?? ''}:${entries[entries.length - 1]?.sourceKey ?? ''}`;
+      const next = { projectId, sourceFingerprint, ...data };
       localStorage.setItem(`qartugame_checkpoint_${projectId}`, JSON.stringify(next));
       if (isDesktop && window.qartuAPI?.dbSaveCheckpoint) {
         void window.qartuAPI.dbSaveCheckpoint(projectId, {
           projectId,
-          jobId: activeJobIdRef.current || `batch_${Date.now()}`,
+          jobId: activeParentJobIdRef.current || `batch_${Date.now()}`,
           queueIds: data.remainingIds,
           completedIds: [],
           failedIds: [],
           activeModel: data.activeModel,
-          paused: false,
+          paused: batchPauseRef.current,
+          sourceFingerprint,
           updatedAt: new Date().toISOString(),
         });
       }
@@ -476,8 +967,9 @@ export function TranslationWorkspaceView({
 
   const getApprovedExamples = () =>
     tmEntries
-      .filter((m) => m.approved && m.targetText.trim())
-      .slice(0, 10)
+      .filter((m) => (m.approvalStatus === 'approved' || m.approved) && !m.inappropriate && m.targetText.trim())
+      .sort((a, b) => (b.reuseCount ?? 0) - (a.reuseCount ?? 0))
+      .slice(0, tmSettings.maxExamplesForAi || 4)
       .map((m) => ({ sourceText: m.sourceText, targetText: m.targetText }));
 
   const translateSingleWithOllama = async (entry: TranslationEntry): Promise<{ ok: boolean; error?: string }> => {
@@ -485,7 +977,20 @@ export function TranslationWorkspaceView({
     const charProf = entry.speaker
       ? characters.find((c) => c.name.toLowerCase() === entry.speaker!.toLowerCase())
       : undefined;
-    const topTm = findTranslationMemoryMatches(entry.sourceText, tmEntries, 1, 70)[0];
+    const topTm = queryTranslationMemory(
+      {
+        sourceText: entry.sourceText,
+        projectId: project.id,
+        speaker: entry.speaker,
+        category: entry.category,
+        sceneId: entry.sceneId,
+        filePath: entry.filePath,
+        characterProfile: charProf,
+        glossary,
+      },
+      tmEntries,
+      { settings: tmSettings, index: tmEngineIndex, limit: 1 },
+    )[0];
 
     const { systemPrompt, userPrompt } = buildLocalAIPrompt({
       gameTitle: project.name,
@@ -563,6 +1068,7 @@ export function TranslationWorkspaceView({
   const translateEntriesWithGemini = async (
     batchEntries: TranslationEntry[],
     overrideModel?: string,
+    extraExamples?: Array<{ sourceText: string; targetText: string; speaker?: string }>,
   ): Promise<{
     ok: boolean;
     error?: string;
@@ -570,14 +1076,17 @@ export function TranslationWorkspaceView({
     modelUsed: string;
     translatedMap: Record<string, string>;
     fallbackNotice?: string;
+    fallbackDetail?: string;
   }> => {
     const modelToUse = overrideModel || activeGeminiModel;
     const fallbackModels = overrideModel ? [] : getOrderedFallbackModels(modelToUse);
+    const parentJobId = activeParentJobIdRef.current || `parent_${Date.now()}`;
     const jobId = `gem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    activeJobIdRef.current = jobId;
+    activeChildJobIdsRef.current.add(jobId);
 
     const res = await runGeminiBatchTranslate({
       jobId,
+      parentJobId,
       model: modelToUse,
       fallbackModels,
       thinkingLevel: settings.geminiThinkingLevel,
@@ -598,23 +1107,52 @@ export function TranslationWorkspaceView({
       })),
       characters,
       glossary,
-      approvedExamples: getApprovedExamples(),
+      approvedExamples: extraExamples && extraExamples.length > 0 ? extraExamples : getApprovedExamples(),
     });
 
-    if (activeJobIdRef.current === jobId) activeJobIdRef.current = null;
+    activeChildJobIdsRef.current.delete(jobId);
 
+    const usedModel = res.model || modelToUse;
     if (res.usage) {
       setSessionUsage((u) => ({
+        ...u,
         input: u.input + (res.usage?.inputTokens ?? 0),
         output: u.output + (res.usage?.outputTokens ?? 0),
         cached: u.cached + (res.usage?.cachedTokens ?? 0),
+        requests: u.requests + 1,
+        totalLatencyMs: u.totalLatencyMs + (res.usage?.durationMs ?? 0),
+        entriesTranslated: u.entriesTranslated + (res.ok ? batchEntries.length : 0),
+        activeModel: usedModel,
+        fallbackCount: u.fallbackCount + (res.fallbackUsed ? 1 : 0),
       }));
+      if (isDesktop && window.qartuAPI?.dbSaveUsageRecord) {
+        void window.qartuAPI.dbSaveUsageRecord({
+          id: `usage_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          projectId: project.id,
+          model: usedModel,
+          inputTokens: res.usage.inputTokens ?? 0,
+          outputTokens: res.usage.outputTokens ?? 0,
+          cachedTokens: res.usage.cachedTokens ?? 0,
+          entriesTranslated: res.ok ? batchEntries.length : 0,
+          durationMs: res.usage.durationMs ?? 0,
+          retries: 0,
+          fallbackUsed: Boolean(res.fallbackUsed),
+          measured: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
     }
 
-    const usedModel = res.model || modelToUse;
-    const fallbackNotice = res.fallbackLog?.length
-      ? res.fallbackLog.map((f) => (isKa ? f.reasonKa : f.reasonEn)).join(' ')
-      : undefined;
+    let fallbackNotice: string | undefined;
+    let fallbackDetail: string | undefined;
+    if (res.fallbackLog?.length) {
+      const hops = res.fallbackLog.length;
+      const targetModel = res.fallbackLog[hops - 1].toModel;
+      fallbackNotice = isKa
+        ? `⚡ გადართულია ${targetModel}-ზე${hops > 1 ? ` (${hops} გამოტოვებულია)` : ''}`
+        : `⚡ Switched to ${targetModel}${hops > 1 ? ` (${hops} skipped)` : ''}`;
+      fallbackDetail = res.fallbackLog.map((f) => (isKa ? f.reasonKa : f.reasonEn)).join(' | ');
+    }
 
     if (!res.ok) {
       return {
@@ -624,6 +1162,7 @@ export function TranslationWorkspaceView({
         modelUsed: usedModel,
         translatedMap: {},
         fallbackNotice,
+        fallbackDetail,
       };
     }
 
@@ -658,7 +1197,7 @@ export function TranslationWorkspaceView({
       onBatchUpdateEntries(updates);
     }
 
-    return { ok: true, failedIds, modelUsed: usedModel, translatedMap, fallbackNotice };
+    return { ok: true, failedIds, modelUsed: usedModel, translatedMap, fallbackNotice, fallbackDetail };
   };
 
   const handleLocalAiTranslate = async (overrideModel?: string) => {
@@ -679,7 +1218,7 @@ export function TranslationWorkspaceView({
 
     if (settings.aiProvider === 'gemini') {
       const targetModel = overrideModel || activeGeminiModel;
-      const res = await translateEntriesWithGemini([activeEntry], targetModel);
+      const res = await translateEntriesWithGemini([activeEntry], overrideModel);
       if (!res.ok) {
         setAiBusy(false);
         const canOfferBackup =
@@ -707,9 +1246,10 @@ export function TranslationWorkspaceView({
         return;
       }
 
+      setAiStatusDetail(res.fallbackDetail ?? null);
       setAiStatusMsg(
         res.fallbackNotice
-          ? `${res.fallbackNotice} (${res.modelUsed})`
+          ? res.fallbackNotice
           : isKa
             ? `Google Gemini (${res.modelUsed}) დრაფტი ჩასმულია.`
             : `Google Gemini (${res.modelUsed}) draft inserted.`,
@@ -747,7 +1287,7 @@ export function TranslationWorkspaceView({
     }
     setReviewBusy(true);
     setAiErrorMsg(null);
-    setContextTab('review');
+    setContextTab('gemini');
     const charProf = activeEntry.speaker
       ? characters.find((c) => c.name.toLowerCase() === activeEntry.speaker!.toLowerCase())
       : undefined;
@@ -768,9 +1308,12 @@ export function TranslationWorkspaceView({
     setReviewBusy(false);
     if (review.usage) {
       setSessionUsage((u) => ({
+        ...u,
         input: u.input + (review.usage?.inputTokens ?? 0),
         output: u.output + (review.usage?.outputTokens ?? 0),
         cached: u.cached + (review.usage?.cachedTokens ?? 0),
+        requests: u.requests + 1,
+        totalLatencyMs: u.totalLatencyMs + (review.usage?.durationMs ?? 0),
       }));
     }
     if (review.error) {
@@ -803,114 +1346,304 @@ export function TranslationWorkspaceView({
 
     batchStopRef.current = false;
     batchPauseRef.current = false;
+    batchStartedAtRef.current = Date.now();
+    batchPausedAccumRef.current = 0;
+    batchPauseStartedAtRef.current = null;
+    activeParentJobIdRef.current = `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    activeChildJobIdsRef.current.clear();
     setBatchRunning(true);
     setBatchPaused(false);
     setBatchDoneCount(0);
     setBatchTotalCount(queue.length);
+    setBatchElapsedMs(0);
+    setBatchDedupSaved(0);
+    setBatchActiveModel(settings.aiProvider === 'gemini' ? overrideModel || activeGeminiModel : settings.selectedModelId);
     setFailedBatchIds([]);
     setPendingFallback(null);
     setAiStatusMsg(null);
+    setAiStatusDetail(null);
     setAiErrorMsg(null);
 
     if (settings.aiProvider === 'gemini') {
       let currentModel = overrideModel || activeGeminiModel;
-      const batches = buildContextAwareBatches(queue, settings.aiBatchSize || 20);
-      const concurrency = Math.max(1, Math.min(6, settings.aiConcurrency || 3));
-      const allFailed: string[] = [];
-      let completed = 0;
-      let latestFallbackNotice: string | null = null;
+      const runStartedAt = batchStartedAtRef.current;
 
-      for (let i = 0; i < batches.length; i += concurrency) {
-        if (batchStopRef.current) {
-          const remainingIds = batches.slice(i).flat().map((e) => e.id);
-          persistBatchCheckpoint(project.id, {
-            remainingIds,
-            completedCount: completed,
-            totalCount: queue.length,
-            activeModel: currentModel,
-          });
-          break;
-        }
-        while (batchPauseRef.current && !batchStopRef.current) {
-          await new Promise((r) => setTimeout(r, 250));
-        }
-        if (batchStopRef.current) {
-          const remainingIds = batches.slice(i).flat().map((e) => e.id);
-          persistBatchCheckpoint(project.id, {
-            remainingIds,
-            completedCount: completed,
-            totalCount: queue.length,
-            activeModel: currentModel,
-          });
-          break;
-        }
+      // Step 1: Local TM-before-Gemini pipeline (no Gemini request for safely auto-reused exact matches)
+      const tmPlan = applyTmBeforeGeminiBatch({
+        entries: queue,
+        tmEntries,
+        settings: tmSettings,
+        projectId: project.id,
+        genre: project.engine,
+        characters,
+        glossary,
+        usageHistory,
+      });
 
-        const slice = batches.slice(i, i + concurrency);
-        const batchResponses = await Promise.all(
-          slice.map((batch) => translateEntriesWithGemini(batch, overrideModel ? currentModel : undefined)),
+      const tmReusedCount = tmPlan.autoApplied.length;
+      if (tmReusedCount > 0) {
+        onBatchUpdateEntries(
+          tmPlan.autoApplied.map(({ entryId, match }) => ({
+            id: entryId,
+            translatedText: match.entry.targetText,
+            status: 'needs_review' as TranslationStatus,
+            translationSource: 'tm' as const,
+            aiGenerated: false,
+          })),
         );
-
-        let fatalError: string | null = null;
-        batchResponses.forEach((r, idx) => {
-          allFailed.push(...r.failedIds);
-          if (r.fallbackNotice) latestFallbackNotice = r.fallbackNotice;
-          if (r.ok && r.modelUsed) currentModel = r.modelUsed;
-          if (!r.ok && r.error) fatalError = r.error;
-          completed += slice[idx].length;
-        });
-
-        setBatchDoneCount(Math.min(completed, queue.length));
-        setFailedBatchIds([...allFailed]);
-        if (latestFallbackNotice) {
-          setAiStatusMsg(latestFallbackNotice);
+        const hitCounts: Record<string, { exact?: number; fuzzy?: number; contextual?: number; reuse?: number }> = {};
+        for (const { match } of tmPlan.autoApplied) {
+          const prev = hitCounts[match.entry.id] ?? {};
+          hitCounts[match.entry.id] = {
+            ...prev,
+            reuse: (prev.reuse ?? 0) + 1,
+            exact: (prev.exact ?? 0) + 1,
+          };
         }
+        onRecordTmUsageEvents?.(tmPlan.usageEvents, hitCounts);
+      }
 
-        const remainingIds = batches.slice(i + concurrency).flat().map((e) => e.id);
-        persistBatchCheckpoint(project.id, remainingIds.length > 0 ? {
-          remainingIds,
+      const aiQueue = tmPlan.toTranslate;
+      const relevantExamples = tmPlan.relevantExamples.map((ex) => ({
+        sourceText: ex.sourceText,
+        targetText: ex.targetText,
+      }));
+
+      // If every single string was resolved locally by TM, finish immediately with zero API calls
+      if (aiQueue.length === 0) {
+        persistBatchCheckpoint(project.id, null);
+        setBatchDoneCount(queue.length);
+        setBatchRunning(false);
+        setBatchPaused(false);
+        setAiStatusDetail(null);
+        setAiStatusMsg(
+          isKa
+            ? `TM მეხსიერებიდან მყისიერად შეივსო ${tmReusedCount} სტრიქონი · Gemini მოთხოვნა არ გაგზავნილა!`
+            : `Reused ${tmReusedCount} strings locally from TM · 0 Gemini requests needed!`,
+        );
+        return;
+      }
+
+      // Step 2: Deduplicate identical untranslated strings within the remaining AI queue
+      const dedupGroups = new Map<string, TranslationEntry[]>();
+      const uniqueQueue: TranslationEntry[] = [];
+      for (const entry of aiQueue) {
+        const key = buildEntryDedupKey(entry);
+        const list = dedupGroups.get(key);
+        if (list) {
+          list.push(entry);
+        } else {
+          dedupGroups.set(key, [entry]);
+          uniqueQueue.push(entry);
+        }
+      }
+      const dedupSavedCount = aiQueue.length - uniqueQueue.length;
+      setBatchDedupSaved(dedupSavedCount);
+      if (dedupSavedCount > 0) {
+        setSessionUsage((u) => ({ ...u, dedupSaved: u.dedupSaved + dedupSavedCount }));
+      }
+
+      const batches = buildContextAwareBatches(uniqueQueue, settings.aiBatchSize || 50);
+      const concurrency = Math.max(1, Math.min(12, settings.aiConcurrency || 6));
+      const allFailed: string[] = [];
+      const failedSet = new Set<string>();
+      const completedUniqueIds = new Set<string>(tmPlan.autoApplied.map((a) => a.entryId));
+      let completed = tmReusedCount;
+      if (tmReusedCount > 0) {
+        setBatchDoneCount(tmReusedCount);
+      }
+      let latestFallbackNotice: string | null = null;
+      let latestFallbackDetail: string | null = null;
+      let fatalError: string | null = null;
+      let fatalRetryIds: string[] = [];
+      let nextBatchIdx = 0;
+      let lastCheckpointAt = 0;
+
+      const buildRemainingIds = (): string[] => {
+        const remaining: string[] = [];
+        for (const e of queue) {
+          if (!completedUniqueIds.has(e.id) || failedSet.has(e.id)) {
+            remaining.push(e.id);
+          }
+        }
+        return remaining;
+      };
+
+      const maybeSaveCheckpoint = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastCheckpointAt < 1500) return;
+        lastCheckpointAt = now;
+        const remainingIds = buildRemainingIds();
+        persistBatchCheckpoint(
+          project.id,
+          remainingIds.length > 0
+            ? {
+                remainingIds,
+                completedCount: Math.min(completed, queue.length),
+                totalCount: queue.length,
+                activeModel: currentModel,
+              }
+            : null,
+        );
+      };
+
+      // True sliding-window worker pool with gentle startup stagger so parallel requests
+      // don't collide on millisecond 0 and trigger burst 429 rate limits.
+      const runWorker = async (workerIdx: number) => {
+        if (workerIdx > 0) {
+          await new Promise((r) => setTimeout(r, workerIdx * 55));
+        }
+        while (!batchStopRef.current && !fatalError) {
+          while (batchPauseRef.current && !batchStopRef.current && !fatalError) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          if (batchStopRef.current || fatalError) break;
+
+          const myIdx = nextBatchIdx;
+          if (myIdx >= batches.length) break;
+          nextBatchIdx += 1;
+
+          const batch = batches[myIdx];
+          const res = await translateEntriesWithGemini(
+            batch,
+            overrideModel ? currentModel : undefined,
+            relevantExamples,
+          );
+
+          if (res.fallbackNotice) {
+            latestFallbackNotice = res.fallbackNotice;
+            if (res.fallbackDetail) latestFallbackDetail = res.fallbackDetail;
+          }
+          if (res.ok && res.modelUsed) {
+            currentModel = res.modelUsed;
+            setBatchActiveModel(res.modelUsed);
+          }
+
+          // Fan out translations to any duplicate siblings sharing the exact same dedup key
+          const fanOutUpdates: Array<{
+            id: string;
+            translatedText: string;
+            status: TranslationStatus;
+            translationSource: TranslationEntry['translationSource'];
+            aiGenerated: boolean;
+            aiModel: string;
+          }> = [];
+          let batchCountDelta = 0;
+
+          for (const rep of batch) {
+            const group = dedupGroups.get(buildEntryDedupKey(rep)) ?? [rep];
+            const translated = res.translatedMap[rep.id];
+            if (res.ok && translated !== undefined) {
+              for (const member of group) {
+                completedUniqueIds.add(member.id);
+                if (member.id !== rep.id) {
+                  fanOutUpdates.push({
+                    id: member.id,
+                    translatedText: translated,
+                    status: 'ai_draft',
+                    translationSource: 'gemini',
+                    aiGenerated: true,
+                    aiModel: res.modelUsed || currentModel,
+                  });
+                }
+              }
+              batchCountDelta += group.length;
+            } else {
+              for (const member of group) {
+                failedSet.add(member.id);
+                allFailed.push(member.id);
+              }
+              if (!res.ok) batchCountDelta += 0;
+              else batchCountDelta += group.length;
+            }
+          }
+
+          if (fanOutUpdates.length > 0) {
+            onBatchUpdateEntries(fanOutUpdates);
+          }
+
+          completed += batchCountDelta;
+          const elapsedSec = Math.max(0.1, (Date.now() - runStartedAt) / 1000);
+          const rate = completed / elapsedSec;
+          setSessionUsage((u) => ({ ...u, stringsPerSec: Number(rate.toFixed(1)) }));
+          setBatchDoneCount(Math.min(completed, queue.length));
+          if (allFailed.length > 0) setFailedBatchIds([...allFailed]);
+          if (latestFallbackNotice) {
+            setAiStatusMsg(latestFallbackNotice);
+            if (latestFallbackDetail) setAiStatusDetail(latestFallbackDetail);
+          }
+
+          if (!res.ok && res.error && !batchStopRef.current) {
+            fatalError = res.error;
+            fatalRetryIds = buildRemainingIds();
+            break;
+          }
+
+          maybeSaveCheckpoint(false);
+        }
+      };
+
+      const workerCount = Math.min(concurrency, batches.length);
+      await Promise.all(Array.from({ length: workerCount }, (_, idx) => runWorker(idx)));
+
+      if (fatalError && !batchStopRef.current) {
+        const retryIds = fatalRetryIds.length > 0 ? fatalRetryIds : buildRemainingIds();
+        persistBatchCheckpoint(project.id, {
+          remainingIds: retryIds,
           completedCount: Math.min(completed, queue.length),
           totalCount: queue.length,
           activeModel: currentModel,
-        } : null);
-
-        if (fatalError && !batchStopRef.current) {
-          const retryIds = batches.slice(i).flat().map((e) => e.id);
-          persistBatchCheckpoint(project.id, {
-            remainingIds: retryIds,
-            completedCount: Math.min(completed, queue.length),
-            totalCount: queue.length,
-            activeModel: currentModel,
+        });
+        setAiErrorMsg(fatalError);
+        if (
+          !overrideModel &&
+          settings.geminiFallbackPolicy === 'ask' &&
+          settings.geminiBackupModelId &&
+          settings.geminiBackupModelId !== currentModel
+        ) {
+          setPendingFallback({
+            failedModel: currentModel,
+            backupModel: settings.geminiBackupModelId,
+            error: fatalError,
+            queueIds: retryIds,
           });
-          setAiErrorMsg(fatalError);
-          if (
-            !overrideModel &&
-            settings.geminiFallbackPolicy === 'ask' &&
-            settings.geminiBackupModelId &&
-            settings.geminiBackupModelId !== currentModel
-          ) {
-            setPendingFallback({
-              failedModel: currentModel,
-              backupModel: settings.geminiBackupModelId,
-              error: fatalError,
-              queueIds: retryIds,
-            });
-          }
-          break;
         }
+      } else {
+        maybeSaveCheckpoint(true);
       }
 
       setBatchRunning(false);
       setBatchPaused(false);
+      const totalElapsedSec = Math.max(0.1, (Date.now() - runStartedAt - batchPausedAccumRef.current) / 1000);
+      const avgRate = (completed / totalElapsedSec).toFixed(1);
       if (batchStopRef.current) {
-        setAiStatusMsg(isKa ? 'პაკეტური თარგმნა გაჩერდა — პროგრესი შენახულია გასაგრძელებლად.' : 'Batch paused/cancelled — checkpoint saved to resume.');
-      } else if (allFailed.length === 0) {
+        setAiStatusDetail(null);
+        setAiStatusMsg(
+          isKa
+            ? 'პაკეტური თარგმნა გაჩერდა — პროგრესი შენახულია გასაგრძელებლად.'
+            : 'Batch paused/cancelled — checkpoint saved to resume.',
+        );
+      } else if (!fatalError && allFailed.length === 0) {
         persistBatchCheckpoint(project.id, null);
+        const tmNote =
+          tmReusedCount > 0
+            ? isKa
+              ? ` · ${tmReusedCount} TM-დან`
+              : ` · ${tmReusedCount} from TM`
+            : '';
+        const dedupNote =
+          dedupSavedCount > 0
+            ? isKa
+              ? ` · ${dedupSavedCount} დუბლიკატი მყისიერად`
+              : ` · ${dedupSavedCount} duplicates instant`
+            : '';
+        setAiStatusDetail(latestFallbackDetail);
         setAiStatusMsg(
           latestFallbackNotice
-            ? `${latestFallbackNotice} · ${isKa ? `დასრულდა (${queue.length})` : `Completed (${queue.length})`}`
+            ? `${latestFallbackNotice} · ${isKa ? `დასრულდა (${queue.length}, ${avgRate} სტრ./წმ${tmNote}${dedupNote})` : `Done (${queue.length}, ${avgRate} str/s${tmNote}${dedupNote})`}`
             : isKa
-              ? `Gemini პაკეტური თარგმნა დასრულდა (${queue.length}).`
-              : `Gemini batch complete (${queue.length} strings).`,
+              ? `დასრულდა: ${queue.length} სტრიქონი · ${avgRate} სტრ./წმ${tmNote}${dedupNote}`
+              : `Done: ${queue.length} strings · ${avgRate} str/s${tmNote}${dedupNote}`,
         );
       }
       return;
@@ -948,9 +1681,15 @@ export function TranslationWorkspaceView({
   const handleCancelBatch = () => {
     batchStopRef.current = true;
     setBatchRunning(false);
-    if (activeJobIdRef.current) {
-      void cancelGeminiRequest(activeJobIdRef.current);
-      activeJobIdRef.current = null;
+    const parentId = activeParentJobIdRef.current;
+    const childIds = Array.from(activeChildJobIdsRef.current);
+    activeParentJobIdRef.current = null;
+    activeChildJobIdsRef.current.clear();
+    if (parentId) {
+      void cancelGeminiRequest(parentId);
+    }
+    for (const childId of childIds) {
+      void cancelGeminiRequest(childId);
     }
   };
 
@@ -1079,27 +1818,126 @@ export function TranslationWorkspaceView({
     }
   };
 
+  const statusStyle = (entry: TranslationEntry) => {
+    const hasErr = entry.validationWarnings.some((w) => w.severity === 'error');
+    if (hasErr) {
+      return {
+        label: isKa ? 'შეცდომა' : 'Error',
+        cls: 'text-[var(--qg-error)] bg-[var(--qg-error)]/10 border-[var(--qg-error)]/30',
+        dot: 'bg-[var(--qg-error)]',
+        icon: <AlertTriangle className="h-3 w-3 shrink-0" />,
+      };
+    }
+    if (entry.status === 'verified') {
+      return {
+        label: STATUS_LABELS.verified[lang],
+        cls: 'text-[var(--qg-success)] bg-[var(--qg-success)]/10 border-[var(--qg-success)]/25',
+        dot: 'bg-[var(--qg-success)]',
+        icon: <CheckCircle2 className="h-3 w-3 shrink-0" />,
+      };
+    }
+    if (entry.status === 'translated') {
+      return {
+        label: STATUS_LABELS.translated[lang],
+        cls: 'text-[var(--qg-accent-soft)] bg-[var(--qg-accent)]/12 border-[var(--qg-accent)]/25',
+        dot: 'bg-[var(--qg-accent)]',
+        icon: <Check className="h-3 w-3 shrink-0" />,
+      };
+    }
+    if (entry.status === 'ai_draft') {
+      return {
+        label: STATUS_LABELS.ai_draft[lang],
+        cls: 'text-[var(--qg-accent-soft)] bg-[var(--qg-accent)]/10 border-[var(--qg-accent)]/25',
+        dot: 'bg-[var(--qg-accent-hover)]',
+        icon: <Sparkles className="h-3 w-3 shrink-0" />,
+      };
+    }
+    if (entry.status === 'needs_review') {
+      return {
+        label: STATUS_LABELS.needs_review[lang],
+        cls: 'text-[var(--qg-warning)] bg-[var(--qg-warning)]/10 border-[var(--qg-warning)]/30',
+        dot: 'bg-[var(--qg-warning)]',
+        icon: <AlertTriangle className="h-3 w-3 shrink-0" />,
+      };
+    }
+    return {
+      label: STATUS_LABELS[entry.status][lang],
+      cls: 'text-[var(--qg-text-muted)] bg-[var(--qg-secondary)]/70 border-[var(--qg-border)]',
+      dot: 'bg-[var(--qg-text-muted)]',
+      icon: null,
+    };
+  };
+
+  const filteredFileTree = useMemo(() => {
+    const q = fileSearch.trim().toLowerCase();
+    if (!q) return fileTree;
+    return fileTree
+      .map((folder) => ({
+        ...folder,
+        files: folder.files.filter(
+          (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
+        ),
+      }))
+      .filter((folder) => folder.files.length > 0);
+  }, [fileTree, fileSearch]);
+
+  const activeFileShort =
+    fileFilter === 'all'
+      ? null
+      : fileFilter.replace(/\\/g, '/').split('/').pop() || fileFilter;
+
+  const entryPct =
+    filteredEntries.length > 0 && activeIndex >= 0
+      ? Math.round(((activeIndex + 1) / filteredEntries.length) * 100)
+      : 0;
+
   return (
-    <div className="flex h-[calc(100vh-56px)] flex-col overflow-hidden">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#212C42] bg-[#0E131F] px-4 py-2">
-        <div className="flex min-w-0 items-center gap-3 text-xs">
-          <span className="truncate font-semibold text-white">{project.name}</span>
-          <span className="hidden font-mono tabular-nums text-slate-300 sm:inline">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--qg-canvas)] text-[var(--qg-text)]">
+      {/* Primary Workspace Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          {viewLayout === 'split' && !focusMode && (
+            <button
+              type="button"
+              onClick={() => setLayoutPrefs((p) => ({ ...p, leftOpen: !p.leftOpen }))}
+              title={isKa ? 'ფაილების პანელი' : 'Toggle file & filter panel'}
+              className={`rounded-md border p-1.5 transition-colors ${
+                layoutPrefs.leftOpen
+                  ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                  : 'border-[var(--qg-border)] bg-[var(--qg-elevated)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+              }`}
+            >
+              <PanelLeft className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <span className="truncate font-semibold text-[var(--qg-text)]">{project.name}</span>
+          <span className="hidden font-mono text-[11px] tabular-nums text-[var(--qg-text-secondary)] sm:inline">
             {translatedCount}/{totalCount} ({pct}%)
           </span>
           {aiDraftCount > 0 && (
-            <span className="hidden text-violet-300 tabular-nums md:inline">
+            <span className="hidden text-[11px] tabular-nums text-[var(--qg-accent-soft)] md:inline">
               · AI: {aiDraftCount}
             </span>
           )}
           {errorCount > 0 && (
-            <span className="font-medium text-red-400 tabular-nums">
+            <span className="text-[11px] font-medium tabular-nums text-[var(--qg-error)]">
               · {isKa ? `შეცდომა: ${errorCount}` : `Errors: ${errorCount}`}
             </span>
           )}
+          {activeFileShort && (
+            <button
+              type="button"
+              onClick={() => setFileFilter('all')}
+              title={fileFilter}
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-2 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
+            >
+              <FileText className="h-2.5 w-2.5" />
+              <span className="max-w-[140px] truncate">{activeFileShort}</span>
+              <X className="h-2.5 w-2.5" />
+            </button>
+          )}
           {savedIndicator && (
-            <span className="flex items-center gap-1 text-emerald-400">
+            <span className="flex items-center gap-1 text-[11px] text-[var(--qg-success)]">
               <Check className="h-3.5 w-3.5" />
             </span>
           )}
@@ -1109,7 +1947,7 @@ export function TranslationWorkspaceView({
           <select
             value={translationMode}
             onChange={(e) => setTranslationMode(e.target.value as TranslationMode)}
-            className="rounded-md border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-slate-200 focus:border-[#38BDF8] focus:outline-none"
+            className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text-secondary)] focus:border-[var(--qg-accent)] focus:outline-none"
           >
             {(Object.keys(MODE_LABELS) as TranslationMode[]).map((m) => (
               <option key={m} value={m}>{MODE_LABELS[m][lang]}</option>
@@ -1117,34 +1955,33 @@ export function TranslationWorkspaceView({
           </select>
 
           <button
+            type="button"
             onClick={() => setViewLayout((v) => (v === 'split' ? 'table' : 'split'))}
-            className="rounded-md border border-[#232F46] px-2.5 py-1 text-[11px] text-slate-300 hover:bg-[#172033]"
+            className="whitespace-nowrap rounded-md border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]"
           >
             {viewLayout === 'split' ? (isKa ? 'ცხრილი' : 'Table') : (isKa ? 'რედაქტორი' : 'Split')}
           </button>
 
           <button
-            onClick={handleUndo}
-            disabled={undoStack.length === 0}
-            className="rounded-md border border-[#232F46] p-1 text-slate-300 hover:bg-[#172033] disabled:opacity-30"
-            title={isKa ? 'დაბრუნება (Undo)' : 'Undo'}
+            type="button"
+            onClick={handleApproveAll}
+            disabled={approvableEntries.length === 0}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--qg-success)]/35 bg-[var(--qg-success)]/12 px-2.5 py-1 text-[11px] font-medium text-[var(--qg-success)] hover:bg-[var(--qg-success)]/20 disabled:opacity-35"
+            title={isKa ? 'ყველა თარგმნილი სტრიქონის დამტკიცება' : 'Approve all translated strings in view'}
           >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={handleRedo}
-            disabled={redoStack.length === 0}
-            className="rounded-md border border-[#232F46] p-1 text-slate-300 hover:bg-[#172033] disabled:opacity-30"
-            title={isKa ? 'გამეორება (Redo)' : 'Redo'}
-          >
-            <Redo2 className="h-3.5 w-3.5" />
+            <CheckCheck className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {isKa ? 'ყველას დამტკიცება' : 'Approve All'}
+              {approvableEntries.length > 0 ? ` (${approvableEntries.length})` : ''}
+            </span>
           </button>
 
           {!batchRunning ? (
             <button
+              type="button"
               onClick={() => void handleStartBatch()}
               disabled={translationMode === 'manual'}
-              className="flex items-center gap-1 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2.5 py-1 text-[11px] font-medium text-[#38BDF8] hover:bg-[#38BDF8]/20 disabled:opacity-40"
+              className="qg-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] disabled:opacity-40"
             >
               <Sparkles className="h-3 w-3" />
               <span>
@@ -1157,20 +1994,24 @@ export function TranslationWorkspaceView({
             </button>
           ) : (
             <div className="flex items-center gap-1 text-[11px]">
-              <span className="font-mono text-[#38BDF8] tabular-nums">{batchDoneCount}/{batchTotalCount}</span>
+              <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">
+                {batchDoneCount}/{batchTotalCount}
+              </span>
               <button
+                type="button"
                 onClick={() => {
                   batchPauseRef.current = !batchPauseRef.current;
                   setBatchPaused(batchPauseRef.current);
                 }}
-                className="rounded border border-[#2E3D5A] p-1 text-slate-200 hover:bg-[#172033]"
+                className="rounded border border-[var(--qg-border)] bg-[var(--qg-elevated)] p-1 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]"
                 aria-label="Pause batch"
               >
                 {batchPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
               </button>
               <button
+                type="button"
                 onClick={handleCancelBatch}
-                className="rounded border border-red-500/40 p-1 text-red-300 hover:bg-red-500/10"
+                className="rounded border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 p-1 text-[var(--qg-error)] hover:bg-[var(--qg-error)]/20"
                 aria-label="Cancel batch"
               >
                 <Square className="h-3 w-3" />
@@ -1179,21 +2020,23 @@ export function TranslationWorkspaceView({
           )}
 
           {savedCheckpoint && !batchRunning && (
-            <div className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200">
+            <div className="flex items-center gap-1.5 rounded-md border border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/12 px-2 py-1 text-[11px] text-[var(--qg-warning)]">
               <span>
                 {isKa
-                  ? `დარჩენილია ${savedCheckpoint.remainingIds.length} სტრიქონი`
+                  ? `${savedCheckpoint.remainingIds.length} დარჩ.`
                   : `${savedCheckpoint.remainingIds.length} pending`}
               </span>
               <button
+                type="button"
                 onClick={() => void handleStartBatch(savedCheckpoint.remainingIds)}
-                className="font-semibold text-[#38BDF8] hover:underline"
+                className="font-semibold text-[var(--qg-accent-soft)] hover:underline"
               >
                 {isKa ? 'გაგრძელება' : 'Resume'}
               </button>
               <button
+                type="button"
                 onClick={() => persistBatchCheckpoint(project.id, null)}
-                className="text-slate-400 hover:text-white"
+                className="text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
                 aria-label="Discard checkpoint"
               >
                 ×
@@ -1203,64 +2046,128 @@ export function TranslationWorkspaceView({
 
           {failedBatchIds.length > 0 && !batchRunning && (
             <button
+              type="button"
               onClick={() => void handleStartBatch(failedBatchIds)}
-              className="rounded-md border border-red-500/40 bg-red-500/15 px-2 py-1 text-[11px] text-red-200 hover:bg-red-500/25"
+              className="whitespace-nowrap rounded-md border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/12 px-2 py-1 text-[11px] text-[var(--qg-error)] hover:bg-[var(--qg-error)]/20"
             >
-              {isKa ? `გამეორება (${failedBatchIds.length})` : `Retry Failed (${failedBatchIds.length})`}
+              {isKa ? `გამეორება (${failedBatchIds.length})` : `Retry (${failedBatchIds.length})`}
             </button>
           )}
 
-          <input ref={fileInputRef} type="file" accept=".csv" className="hidden" onChange={(e) => void handleImportCsv(e)} />
           <button
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1 rounded-md border border-[#232F46] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#172033]"
-            title="Import CSV"
+            type="button"
+            onClick={() => setExpImpOpen(true)}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)]/50 hover:text-[var(--qg-text)]"
+            title={isKa ? 'ექსპორტი / იმპორტი' : 'Export / Import'}
           >
-            <Upload className="h-3 w-3" />
-            <span className="hidden sm:inline">CSV</span>
+            <ArrowLeftRight className="h-3 w-3 text-[var(--qg-accent)]" />
+            <span>Exp / Imp</span>
           </button>
+
           <button
-            onClick={() => triggerFileDownload(`${project.name.replace(/\s+/g, '_')}_ka.csv`, exportTranslationsToCsv(entries), 'text/csv;charset=utf-8')}
-            className="flex items-center gap-1 rounded-md border border-[#232F46] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#172033]"
-            title="Export CSV"
-          >
-            <Download className="h-3 w-3" />
-            <span>CSV</span>
-          </button>
-          <button
-            onClick={() => triggerFileDownload(`${project.name.replace(/\s+/g, '_')}_ka.po`, exportTranslationsToPo(entries, project.name))}
-            className="rounded-md border border-[#232F46] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#172033]"
-          >
-            PO
-          </button>
-          <button
-            onClick={() =>
-              triggerFileDownload(
-                `${project.name.replace(/\s+/g, '_')}.qartuproj.json`,
-                exportProjectBundle(project, entries, glossary),
-                'application/json',
-              )
-            }
-            className="hidden rounded-md border border-[#232F46] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#172033] md:inline-block"
-          >
-            .qartuproj
-          </button>
-          <button
+            type="button"
             onClick={() => setFocusMode((f) => !f)}
-            className="flex items-center gap-1 rounded-md bg-[#172033] px-2.5 py-1 text-[11px] font-medium text-[#38BDF8] hover:bg-[#1C273D]"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-hover)]"
           >
             {focusMode ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
             <span>{isKa ? 'ფოკუსი' : 'Focus'}</span>
           </button>
+
+          {viewLayout === 'split' && !focusMode && (
+            <button
+              type="button"
+              onClick={() => setLayoutPrefs((p) => ({ ...p, rightOpen: !p.rightOpen }))}
+              title={isKa ? 'კონტექსტის და TM პანელი' : 'Toggle TM & context panel'}
+              className={`rounded-md border p-1.5 transition-colors ${
+                layoutPrefs.rightOpen
+                  ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                  : 'border-[var(--qg-border)] bg-[var(--qg-elevated)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+              }`}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Main Content */}
+      {/* Live Real-Time Progress Bar (speed + ETA) */}
+      {batchRunning && (() => {
+        const progressPct = batchTotalCount > 0 ? Math.min(100, Math.round((batchDoneCount / batchTotalCount) * 100)) : 0;
+        const elapsedSec = Math.max(0.25, batchElapsedMs / 1000);
+        const liveRate = batchDoneCount > 0 ? batchDoneCount / elapsedSec : 0;
+        const remaining = Math.max(0, batchTotalCount - batchDoneCount);
+        const etaSeconds = liveRate > 0.05 ? remaining / liveRate : null;
+        return (
+          <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold tabular-nums text-[var(--qg-accent-soft)]">
+                  {batchPaused
+                    ? isKa ? 'დაპაუზებულია' : 'Paused'
+                    : isKa ? 'ითარგმნება…' : 'Translating…'}{' '}
+                  {batchDoneCount}/{batchTotalCount} ({progressPct}%)
+                </span>
+                <span className="font-mono tabular-nums text-[var(--qg-success)]">
+                  {batchDoneCount > 0
+                    ? `${liveRate.toFixed(1)} ${isKa ? 'სტრ./წმ' : 'str/s'}`
+                    : isKa ? 'გაზომვა…' : 'Measuring…'}
+                </span>
+                <span className="font-mono tabular-nums text-[var(--qg-text-secondary)]">
+                  ETA: {formatEta(etaSeconds, isKa)}
+                </span>
+                {batchDedupSaved > 0 && (
+                  <span className="hidden tabular-nums text-[var(--qg-accent-soft)] sm:inline">
+                    · {batchDedupSaved} {isKa ? 'დუბლიკატი მყისიერად' : 'dedup instant'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {batchActiveModel && (
+                  <span className="hidden font-mono text-[10px] text-[var(--qg-text-muted)] md:inline">
+                    {batchActiveModel}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    batchPauseRef.current = !batchPauseRef.current;
+                    setBatchPaused(batchPauseRef.current);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-2 py-0.5 text-[10px] text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]"
+                >
+                  {batchPaused ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                  <span>{batchPaused ? (isKa ? 'გაგრძელება' : 'Resume') : (isKa ? 'პაუზა' : 'Pause')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelBatch}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 px-2 py-0.5 text-[10px] text-[var(--qg-error)] hover:bg-[var(--qg-error)]/20"
+                >
+                  <Square className="h-2.5 w-2.5" />
+                  <span>{isKa ? 'გაჩერება' : 'Stop'}</span>
+                </button>
+              </div>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--qg-secondary)]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  batchPaused ? 'bg-[var(--qg-warning)]' : 'qg-progress-bar'
+                }`}
+                style={{ width: `${Math.max(2, progressPct)}%` }}
+              />
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Main Content Area */}
       {focusMode && activeEntry ? (
-        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[#0B0F17] p-6">
+        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[var(--qg-canvas)] p-6">
           <div className="w-full max-w-3xl space-y-5">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span className="font-mono">{activeEntry.sourceKey} · {activeIndex + 1} / {filteredEntries.length}</span>
+            <div className="flex items-center justify-between text-xs text-[var(--qg-text-muted)]">
+              <span className="font-mono">
+                {formatEditorHeaderLabel(activeEntry, activeIndex + 1)} · {activeIndex + 1} / {filteredEntries.length}
+              </span>
               <span>{activeEntry.speaker ?? activeEntry.category}</span>
             </div>
             <div
@@ -1272,7 +2179,7 @@ export function TranslationWorkspaceView({
                   }),
                 )
               }
-              className="rounded-xl border border-[#212C42] bg-[#111724] p-6 text-lg leading-relaxed text-slate-100 select-text"
+              className="select-text rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)] p-6 text-lg leading-relaxed text-[var(--qg-text)]"
             >
               {activeEntry.sourceText}
             </div>
@@ -1290,45 +2197,71 @@ export function TranslationWorkspaceView({
                 )
               }
               placeholder={isKa ? 'ჩაწერე ქართული თარგმანი…' : 'Enter Georgian translation…'}
-              className="w-full rounded-xl border border-[#2E3D5A] bg-[#0E131F] p-5 text-lg leading-relaxed text-white focus:border-[#38BDF8] focus:outline-none"
+              className="qg-editor-focus w-full rounded-xl border border-[var(--qg-border-strong)] bg-[var(--qg-rail)] p-5 text-lg leading-relaxed text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)]"
             />
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <button onClick={() => jumpRelative(-1)} className="rounded-lg border border-[#2E3D5A] px-4 py-2 text-xs text-slate-200 hover:bg-[#172033]">
+                <button
+                  type="button"
+                  onClick={() => jumpRelative(-1)}
+                  className="qg-btn-ghost rounded-lg px-4 py-2 text-xs font-medium"
+                >
                   {isKa ? 'წინა' : 'Previous'}
                 </button>
-                <button onClick={() => jumpRelative(1)} className="rounded-lg border border-[#2E3D5A] px-4 py-2 text-xs text-slate-200 hover:bg-[#172033]">
+                <button
+                  type="button"
+                  onClick={() => jumpRelative(1)}
+                  className="qg-btn-ghost rounded-lg px-4 py-2 text-xs font-medium"
+                >
                   {isKa ? 'შემდეგი' : 'Next'}
                 </button>
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => void handleLocalAiTranslate()}
                   disabled={aiBusy || translationMode === 'manual'}
-                  className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-4 py-2 text-xs font-medium text-violet-300 disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-4 py-2 text-xs font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20 disabled:opacity-40"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>{settings.aiProvider === 'gemini' ? `Gemini (${activeGeminiModel})` : isKa ? 'ლოკალური AI' : 'Local AI'}</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     onUpdateEntry(activeEntry.id, { status: 'verified' }, true);
                     onSaveToTm(activeEntry);
                     jumpRelative(1);
                   }}
-                  className="rounded-lg bg-emerald-500 px-5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-emerald-400"
+                  className="rounded-lg bg-[var(--qg-success)] px-5 py-2 text-xs font-semibold text-[#101119] hover:brightness-105"
                 >
                   {isKa ? 'დადასტურება და შემდეგი' : 'Approve & Next'}
                 </button>
               </div>
             </div>
-            {aiErrorMsg && <p className="text-xs text-red-300">{aiErrorMsg}</p>}
-            {aiStatusMsg && <p className="text-xs text-emerald-300">{aiStatusMsg}</p>}
+            {tmMatches.length > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--qg-accent)]/30 bg-[var(--qg-surface)] px-4 py-2.5 text-xs">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Database className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent)]" />
+                  <span className="font-mono font-semibold text-[var(--qg-accent-soft)]">{tmMatches[0].similarityPct}%</span>
+                  <span className="truncate text-[var(--qg-text-secondary)]">{tmMatches[0].entry.targetText}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => applyTmSuggestion(tmMatches[0], 'replace')}
+                  className="shrink-0 rounded-md border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-2.5 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
+                >
+                  {isKa ? 'ჩასმა' : 'Apply'}
+                </button>
+              </div>
+            )}
+            {aiErrorMsg && <p className="text-xs text-[var(--qg-error)]">{aiErrorMsg}</p>}
+            {aiStatusMsg && <p className="text-xs text-[var(--qg-success)]">{aiStatusMsg}</p>}
           </div>
         </div>
       ) : viewLayout === 'table' ? (
-        <div className="flex flex-1 min-h-0 flex-col bg-[#0B0F17]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#212C42] bg-[#0E131F] px-4 py-2 text-xs">
+        <div className="flex min-h-0 flex-1 flex-col bg-[var(--qg-canvas)]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2 text-xs">
             <div className="flex items-center gap-2">
               <input
                 ref={searchRef}
@@ -1336,11 +2269,12 @@ export function TranslationWorkspaceView({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                 placeholder={isKa ? 'ძებნა…' : 'Search…'}
-                className="w-56 rounded border border-[#232F46] bg-[#0B0F17] px-2.5 py-1 text-xs text-white"
+                className="w-56 rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1 text-xs text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)] focus:border-[var(--qg-accent)] focus:outline-none"
               />
               <button
+                type="button"
                 onClick={() => setShowReplace((s) => !s)}
-                className="rounded border border-[#232F46] px-2 py-1 text-[11px] text-slate-300 hover:bg-[#172033]"
+                className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-2 py-1 text-[11px] text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]"
               >
                 <Replace className="h-3.5 w-3.5" />
               </button>
@@ -1351,11 +2285,12 @@ export function TranslationWorkspaceView({
                     onChange={(e) => setReplaceQuery(e.target.value)}
                     onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                     placeholder={isKa ? 'ჩანაცვლება…' : 'Replace with…'}
-                    className="w-40 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white"
+                    className="w-40 rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-xs text-[var(--qg-text)]"
                   />
                   <button
+                    type="button"
                     onClick={handleFindReplaceAll}
-                    className="rounded bg-[#38BDF8] px-2.5 py-1 text-[11px] font-semibold text-[#0B0F17]"
+                    className="qg-btn-primary rounded-md px-2.5 py-1 text-[11px]"
                   >
                     {isKa ? 'ყველას ჩანაცვლება' : 'Replace All'}
                   </button>
@@ -1366,17 +2301,29 @@ export function TranslationWorkspaceView({
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                className="rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-slate-300"
+                className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text-secondary)]"
               >
-                <option value="key">Sort: ID</option>
-                <option value="status">Sort: Status</option>
-                <option value="source">Sort: Source</option>
+                <option value="key">{isKa ? 'სორტი: რიგი' : 'Sort: Order'}</option>
+                <option value="status">{isKa ? 'სორტი: სტატუსი' : 'Sort: Status'}</option>
+                <option value="source">{isKa ? 'სორტი: ტექსტი' : 'Sort: Source'}</option>
               </select>
-              <button disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="rounded border border-[#232F46] p-1 text-slate-300 disabled:opacity-40">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => p - 1)}
+                className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-elevated)] p-1 text-[var(--qg-text-secondary)] disabled:opacity-40"
+              >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
-              <span className="font-mono text-[11px] tabular-nums text-slate-400">{page} / {totalPages}</span>
-              <button disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)} className="rounded border border-[#232F46] p-1 text-slate-300 disabled:opacity-40">
+              <span className="font-mono text-[11px] tabular-nums text-[var(--qg-text-muted)]">
+                {page} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => p + 1)}
+                className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-elevated)] p-1 text-[var(--qg-text-secondary)] disabled:opacity-40"
+              >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -1384,7 +2331,7 @@ export function TranslationWorkspaceView({
 
           <div className="flex-1 overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 border-b border-[#212C42] bg-[#111724] text-[10px] uppercase text-slate-400">
+              <thead className="sticky top-0 z-10 border-b border-[var(--qg-border)] bg-[var(--qg-surface)] text-[10px] font-semibold uppercase tracking-wide text-[var(--qg-text-muted)]">
                 <tr>
                   <th className="w-9 px-3 py-2">
                     <input
@@ -1398,33 +2345,40 @@ export function TranslationWorkspaceView({
                           return next;
                         });
                       }}
-                      className="h-3.5 w-3.5 accent-[#38BDF8]"
+                      className="h-3.5 w-3.5 accent-[var(--qg-accent)]"
                     />
                   </th>
-                  <th className="w-36 px-3 py-2">ID</th>
-                  <th className="w-28 px-3 py-2">Speaker</th>
-                  <th className="w-24 px-3 py-2">Category</th>
+                  <th className="w-24 px-3 py-2">#</th>
+                  <th className="w-28 px-3 py-2">{isKa ? 'მოსაუბრე' : 'Speaker'}</th>
+                  <th className="w-24 px-3 py-2">{isKa ? 'ტიპი' : 'Category'}</th>
                   <th className="px-3 py-2">{isKa ? 'ორიგინალი' : 'Original'}</th>
                   <th className="px-3 py-2">{isKa ? 'ქართული თარგმანი' : 'Georgian'}</th>
-                  <th className="w-32 px-3 py-2">Status</th>
+                  <th className="w-32 px-3 py-2">{isKa ? 'სტატუსი' : 'Status'}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#182132]">
-                {pagedEntries.map((entry) => {
-                  const hasErr = entry.validationWarnings.some((w) => w.severity === 'error');
+              <tbody className="divide-y divide-[var(--qg-border)]/70">
+                {pagedEntries.map((entry, idx) => {
+                  const st = statusStyle(entry);
+                  const rowNum = (page - 1) * PAGE_SIZE + idx + 1;
                   return (
-                    <tr key={entry.id} className="align-top hover:bg-[#111724]">
-                      <td className="px-3 py-2">
+                    <tr key={entry.id} className="align-top transition-colors hover:bg-[var(--qg-surface)]/80">
+                      <td className="qg-density-row px-3 py-2">
                         <input
                           type="checkbox"
                           checked={checkedIds.has(entry.id)}
                           onChange={() => toggleChecked(entry.id)}
-                          className="h-3.5 w-3.5 accent-[#38BDF8]"
+                          className="h-3.5 w-3.5 accent-[var(--qg-accent)]"
                         />
                       </td>
-                      <td className="px-3 py-2 font-mono text-[11px] text-slate-400 break-all">{entry.sourceKey}</td>
-                      <td className="px-3 py-2 text-[11px] text-slate-400">{entry.speaker ?? '—'}</td>
-                      <td className="px-3 py-2 text-[11px] text-slate-500 capitalize">{entry.category}</td>
+                      <td className="qg-density-row px-3 py-2 font-mono text-[11px] text-[var(--qg-text-muted)]">
+                        {isOpaqueHashKey(entry.sourceKey) ? `#${rowNum}` : entry.sourceKey}
+                      </td>
+                      <td className="qg-density-row px-3 py-2 text-[11px] text-[var(--qg-text-secondary)]">
+                        {entry.speaker ?? '—'}
+                      </td>
+                      <td className="qg-density-row px-3 py-2 text-[11px] capitalize text-[var(--qg-text-muted)]">
+                        {entry.category}
+                      </td>
                       <td
                         onContextMenu={(ev) =>
                           setContextMenu(
@@ -1434,11 +2388,11 @@ export function TranslationWorkspaceView({
                             }),
                           )
                         }
-                        className="px-3 py-2 text-slate-200 whitespace-pre-wrap select-text"
+                        className="qg-density-row select-text whitespace-pre-wrap px-3 py-2 text-[var(--qg-text-secondary)]"
                       >
                         {entry.sourceText}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="qg-density-row px-3 py-2">
                         <textarea
                           rows={2}
                           value={entry.translatedText}
@@ -1452,12 +2406,13 @@ export function TranslationWorkspaceView({
                               }),
                             )
                           }
-                          className="w-full rounded border border-[#232F46] bg-[#0E131F] px-2 py-1 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                          className="qg-editor-focus w-full rounded-md border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2 py-1 text-xs text-[var(--qg-text)]"
                         />
                       </td>
-                      <td className="px-3 py-2 text-[11px]">
-                        <span className={hasErr ? 'text-red-400 font-medium' : entry.status === 'verified' ? 'text-emerald-400' : 'text-slate-400'}>
-                          {hasErr ? (isKa ? 'შეცდომა' : 'Error') : STATUS_LABELS[entry.status][lang]}
+                      <td className="qg-density-row px-3 py-2 text-[10px]">
+                        <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium ${st.cls}`}>
+                          {st.icon}
+                          <span>{st.label}</span>
                         </span>
                       </td>
                     </tr>
@@ -1468,542 +2423,1371 @@ export function TranslationWorkspaceView({
           </div>
         </div>
       ) : (
-        <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-[230px_1fr_390px]">
-          {/* Left Panel: Filters */}
-          <aside className="hidden min-h-0 flex-col space-y-5 overflow-y-auto border-r border-[#212C42] bg-[#0E131F] p-4 lg:flex">
-            <div className="space-y-1.5">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-                <input
-                  ref={searchRef}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
-                  placeholder={isKa ? 'ძებნა (Ctrl+F)' : 'Search (Ctrl+F)'}
-                  className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] py-1.5 pl-8 pr-2.5 text-xs text-white placeholder:text-slate-500 focus:border-[#38BDF8] focus:outline-none"
-                />
-              </div>
-              <button
-                onClick={() => setShowReplace((s) => !s)}
-                className="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-white"
+        /* THREE-AREA STUDIO WORKBENCH */
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* AREA 1: Collapsible & Resizable File Tree + Status Filters */}
+          {layoutPrefs.leftOpen && (
+            <>
+              <aside
+                style={{ width: layoutPrefs.leftWidth }}
+                className="hidden min-h-0 shrink-0 flex-col overflow-hidden border-r border-[var(--qg-border)] bg-[var(--qg-rail)] lg:flex"
               >
-                <Replace className="h-3 w-3" />
-                <span>{isKa ? 'ჩანაცვლება' : 'Find & Replace'}</span>
-              </button>
-              {showReplace && (
-                <div className="space-y-1.5 pt-1">
-                  <input
-                    value={replaceQuery}
-                    onChange={(e) => setReplaceQuery(e.target.value)}
-                    onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
-                    placeholder={isKa ? 'რით ჩანაცვლდეს' : 'Replace with'}
-                    className="w-full rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                  />
-                  <button
-                    onClick={handleFindReplaceAll}
-                    className="w-full rounded bg-[#172033] py-1 text-[11px] font-medium text-[#38BDF8] hover:bg-[#1C273D]"
-                  >
-                    {isKa ? 'ყველას ჩანაცვლება' : 'Replace All'}
-                  </button>
+                <div className="flex-1 overflow-y-auto p-3 space-y-4">
+                  {/* Search & Find/Replace */}
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
+                      <input
+                        ref={searchRef}
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
+                        placeholder={isKa ? 'ძებნა (Ctrl+F)' : 'Search strings…'}
+                        className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)] focus:border-[var(--qg-accent)] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowReplace((s) => !s)}
+                      className="flex items-center gap-1.5 text-[11px] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                    >
+                      <Replace className="h-3 w-3" />
+                      <span>{isKa ? 'ჩანაცვლება' : 'Find & Replace'}</span>
+                    </button>
+                    {showReplace && (
+                      <div className="space-y-1.5 pt-1">
+                        <input
+                          value={replaceQuery}
+                          onChange={(e) => setReplaceQuery(e.target.value)}
+                          onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
+                          placeholder={isKa ? 'რით ჩანაცვლდეს' : 'Replace with'}
+                          className="w-full rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleFindReplaceAll}
+                          className="w-full rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
+                        >
+                          {isKa ? 'ყველას ჩანაცვლება' : 'Replace All'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Hierarchical Project File Tree */}
+                  <div className="space-y-1.5 border-t border-[var(--qg-border)] pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                        {isKa ? 'ფაილები' : 'Files'}
+                      </span>
+                      <span className="font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                        {fileTree.reduce((sum, f) => sum + f.files.length, 0)}
+                      </span>
+                    </div>
+                    {fileTree.length > 2 && (
+                      <input
+                        value={fileSearch}
+                        onChange={(e) => setFileSearch(e.target.value)}
+                        placeholder={isKa ? 'ფაილის ფილტრი…' : 'Filter files…'}
+                        className="w-full rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[10px] text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)] focus:border-[var(--qg-accent)] focus:outline-none"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setFileFilter('all')}
+                      className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] transition-colors ${
+                        fileFilter === 'all'
+                          ? 'qg-nav-active font-medium'
+                          : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent)]" />
+                        <span>{isKa ? 'ყველა ფაილი' : 'All Files'}</span>
+                      </span>
+                      <span className="font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                        {entries.length}
+                      </span>
+                    </button>
+
+                    <div className="space-y-0.5 max-h-56 overflow-y-auto pr-0.5">
+                      {filteredFileTree.map((folder) => {
+                        const isOpen = expandedDirs.has(folder.dir) || Boolean(fileSearch.trim());
+                        return (
+                          <div key={folder.dir} className="space-y-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedDirs((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(folder.dir)) next.delete(folder.dir);
+                                  else next.add(folder.dir);
+                                  return next;
+                                });
+                              }}
+                              title={folder.dir}
+                              className="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-[10px] text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]"
+                            >
+                              <span className="flex min-w-0 items-center gap-1">
+                                {isOpen ? (
+                                  <ChevronDown className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="h-3 w-3 shrink-0" />
+                                )}
+                                <Folder className="h-3 w-3 shrink-0 text-[var(--qg-accent)]/80" />
+                                <span className="truncate font-medium">{folder.label}</span>
+                              </span>
+                              <span className="ml-1 shrink-0 font-mono tabular-nums">{folder.pct}%</span>
+                            </button>
+                            {isOpen && (
+                              <div className="ml-3 space-y-0.5 border-l border-[var(--qg-border)] pl-1.5">
+                                {folder.files.map((file) => {
+                                  const isSelected = fileFilter === file.path;
+                                  return (
+                                    <button
+                                      key={file.path}
+                                      type="button"
+                                      onClick={() => setFileFilter(isSelected ? 'all' : file.path)}
+                                      title={file.path}
+                                      className={`w-full rounded-md px-2 py-1 text-left transition-colors ${
+                                        isSelected
+                                          ? 'qg-row-selected text-[var(--qg-text)]'
+                                          : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 text-[10px]">
+                                        <span className="flex min-w-0 items-center gap-1.5">
+                                          <FileText className="h-3 w-3 shrink-0 text-[var(--qg-text-muted)]" />
+                                          <span className="truncate">{file.name}</span>
+                                        </span>
+                                        <span className="shrink-0 font-mono tabular-nums text-[var(--qg-text-muted)]">
+                                          {file.translated}/{file.total}
+                                        </span>
+                                      </div>
+                                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--qg-secondary)]">
+                                        <div
+                                          className="h-full rounded-full bg-[var(--qg-accent)] transition-all"
+                                          style={{ width: `${file.pct}%` }}
+                                        />
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Status Filter */}
+                  <div className="space-y-1 border-t border-[var(--qg-border)] pt-3">
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                      {isKa ? 'სტატუსი' : 'Status Filter'}
+                    </div>
+                    {(
+                      [
+                        { id: 'all', label: isKa ? 'ყველა' : 'All', count: entries.length, dot: 'bg-[var(--qg-text-muted)]' },
+                        { id: 'untranslated', label: isKa ? 'უთარგმნელი' : 'Untranslated', count: entries.filter((e) => e.status === 'untranslated').length, dot: 'bg-[var(--qg-text-muted)]/60' },
+                        { id: 'translated', label: isKa ? 'ნათარგმნი' : 'Translated', count: entries.filter((e) => e.status === 'translated').length, dot: 'bg-[var(--qg-accent)]' },
+                        { id: 'needs_review', label: isKa ? 'გადასახ.' : 'Needs Review', count: entries.filter((e) => e.status === 'needs_review').length, dot: 'bg-[var(--qg-warning)]' },
+                        { id: 'ai_draft', label: isKa ? 'AI ნათარგმნი' : 'AI Translated', count: aiDraftCount, dot: 'bg-[var(--qg-accent-hover)]' },
+                        { id: 'verified', label: isKa ? 'დამტკიცებული' : 'Approved', count: entries.filter((e) => e.status === 'verified').length, dot: 'bg-[var(--qg-success)]' },
+                        { id: 'review', label: isKa ? 'შეთავაზებით' : 'AI Suggestions', count: entries.filter((e) => e.reviewSuggestion?.hasIssue).length, dot: 'bg-[var(--qg-accent-soft)]' },
+                        { id: 'errors', label: isKa ? 'შეცდომები' : 'Token Errors', count: errorCount, dot: 'bg-[var(--qg-error)]' },
+                        { id: 'variables', label: isKa ? 'ცვლადები' : 'With Variables', count: entries.filter((e) => extractProtectedTokens(e.sourceText).length > 0).length, dot: 'bg-[var(--qg-warning)]' },
+                        { id: 'bookmarked', label: isKa ? 'ჩანიშნული' : 'Bookmarked', count: entries.filter((e) => e.bookmarked).length, dot: 'bg-[var(--qg-warning)]' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setStatusFilter(item.id)}
+                        className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] transition-colors ${
+                          statusFilter === item.id
+                            ? 'qg-nav-active font-medium'
+                            : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.dot}`} />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        <span className="font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                          {item.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Category Filter */}
+                  <div className="space-y-1 border-t border-[var(--qg-border)] pt-3">
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                      {isKa ? 'კატეგორია' : 'Category'}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {['all', 'ui', 'dialogue', 'subtitle', 'quest', 'item', 'tutorial', 'system'].map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCategoryFilter(cat)}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] capitalize transition-colors ${
+                            categoryFilter === cat
+                              ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/15 font-medium text-[var(--qg-accent-soft)]'
+                              : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+                          }`}
+                        >
+                          {cat === 'all' ? (isKa ? 'ყველა' : 'All') : cat}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
+              </aside>
+              <div
+                onPointerDown={(ev) => startPanelResize('left', ev)}
+                title={isKa ? 'გაათრიე ზომის შესაცვლელად' : 'Drag to resize'}
+                className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--qg-accent)]/50 lg:block"
+              />
+            </>
+          )}
 
-            <div className="space-y-1">
-              <div className="mb-1.5 text-[11px] font-medium text-slate-500">
-                {isKa ? 'სტატუსი' : 'Status Filter'}
+          {/* AREA 2: Center Translation Workbench (Compact Table + Side-by-Side Source & Georgian Editors) */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--qg-canvas)]">
+            {/* Compact Table Header Bar */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-3 py-1.5 text-[11px]">
+              <div className="flex min-w-0 items-center gap-2 text-[var(--qg-text-muted)]">
+                <span className="font-mono tabular-nums text-[var(--qg-text-secondary)]">
+                  {filteredEntries.length}
+                </span>
+                <span>{isKa ? 'სტრიქონი' : 'strings'}</span>
+                {checkedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCheckedIds(new Set())}
+                    className="rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-1.5 py-0.5 text-[10px] text-[var(--qg-accent-soft)]"
+                  >
+                    {checkedIds.size} {isKa ? 'მონიშნ.' : 'selected'} ×
+                  </button>
+                )}
               </div>
-              {(
-                [
-                  { id: 'all', label: isKa ? 'ყველა' : 'All', count: entries.length },
-                  { id: 'untranslated', label: isKa ? 'უთარგმნელი' : 'Untranslated', count: entries.filter((e) => e.status === 'untranslated').length },
-                  { id: 'ai_draft', label: isKa ? 'AI ნათარგმნი' : 'AI Translated', count: aiDraftCount },
-                  { id: 'review', label: isKa ? 'შეთავაზებით' : 'AI Suggestions', count: entries.filter((e) => e.reviewSuggestion?.hasIssue).length },
-                  { id: 'needs_review', label: isKa ? 'გადასამოწმებელი' : 'Needs Review', count: entries.filter((e) => e.status === 'needs_review').length },
-                  { id: 'errors', label: isKa ? 'შეცდომები' : 'Token Errors', count: errorCount },
-                  { id: 'variables', label: isKa ? 'ცვლადები' : 'With Variables', count: entries.filter((e) => extractProtectedTokens(e.sourceText).length > 0).length },
-                  { id: 'bookmarked', label: isKa ? 'ჩანიშნული' : 'Bookmarked', count: entries.filter((e) => e.bookmarked).length },
-                  { id: 'verified', label: isKa ? 'დამტკიცებული' : 'Approved', count: entries.filter((e) => e.status === 'verified').length },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => setStatusFilter(item.id)}
-                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors ${
-                    statusFilter === item.id ? 'bg-[#172033] font-medium text-[#38BDF8]' : 'text-slate-400 hover:bg-[#141C2B] hover:text-slate-200'
-                  }`}
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                  className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
                 >
-                  <span className="truncate">{item.label}</span>
-                  <span className="font-mono text-[11px] tabular-nums text-slate-500">{item.count}</span>
-                </button>
-              ))}
+                  <option value="key">{isKa ? 'რიგი' : 'Order'}</option>
+                  <option value="status">{isKa ? 'სტატუსი' : 'Status'}</option>
+                  <option value="source">{isKa ? 'ტექსტი' : 'Source'}</option>
+                </select>
+                {filteredEntries.length > PAGE_SIZE && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => p - 1)}
+                      className="rounded border border-[var(--qg-border)] bg-[var(--qg-elevated)] p-0.5 text-[var(--qg-text-secondary)] disabled:opacity-35"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                      {page}/{totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => p + 1)}
+                      className="rounded border border-[var(--qg-border)] bg-[var(--qg-elevated)] p-0.5 text-[var(--qg-text-secondary)] disabled:opacity-35"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-1 border-t border-[#212C42] pt-3">
-              <div className="mb-1.5 text-[11px] font-medium text-slate-500">{isKa ? 'კატეგორია' : 'Category'}</div>
-              {['all', 'ui', 'dialogue', 'subtitle', 'quest', 'item', 'tutorial', 'system'].map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`flex w-full rounded-md px-2.5 py-1 text-xs capitalize ${
-                    categoryFilter === cat ? 'bg-[#172033] font-medium text-white' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {cat === 'all' ? (isKa ? 'ყველა' : 'All') : cat}
-                </button>
-              ))}
-            </div>
-          </aside>
-
-          {/* Center Panel: Paginated List */}
-          <div className="flex min-h-0 flex-col border-r border-[#212C42] bg-[#0B0F17]">
-            <div className="flex-1 overflow-y-auto divide-y divide-[#182132]">
+            {/* Compact Entry Table */}
+            <div className="min-h-[120px] flex-1 overflow-auto">
               {pagedEntries.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500">
+                <div className="flex h-full items-center justify-center p-8 text-center text-xs text-[var(--qg-text-muted)]">
                   {entries.length === 0
                     ? isKa
                       ? 'ამ პროექტში ტექსტური სტრიქონები არ მოიძებნა.'
                       : 'No strings extracted in this project yet.'
                     : isKa
                       ? 'შესაბამისი სტრიქონი ვერ მოიძებნა.'
-                      : 'No matching strings.'}
+                      : 'No matching strings for the active filter.'}
                 </div>
               ) : (
-                pagedEntries.map((entry) => {
-                  const isSel = activeEntry?.id === entry.id;
-                  const hasErr = entry.validationWarnings.some((w) => w.severity === 'error');
-                  return (
-                    <div
-                      key={entry.id}
-                      onClick={() => setSelectedId(entry.id)}
-                      className={`flex cursor-pointer gap-2.5 px-3.5 py-3 text-left transition-colors ${
-                        isSel ? 'bg-[#172033]' : 'hover:bg-[#111724]'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checkedIds.has(entry.id)}
-                        onClick={(ev) => ev.stopPropagation()}
-                        onChange={() => toggleChecked(entry.id)}
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#38BDF8]"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="truncate font-mono text-slate-400">
-                            {entry.sourceKey}
-                            {entry.speaker ? ` · ${entry.speaker}` : ''}
-                          </span>
-                          <span
-                            className={`shrink-0 text-[10px] ${
-                              hasErr
-                                ? 'font-medium text-red-400'
-                                : entry.status === 'verified'
-                                  ? 'text-emerald-400'
-                                  : entry.status === 'ai_draft'
-                                    ? 'text-violet-300'
-                                    : entry.status === 'translated'
-                                      ? 'text-[#38BDF8]'
-                                      : 'text-slate-500'
-                            }`}
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="sticky top-0 z-10 border-b border-[var(--qg-border)] bg-[var(--qg-surface)] text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                    <tr>
+                      <th className="w-8 px-2.5 py-1.5">
+                        <input
+                          type="checkbox"
+                          checked={pagedEntries.length > 0 && pagedEntries.every((e) => checkedIds.has(e.id))}
+                          onChange={(e) => {
+                            setCheckedIds((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) pagedEntries.forEach((row) => next.add(row.id));
+                              else pagedEntries.forEach((row) => next.delete(row.id));
+                              return next;
+                            });
+                          }}
+                          className="h-3.5 w-3.5 accent-[var(--qg-accent)]"
+                        />
+                      </th>
+                      <th className="w-24 px-2 py-1.5">{isKa ? 'წყარო' : 'Key'}</th>
+                      <th className="px-2 py-1.5">{isKa ? 'ორიგინალი' : 'Source Text'}</th>
+                      <th className="px-2 py-1.5">{isKa ? 'ქართული' : 'Georgian Translation'}</th>
+                      <th className="w-28 px-2.5 py-1.5 text-right">{isKa ? 'სტატუსი' : 'Status'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--qg-border)]/55">
+                    {pagedEntries.map((entry, idx) => {
+                      const isSel = activeEntry?.id === entry.id;
+                      const st = statusStyle(entry);
+                      const rowNum = (page - 1) * PAGE_SIZE + idx + 1;
+                      return (
+                        <tr
+                          key={entry.id}
+                          onClick={() => setSelectedId(entry.id)}
+                          onDoubleClick={() => {
+                            setSelectedId(entry.id);
+                            setLayoutPrefs((p) => (p.editorOpen ? p : { ...p, editorOpen: true }));
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            isSel ? 'qg-row-selected' : 'hover:bg-[var(--qg-surface)]/75'
+                          }`}
+                        >
+                          <td className="qg-density-row px-2.5 py-2 align-middle">
+                            <input
+                              type="checkbox"
+                              checked={checkedIds.has(entry.id)}
+                              onClick={(ev) => ev.stopPropagation()}
+                              onChange={() => toggleChecked(entry.id)}
+                              className="h-3.5 w-3.5 accent-[var(--qg-accent)]"
+                            />
+                          </td>
+                          <td className="qg-density-row max-w-[110px] truncate px-2 py-2 align-middle font-mono text-[10px] text-[var(--qg-text-muted)]">
+                            {formatEntryDisplayLabel(entry, rowNum)}
+                          </td>
+                          <td
+                            onContextMenu={(ev) =>
+                              setContextMenu(
+                                buildContextMenuFromEvent(ev, {
+                                  entry,
+                                  readOnlyText: entry.sourceText,
+                                }),
+                              )
+                            }
+                            className="qg-density-row max-w-[300px] px-2 py-2 align-middle text-[var(--qg-text-secondary)]"
                           >
-                            {hasErr ? (isKa ? 'შეცდომა' : 'Error') : STATUS_LABELS[entry.status][lang]}
-                          </span>
-                        </div>
-                        <div className="mt-1 line-clamp-2 text-xs text-slate-300">{entry.sourceText}</div>
-                        {entry.translatedText && (
-                          <div className="mt-1 line-clamp-2 text-xs text-white/95">{entry.translatedText}</div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
+                            <div className="line-clamp-2 leading-snug">{entry.sourceText}</div>
+                          </td>
+                          <td
+                            onContextMenu={(ev) =>
+                              setContextMenu(
+                                buildContextMenuFromEvent(ev, {
+                                  entry,
+                                  readOnlyText: entry.translatedText,
+                                }),
+                              )
+                            }
+                            className="qg-density-row max-w-[320px] px-2 py-2 align-middle"
+                          >
+                            {entry.translatedText ? (
+                              <div className="line-clamp-2 leading-snug text-[var(--qg-text)]">
+                                {entry.translatedText}
+                              </div>
+                            ) : (
+                              <span className="italic text-[11px] text-[var(--qg-text-muted)]/70">
+                                {isKa ? 'უთარგმნელი' : 'Empty'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="qg-density-row px-2.5 py-2 text-right align-middle">
+                            <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-medium ${st.cls}`}>
+                              {st.icon}
+                              <span>{st.label}</span>
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               )}
             </div>
 
-            {filteredEntries.length > PAGE_SIZE && (
-              <div className="flex items-center justify-between border-t border-[#212C42] bg-[#0E131F] px-3 py-1.5 text-[11px] text-slate-400">
-                <button disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="flex items-center gap-1 disabled:opacity-40">
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  <span>{isKa ? 'წინა' : 'Prev'}</span>
-                </button>
-                <span className="font-mono tabular-nums">
-                  {page} / {totalPages} ({filteredEntries.length})
-                </span>
-                <button disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)} className="flex items-center gap-1 disabled:opacity-40">
-                  <span>{isKa ? 'შემდეგი' : 'Next'}</span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
+            {/* Side-by-Side Source & Georgian Translation Editors (Resizable & Collapsible) */}
+            {activeEntry && !layoutPrefs.editorOpen && (
+              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--qg-border-strong)] bg-[var(--qg-surface)] px-3.5 py-1.5 text-[11px]">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="shrink-0 font-mono font-medium text-[var(--qg-accent-soft)]">
+                    {formatEditorHeaderLabel(activeEntry, Math.max(1, activeIndex + 1))}
+                  </span>
+                  <span className="truncate text-[var(--qg-text-muted)]">
+                    {activeEntry.sourceText}
+                  </span>
+                  {activeEntry.translatedText && (
+                    <>
+                      <span className="shrink-0 text-[var(--qg-text-muted)]">→</span>
+                      <span className="truncate text-[var(--qg-text)]">
+                        {activeEntry.translatedText}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => jumpRelative(-1)}
+                    disabled={activeIndex <= 0}
+                    className="qg-btn-ghost rounded p-1 disabled:opacity-35"
+                    title={isKa ? 'წინა' : 'Prev'}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                    {filteredEntries.length > 0 ? activeIndex + 1 : 0}/{filteredEntries.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => jumpRelative(1)}
+                    disabled={activeIndex < 0 || activeIndex >= filteredEntries.length - 1}
+                    className="qg-btn-ghost rounded p-1 disabled:opacity-35"
+                    title={isKa ? 'შემდეგი' : 'Next'}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayoutPrefs((p) => ({ ...p, editorOpen: true }))}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-2.5 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                    <span>{isKa ? 'რედაქტორის გახსნა' : 'Expand Editor'}</span>
+                  </button>
+                </div>
               </div>
             )}
-          </div>
 
-          {/* Right Panel: Editor & Context */}
-          <div className="flex min-h-0 flex-col space-y-4 overflow-y-auto bg-[#111724] p-5">
-            {!activeEntry ? (
-              <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
-                {isKa ? 'აირჩიე სტრიქონი რედაქტირებისთვის.' : 'Select a string to edit.'}
-              </div>
-            ) : (
+            {activeEntry && layoutPrefs.editorOpen && (
               <>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[11px] text-[#38BDF8]">
-                      {activeEntry.namespace}::{activeEntry.sourceKey}
-                    </span>
-                    <button
-                      onClick={() => onUpdateEntry(activeEntry.id, { bookmarked: !activeEntry.bookmarked })}
-                      className={`rounded p-1 ${activeEntry.bookmarked ? 'text-amber-400' : 'text-slate-500 hover:text-slate-300'}`}
-                      aria-label="Toggle bookmark"
-                    >
-                      <Bookmark className="h-4 w-4" fill={activeEntry.bookmarked ? 'currentColor' : 'none'} />
-                    </button>
-                  </div>
+                <div
+                  onPointerDown={startEditorResize}
+                  onDoubleClick={() => setLayoutPrefs((p) => ({ ...p, editorHeight: 248 }))}
+                  title={
+                    isKa
+                      ? 'გაათრიე რედაქტორის სიმაღლის შესაცვლელად (ორმაგი კლიკი: ნაგულისხმევი)'
+                      : 'Drag to resize editor height (double-click to reset)'
+                  }
+                  className="group flex h-2 shrink-0 cursor-row-resize items-center justify-center border-t border-[var(--qg-border-strong)] bg-[var(--qg-rail)] transition-colors hover:bg-[var(--qg-accent)]/20"
+                >
+                  <span className="h-0.5 w-10 rounded-full bg-[var(--qg-border-strong)] transition-colors group-hover:bg-[var(--qg-accent)]" />
+                </div>
 
-                  <div
-                    onContextMenu={(ev) =>
-                      setContextMenu(
-                        buildContextMenuFromEvent(ev, {
-                          entry: activeEntry,
-                          readOnlyText: activeEntry.sourceText,
-                        }),
-                      )
-                    }
-                    className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-3 text-sm leading-relaxed text-slate-100 whitespace-pre-wrap select-text"
-                  >
-                    {activeEntry.sourceText}
-                  </div>
-
-                  {activeTokens.length > 0 && (
-                    <div className="text-[11px] text-slate-400">
-                      <span className="font-medium text-slate-300">{isKa ? 'დაცული ცვლადები' : 'Protected tokens'}: </span>
-                      <span className="font-mono text-amber-300">{activeTokens.join('  ')}</span>
+                <div
+                  style={{ height: layoutPrefs.editorHeight }}
+                  className="flex shrink-0 flex-col overflow-hidden bg-[var(--qg-surface)]"
+                >
+                  {/* Editor Meta Header & Alerts */}
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-elevated)]/65 px-3.5 py-1 text-[11px]">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-mono font-medium text-[var(--qg-accent-soft)]">
+                        {formatEditorHeaderLabel(activeEntry, Math.max(1, activeIndex + 1))}
+                      </span>
+                      <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1.5 py-0.5 text-[10px] capitalize text-[var(--qg-text-muted)]">
+                        {activeEntry.category}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateEntry(activeEntry.id, { bookmarked: !activeEntry.bookmarked })}
+                        className={`rounded p-0.5 transition-colors ${
+                          activeEntry.bookmarked
+                            ? 'text-[var(--qg-warning)]'
+                            : 'text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+                        }`}
+                        aria-label="Toggle bookmark"
+                      >
+                        <Bookmark className="h-3.5 w-3.5" fill={activeEntry.bookmarked ? 'currentColor' : 'none'} />
+                      </button>
                     </div>
-                  )}
 
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="text-slate-500">{isKa ? 'მოსაუბრე:' : 'Speaker:'}</span>
-                    <select
-                      value={activeEntry.speaker ?? ''}
-                      onChange={(e) => onUpdateEntry(activeEntry.id, { speaker: e.target.value || undefined })}
-                      className="rounded border border-[#232F46] bg-[#0B0F17] px-2 py-0.5 text-[11px] text-slate-200 focus:border-[#38BDF8] focus:outline-none"
-                    >
-                      <option value="">{isKa ? '— უცნობი —' : '— None —'}</option>
-                      {activeEntry.speaker && !characters.some((c) => c.name === activeEntry.speaker) && (
-                        <option value={activeEntry.speaker}>{activeEntry.speaker}</option>
-                      )}
-                      {characters.map((ch) => (
-                        <option key={ch.id} value={ch.name}>{ch.name}</option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => void handleCountActiveTokens()}
-                      className="ml-auto text-[10px] text-slate-400 hover:text-[#38BDF8]"
-                    >
-                      {activeTokenCount !== null
-                        ? `${activeTokenCount} tokens`
-                        : isKa ? 'ტოკენები?' : 'Count tokens'}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={activeEntry.speaker ?? ''}
+                        onChange={(e) => onUpdateEntry(activeEntry.id, { speaker: e.target.value || undefined })}
+                        className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--qg-text-secondary)] focus:border-[var(--qg-accent)] focus:outline-none"
+                      >
+                        <option value="">{isKa ? '— მოსაუბრე —' : '— Speaker —'}</option>
+                        {activeEntry.speaker && !characters.some((c) => c.name === activeEntry.speaker) && (
+                          <option value={activeEntry.speaker}>{activeEntry.speaker}</option>
+                        )}
+                        {characters.map((ch) => (
+                          <option key={ch.id} value={ch.name}>{ch.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={activeEntry.status}
+                        onChange={(e) =>
+                          onUpdateEntry(activeEntry.id, { status: e.target.value as TranslationStatus }, true)
+                        }
+                        className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--qg-text-secondary)] focus:border-[var(--qg-accent)] focus:outline-none"
+                      >
+                        {(Object.keys(STATUS_LABELS) as TranslationStatus[]).map((st) => (
+                          <option key={st} value={st}>{STATUS_LABELS[st][lang]}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setLayoutPrefs((p) => ({ ...p, editorOpen: false }))}
+                        title={isKa ? 'რედაქტორის ჩაკეცვა მეტი სტრიქონის სანახავად' : 'Collapse editor to show more strings'}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)]/50 hover:text-[var(--qg-text)]"
+                      >
+                        <ChevronDown className="h-3 w-3" />
+                        <span>{isKa ? 'ჩაკეცვა' : 'Collapse'}</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <textarea
-                    rows={4}
-                    value={activeEntry.translatedText}
-                    onChange={(e) => applyEditedText(activeEntry, e.target.value, 'manual')}
-                    onContextMenu={(ev) =>
-                      setContextMenu(
-                        buildContextMenuFromEvent(ev, {
-                          entry: activeEntry,
-                          isTranslationField: true,
-                          onApplyValue: (nextVal) => applyEditedText(activeEntry, nextVal, 'manual'),
-                        }),
-                      )
-                    }
-                    placeholder={isKa ? 'ქართული თარგმანი…' : 'Georgian translation…'}
-                    className="w-full rounded-lg border border-[#2E3D5A] bg-[#0B0F17] p-3 text-sm leading-relaxed text-white focus:border-[#38BDF8] focus:outline-none"
-                  />
+                  {/* Scrollable Alert + Editors Body so shrinking never clips controls */}
+                  <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                    {/* Alert banners if active */}
+                    {(pendingFallback || aiErrorMsg || aiStatusMsg || activeEntry.validationWarnings.length > 0) && (
+                      <div className="shrink-0 space-y-1.5 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-3.5 py-1.5">
+                        {pendingFallback && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/10 px-3 py-1.5 text-[11px] text-[var(--qg-text)]">
+                            <span>
+                              {isKa
+                                ? `${pendingFallback.failedModel} ვერ გაეშვა: ${pendingFallback.error}. გადავრთო ${pendingFallback.backupModel}-ზე?`
+                                : `${pendingFallback.failedModel} failed: ${pendingFallback.error}. Switch to ${pendingFallback.backupModel}?`}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pf = pendingFallback;
+                                  setPendingFallback(null);
+                                  if (pf.queueIds.length === 1) void handleLocalAiTranslate(pf.backupModel);
+                                  else void handleStartBatch(pf.queueIds);
+                                }}
+                                className="qg-btn-primary rounded px-2 py-0.5 text-[10px]"
+                              >
+                                {isKa ? 'რეზერვით გაგრძელება' : 'Resume w/ Reserve'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingFallback(null)}
+                                className="rounded border border-[var(--qg-border)] px-2 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
+                              >
+                                {isKa ? 'გაუქმება' : 'Cancel'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
-                  {activeEntry.validationWarnings.length > 0 && (
-                    <div className="space-y-1.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs">
-                      {activeEntry.validationWarnings.map((w, i) => (
-                        <div key={`${w.code}-${i}`} className="flex items-start gap-2 text-red-200">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
-                          <span>{isKa ? w.messageKa : w.messageEn}</span>
+                        {aiErrorMsg && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--qg-error)]/35 bg-[var(--qg-error)]/10 px-3 py-1.5 text-[11px] text-[var(--qg-text)]">
+                            <span className="text-[var(--qg-error)]">{aiErrorMsg}</span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {savedCheckpoint && savedCheckpoint.remainingIds.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAiErrorMsg(null);
+                                    void handleStartBatch(savedCheckpoint.remainingIds);
+                                  }}
+                                  className="qg-btn-primary rounded px-2 py-0.5 text-[10px]"
+                                >
+                                  {isKa
+                                    ? `გაგრძელება (${savedCheckpoint.remainingIds.length})`
+                                    : `Resume (${savedCheckpoint.remainingIds.length})`}
+                                </button>
+                              )}
+                              {onNavigate && (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigate('models')}
+                                  className="font-semibold text-[var(--qg-accent-soft)] hover:underline"
+                                >
+                                  {isKa ? 'AI პარამეტრები →' : 'AI Settings →'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setAiErrorMsg(null)}
+                                className="text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {aiStatusMsg && !aiErrorMsg && (
+                          <div
+                            title={aiStatusDetail ?? undefined}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--qg-success)]/25 bg-[var(--qg-success)]/8 px-3 py-1 text-[11px] text-[var(--qg-success)]"
+                          >
+                            <span className="truncate">{aiStatusMsg}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAiStatusMsg(null);
+                                setAiStatusDetail(null);
+                              }}
+                              className="shrink-0 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+
+                        {activeEntry.validationWarnings.length > 0 && (
+                          <div className="flex flex-wrap gap-2 rounded-lg border border-[var(--qg-error)]/30 bg-[var(--qg-error)]/8 px-2.5 py-1.5 text-[10px]">
+                            {activeEntry.validationWarnings.map((w, i) => (
+                              <div key={`${w.code}-${i}`} className="flex items-center gap-1.5 text-[var(--qg-error)]">
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                <span>{isKa ? w.messageKa : w.messageEn}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Two-Column Source & Georgian Editors */}
+                    <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 p-2.5 md:grid-cols-2">
+                      {/* Source Column */}
+                      <div className="flex min-h-0 flex-col gap-1">
+                        <div className="flex shrink-0 items-center justify-between text-[10px]">
+                          <span className="font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                            {isKa ? 'ორიგინალი' : 'Source'} · {activeEntry.sourceLang.toUpperCase()}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleCountActiveTokens()}
+                              className="text-[var(--qg-text-muted)] hover:text-[var(--qg-accent-soft)]"
+                            >
+                              {activeTokenCount !== null
+                                ? `${activeTokenCount} tok`
+                                : isKa ? 'ტოკენები' : 'Tokens'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyPlainText(
+                                  activeEntry.sourceText,
+                                  'ორიგინალი დაკოპირდა.',
+                                  'Source copied to clipboard.',
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-[var(--qg-text-secondary)] hover:text-[var(--qg-accent-soft)]"
+                            >
+                              <Copy className="h-3 w-3" />
+                              <span>{isKa ? 'კოპირება' : 'Copy'}</span>
+                            </button>
+                          </div>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        <div
+                          onContextMenu={(ev) =>
+                            setContextMenu(
+                              buildContextMenuFromEvent(ev, {
+                                entry: activeEntry,
+                                readOnlyText: activeEntry.sourceText,
+                              }),
+                            )
+                          }
+                          className="min-h-[42px] flex-1 select-text overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-sm leading-relaxed text-[var(--qg-text-secondary)]"
+                        >
+                          {activeEntry.sourceText}
+                        </div>
+                        {activeTokens.length > 0 && (
+                          <div className="flex shrink-0 flex-wrap items-center gap-1 text-[10px]">
+                            <span className="text-[var(--qg-text-muted)]">
+                              {isKa ? 'ცვლადები:' : 'Placeholders:'}
+                            </span>
+                            {activeTokens.map((tok, i) => (
+                              <button
+                                key={`${tok}-${i}`}
+                                type="button"
+                                onClick={() => insertTokenOrTerm(tok)}
+                                title={isKa ? 'კურსორთან ჩასმა' : 'Click to insert at cursor'}
+                                className="rounded border border-[var(--qg-warning)]/35 bg-[var(--qg-warning)]/12 px-1.5 py-0.5 font-mono text-[10px] text-[var(--qg-warning)] hover:bg-[var(--qg-warning)]/20"
+                              >
+                                {tok}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                      {/* Georgian Target Column */}
+                      <div className="flex min-h-0 flex-col gap-1">
+                        <div className="flex shrink-0 items-center justify-between text-[10px]">
+                          <span className="font-semibold uppercase tracking-wider text-[var(--qg-accent-soft)]">
+                            {isKa ? 'ქართული თარგმანი' : 'Georgian Translation'} · KA
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono tabular-nums text-[var(--qg-text-muted)]">
+                              {activeEntry.translatedText.length} {isKa ? 'სიმბ.' : 'chars'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyPlainText(
+                                  activeEntry.translatedText,
+                                  'თარგმანი დაკოპირდა.',
+                                  'Translation copied to clipboard.',
+                                )
+                              }
+                              disabled={!activeEntry.translatedText}
+                              className="inline-flex items-center gap-1 text-[var(--qg-text-secondary)] hover:text-[var(--qg-accent-soft)] disabled:opacity-40"
+                            >
+                              <Copy className="h-3 w-3" />
+                              <span>{isKa ? 'კოპირება' : 'Copy'}</span>
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          ref={targetTextareaRef}
+                          value={activeEntry.translatedText}
+                          onChange={(e) => applyEditedText(activeEntry, e.target.value, 'manual')}
+                          onContextMenu={(ev) =>
+                            setContextMenu(
+                              buildContextMenuFromEvent(ev, {
+                                entry: activeEntry,
+                                isTranslationField: true,
+                                onApplyValue: (nextVal) => applyEditedText(activeEntry, nextVal, 'manual'),
+                              }),
+                            )
+                          }
+                          placeholder={isKa ? 'ჩაწერეთ ბუნებრივი ქართული თარგმანი…' : 'Enter natural Georgian translation…'}
+                          className="qg-editor-focus min-h-[42px] w-full flex-1 resize-none rounded-lg border border-[var(--qg-border-strong)] bg-[var(--qg-rail)] px-3 py-2 text-sm leading-relaxed text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)]"
+                        />
+                        <input
+                          value={activeEntry.notes}
+                          onChange={(e) => onUpdateEntry(activeEntry.id, { notes: e.target.value })}
+                          onContextMenu={(ev) =>
+                            setContextMenu(
+                              buildContextMenuFromEvent(ev, {
+                                onApplyValue: (nextVal) => onUpdateEntry(activeEntry.id, { notes: nextVal }),
+                              }),
+                            )
+                          }
+                          placeholder={isKa ? 'მთარგმნელის შენიშვნა…' : 'Translator notes…'}
+                          className="w-full shrink-0 rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-0.5 text-[11px] text-[var(--qg-text-secondary)] placeholder:text-[var(--qg-text-muted)]/70 focus:border-[var(--qg-accent)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                {/* Working Editing Toolbar */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-3.5 py-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
+                      type="button"
+                      onClick={() => {
+                        if (activeEntry.translatedText.trim()) {
+                          onUpdateEntry(activeEntry.id, { status: activeEntry.status === 'untranslated' ? 'translated' : activeEntry.status }, true);
+                          onSaveToTm(activeEntry);
+                        }
+                        setSavedIndicator(true);
+                        window.setTimeout(() => setSavedIndicator(false), 900);
+                      }}
+                      className="qg-btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
+                      title={isKa ? 'შენახვა და TM-ში ჩაწერა' : 'Save & record in TM'}
+                    >
+                      <Save className="h-3 w-3 text-[var(--qg-accent)]" />
+                      <span>{isKa ? 'შენახვა' : 'Save'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleUndo}
+                      disabled={undoStack.length === 0}
+                      className="qg-btn-ghost rounded-md p-1 disabled:opacity-30"
+                      title={isKa ? 'დაბრუნება (Undo)' : 'Undo'}
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRedo}
+                      disabled={redoStack.length === 0}
+                      className="qg-btn-ghost rounded-md p-1 disabled:opacity-30"
+                      title={isKa ? 'გამეორება (Redo)' : 'Redo'}
+                    >
+                      <Redo2 className="h-3.5 w-3.5" />
+                    </button>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setGlossaryPopoverOpen((o) => !o)}
+                        disabled={glossary.length === 0}
+                        className="qg-btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] disabled:opacity-35"
+                      >
+                        <BookOpen className="h-3 w-3 text-[var(--qg-accent-soft)]" />
+                        <span>{isKa ? 'ტერმინი' : 'Glossary'}</span>
+                      </button>
+                      {glossaryPopoverOpen && glossary.length > 0 && (
+                        <div className="absolute bottom-8 left-0 z-30 max-h-48 w-64 overflow-y-auto rounded-lg border border-[var(--qg-border-strong)] bg-[var(--qg-elevated)] p-1.5 shadow-xl">
+                          {glossary.map((term) => (
+                            <button
+                              key={term.id}
+                              type="button"
+                              onClick={() => {
+                                insertTokenOrTerm(term.targetTerm);
+                                setGlossaryPopoverOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--qg-hover)]"
+                            >
+                              <span className="truncate text-[var(--qg-text-muted)]">{term.sourceTerm}</span>
+                              <span className="truncate font-medium text-[var(--qg-accent-soft)]">{term.targetTerm}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextTab('tm');
+                        setLayoutPrefs((p) => ({ ...p, rightOpen: true }));
+                      }}
+                      className="qg-btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px]"
+                    >
+                      <Database className="h-3 w-3 text-[var(--qg-accent)]" />
+                      <span>TM{tmMatches.length > 0 ? ` (${tmMatches.length})` : ''}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
                       onClick={() => void handleLocalAiTranslate()}
                       disabled={aiBusy || translationMode === 'manual'}
-                      className="flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3 py-1.5 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+                      className="qg-btn-primary inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] disabled:opacity-40"
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <Wand2 className="h-3 w-3" />
                       <span>
                         {aiBusy
                           ? (isKa ? 'ითარგმნება…' : 'Translating…')
                           : settings.aiProvider === 'gemini'
-                            ? (isKa ? 'Gemini თარგმანი' : 'Translate (Gemini)')
+                            ? (isKa ? 'Gemini AI' : 'Gemini AI')
                             : (isKa ? 'ლოკალური AI' : 'Local AI')}
                       </span>
                     </button>
                     {settings.aiProvider === 'gemini' && (
                       <button
-                        onClick={() => void handleReviewWithGemini()}
+                        type="button"
+                        onClick={() => {
+                          setContextTab('gemini');
+                          setLayoutPrefs((p) => ({ ...p, rightOpen: true }));
+                          void handleReviewWithGemini();
+                        }}
                         disabled={reviewBusy || !activeEntry.translatedText.trim()}
-                        className="rounded-lg border border-violet-500/40 bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-300 hover:bg-violet-500/20 disabled:opacity-40"
+                        className="qg-btn-ghost rounded-md px-2.5 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] disabled:opacity-40"
                       >
-                        {reviewBusy ? (isKa ? 'მოწმდება…' : 'Reviewing…') : (isKa ? 'შემოწმება' : 'Review')}
+                        {reviewBusy ? (isKa ? 'მოწმდება…' : 'Reviewing…') : (isKa ? 'შემოწმება' : 'Validate')}
                       </button>
                     )}
                     <button
+                      type="button"
                       onClick={() => {
                         onUpdateEntry(activeEntry.id, { status: 'verified' }, true);
                         onSaveToTm(activeEntry);
                         setSavedIndicator(true);
                         window.setTimeout(() => setSavedIndicator(false), 900);
                       }}
-                      className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#0B0F17] hover:bg-emerald-400"
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--qg-success)] px-2.5 py-1 text-[11px] font-semibold text-[#101119] hover:brightness-105"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       <span>{isKa ? 'დამტკიცება' : 'Approve'}</span>
                     </button>
-                    <select
-                      value={activeEntry.status}
-                      onChange={(e) => onUpdateEntry(activeEntry.id, { status: e.target.value as TranslationStatus }, true)}
-                      className="ml-auto rounded-lg border border-[#232F46] bg-[#0B0F17] px-2 py-1.5 text-xs text-slate-200"
-                    >
-                      {(Object.keys(STATUS_LABELS) as TranslationStatus[]).map((st) => (
-                        <option key={st} value={st}>{STATUS_LABELS[st][lang]}</option>
-                      ))}
-                    </select>
                   </div>
-
-                  {pendingFallback && (
-                    <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100">
-                      <div>
-                        {isKa
-                          ? `${pendingFallback.failedModel} ვერ გაეშვა: ${pendingFallback.error}. გსურთ გადართვა სარეზერვო მოდელზე (${pendingFallback.backupModel})?`
-                          : `${pendingFallback.failedModel} failed: ${pendingFallback.error}. Switch to backup model (${pendingFallback.backupModel})?`}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => {
-                            const pf = pendingFallback;
-                            setPendingFallback(null);
-                            if (pf.queueIds.length === 1) void handleLocalAiTranslate(pf.backupModel);
-                            else void handleStartBatch(pf.queueIds, pf.backupModel);
-                          }}
-                          className="rounded bg-[#38BDF8] px-2.5 py-1 text-[11px] font-semibold text-[#0B0F17]"
-                        >
-                          {isKa ? `გაგრძელება (${pendingFallback.backupModel})` : `Use ${pendingFallback.backupModel}`}
-                        </button>
-                        <button
-                          onClick={() => setPendingFallback(null)}
-                          className="rounded border border-[#2E3D5A] px-2.5 py-1 text-[11px] text-slate-200"
-                        >
-                          {isKa ? 'გაუქმება' : 'Cancel'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {aiErrorMsg && (
-                    <div className="flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] text-red-200">
-                      <span>{aiErrorMsg}</span>
-                      {onNavigate && (
-                        <button onClick={() => onNavigate('models')} className="shrink-0 font-semibold text-[#38BDF8] hover:underline">
-                          {isKa ? 'AI პარამეტრები →' : 'AI Settings →'}
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {aiStatusMsg && (
-                    <p className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-2.5 text-[11px] text-emerald-300">
-                      {aiStatusMsg}
-                    </p>
-                  )}
-
-                  {(sessionUsage.input > 0 || sessionUsage.output > 0) && (
-                    <div className="font-mono text-[10px] text-slate-500">
-                      API usage: {sessionUsage.input} in · {sessionUsage.output} out
-                      {sessionUsage.cached > 0 ? ` · ${sessionUsage.cached} cached` : ''} tokens
-                    </div>
-                  )}
-
-                  <input
-                    value={activeEntry.notes}
-                    onChange={(e) => onUpdateEntry(activeEntry.id, { notes: e.target.value })}
-                    onContextMenu={(ev) =>
-                      setContextMenu(
-                        buildContextMenuFromEvent(ev, {
-                          onApplyValue: (nextVal) => onUpdateEntry(activeEntry.id, { notes: nextVal }),
-                        }),
-                      )
-                    }
-                    placeholder={isKa ? 'მთარგმნელის შენიშვნა…' : 'Translator notes…'}
-                    className="w-full rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-200 focus:border-[#38BDF8] focus:outline-none"
-                  />
                 </div>
 
-                {/* Context Tabs */}
-                <div className="border-t border-[#212C42] pt-3">
-                  <div className="mb-3 flex items-center gap-1 rounded-lg border border-[#212C42] bg-[#0B0F17] p-1">
-                    {[
-                      { id: 'review', label: isKa ? 'შემოწმება' : 'Review' },
-                      { id: 'tm', label: 'TM' },
-                      { id: 'glossary', label: isKa ? 'ლექსიკონი' : 'Glossary' },
-                      { id: 'characters', label: isKa ? 'პერსონაჟი' : 'Speakers' },
-                      { id: 'history', label: isKa ? 'ისტორია' : 'History' },
-                    ].map((tab) => (
-                      <button
-                        key={tab.id}
-                        onClick={() => setContextTab(tab.id as typeof contextTab)}
-                        className={`flex-1 rounded-md py-1 text-[10px] font-medium whitespace-nowrap ${
-                          contextTab === tab.id ? 'bg-[#172033] text-white' : 'text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {tab.label}
-                        {tab.id === 'review' && activeEntry.reviewSuggestion?.hasIssue ? ' •' : ''}
-                      </button>
-                    ))}
+                {/* Navigation Footer */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--qg-border)] bg-[var(--qg-canvas)]/70 px-3.5 py-1 text-[10px]">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => jumpRelative(-1)}
+                      disabled={activeIndex <= 0}
+                      className="qg-btn-ghost inline-flex items-center gap-1 rounded px-2 py-0.5 disabled:opacity-35"
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                      <span>{isKa ? 'წინა' : 'Prev'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpRelative(1)}
+                      disabled={activeIndex < 0 || activeIndex >= filteredEntries.length - 1}
+                      className="qg-btn-ghost inline-flex items-center gap-1 rounded px-2 py-0.5 disabled:opacity-35"
+                    >
+                      <span>{isKa ? 'შემდეგი' : 'Next'}</span>
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpNextMatching((e) => e.status === 'untranslated' || !e.translatedText.trim())}
+                      className="qg-btn-ghost inline-flex items-center gap-1 rounded px-2 py-0.5"
+                    >
+                      <SkipForward className="h-3 w-3 text-[var(--qg-accent)]" />
+                      <span>{isKa ? 'შემდ. უთარგმ.' : 'Next Untranslated'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpNextMatching((e) => e.status === 'needs_review' || Boolean(e.reviewSuggestion?.hasIssue))}
+                      className="qg-btn-ghost hidden items-center gap-1 rounded px-2 py-0.5 sm:inline-flex"
+                    >
+                      <AlertTriangle className="h-3 w-3 text-[var(--qg-warning)]" />
+                      <span>{isKa ? 'შემდ. გადასახ.' : 'Next Review'}</span>
+                    </button>
                   </div>
+                  <div className="flex items-center gap-2.5 font-mono tabular-nums text-[var(--qg-text-muted)]">
+                    <span>
+                      {filteredEntries.length > 0 ? activeIndex + 1 : 0} / {filteredEntries.length}
+                    </span>
+                    <span className="text-[var(--qg-accent-soft)]">{entryPct}%</span>
+                  </div>
+                </div>
+                </div>
+              </>
+            )}
+          </div>
 
-                  {contextTab === 'review' && (
-                    <div className="space-y-3 text-xs">
-                      {!activeEntry.reviewSuggestion ? (
-                        <div className="space-y-2 rounded-lg border border-[#212C42] bg-[#0B0F17] p-3 text-slate-400">
-                          <p>
-                            {isKa
-                              ? 'გაუშვით Gemini-ის მეორე შემოწმება აზრის, ბუნებრიობის, გრამატიკის, პერსონაჟის ხმის და ცვლადების შესამოწმებლად.'
-                              : 'Run a second-pass Gemini review to check meaning, natural Georgian phrasing, grammar, character voice, glossary terms, and placeholders.'}
-                          </p>
-                          <button
-                            onClick={() => void handleReviewWithGemini()}
-                            disabled={reviewBusy || !activeEntry.translatedText.trim()}
-                            className="rounded-md bg-[#172033] px-3 py-1.5 text-[11px] font-medium text-[#38BDF8] hover:bg-[#1E2940] disabled:opacity-40"
-                          >
-                            {reviewBusy ? (isKa ? 'მოწმდება…' : 'Reviewing…') : (isKa ? 'შემოწმების გაშვება' : 'Run Quality Review')}
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5 rounded-lg border border-[#212C42] bg-[#0B0F17] p-3">
-                          <div className="flex items-center justify-between text-[10px] text-slate-400">
-                            <span className="font-mono">{activeEntry.reviewSuggestion.model}</span>
-                            <span className={activeEntry.reviewSuggestion.hasIssue ? 'text-amber-400' : 'text-emerald-400'}>
-                              {activeEntry.reviewSuggestion.hasIssue
-                                ? isKa ? 'გაუმჯობესების შეთავაზება' : 'Suggestion available'
-                                : isKa ? 'შენიშვნა არ არის' : 'No issues found'}
-                            </span>
-                          </div>
+          {/* AREA 3: Collapsible & Resizable Context / TM / Glossary / History / Gemini Inspector */}
+          {layoutPrefs.rightOpen && activeEntry && (
+            <>
+              <div
+                onPointerDown={(ev) => startPanelResize('right', ev)}
+                title={isKa ? 'გაათრიე ზომის შესაცვლელად' : 'Drag to resize'}
+                className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--qg-accent)]/50 lg:block"
+              />
+              <aside
+                style={{ width: layoutPrefs.rightWidth }}
+                className="hidden min-h-0 shrink-0 flex-col overflow-hidden border-l border-[var(--qg-border)] bg-[var(--qg-surface)] lg:flex"
+              >
+                {/* Right Panel Tab Strip */}
+                <div className="flex shrink-0 items-center gap-0.5 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] p-1.5">
+                  {(
+                    [
+                      { id: 'tm', label: 'TM', count: tmMatches.length },
+                      { id: 'context', label: isKa ? 'კონტ.' : 'Context', count: 0 },
+                      { id: 'glossary', label: isKa ? 'ლექს.' : 'Glossary', count: 0 },
+                      { id: 'history', label: isKa ? 'ისტ.' : 'History', count: activeEntry.history?.length ?? 0 },
+                      { id: 'gemini', label: 'Gemini', count: activeEntry.reviewSuggestion?.hasIssue ? 1 : 0 },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setContextTab(tab.id)}
+                      className={`flex-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                        contextTab === tab.id
+                          ? 'bg-[var(--qg-elevated)] text-[var(--qg-accent-soft)] shadow-[inset_0_0_0_1px_rgba(var(--qg-accent-rgb),0.3)]'
+                          : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)]/60 hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      {tab.label}
+                      {tab.count > 0 ? ` (${tab.count})` : ''}
+                    </button>
+                  ))}
+                </div>
 
-                          {activeEntry.reviewSuggestion.warnings.map((w, i) => (
-                            <div key={i} className="text-[11px] text-amber-200">• {w}</div>
-                          ))}
-                          {activeEntry.reviewSuggestion.suggestions.map((s, i) => (
-                            <div key={i} className="text-[11px] text-slate-300">→ {s}</div>
-                          ))}
-
-                          {activeEntry.reviewSuggestion.suggestedTranslation && (
-                            <div className="space-y-2 border-t border-[#212C42] pt-2">
-                              <div className="grid gap-2 text-[11px]">
-                                <div>
-                                  <div className="text-[10px] text-slate-500">{isKa ? 'ორიგინალი' : 'Original'}</div>
-                                  <div className="text-slate-300">{activeEntry.sourceText}</div>
-                                </div>
-                                <div>
-                                  <div className="text-[10px] text-slate-500">{isKa ? 'მიმდინარე' : 'Current'}</div>
-                                  <div className="text-slate-200">{activeEntry.translatedText}</div>
-                                </div>
-                                <div>
-                                  <div className="text-[10px] text-[#38BDF8]">{isKa ? 'შეთავაზება' : 'Suggested Improvement'}</div>
-                                  <div className="rounded border border-[#38BDF8]/30 bg-[#111724] p-2 text-white">
-                                    {activeEntry.reviewSuggestion.suggestedTranslation}
-                                  </div>
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 pt-1">
-                                <button
-                                  onClick={() => {
-                                    applyEditedText(
-                                      activeEntry,
-                                      activeEntry.reviewSuggestion!.suggestedTranslation!,
-                                      'gemini',
-                                    );
-                                    onUpdateEntry(activeEntry.id, { reviewSuggestion: undefined, status: 'verified' }, true);
-                                  }}
-                                  className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-[#0B0F17] hover:bg-emerald-400"
-                                >
-                                  {isKa ? 'მიღება' : 'Approve'}
-                                </button>
-                                <button
-                                  onClick={() => onUpdateEntry(activeEntry.id, { reviewSuggestion: undefined })}
-                                  className="rounded border border-[#2E3D5A] px-2.5 py-1 text-[11px] text-slate-300 hover:bg-[#172033]"
-                                >
-                                  {isKa ? 'უარყოფა' : 'Reject'}
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
+                <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                  {/* TM Tab */}
                   {contextTab === 'tm' && (
-                    <div className="space-y-2">
-                      {tmMatches.length === 0 ? (
-                        <p className="text-xs text-slate-500">
-                          {isKa ? 'თარგმანის მეხსიერებაში მსგავსი ჩანაწერი ჯერ არ არის.' : 'No translation memory matches yet.'}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onSaveToTm(activeEntry)}
+                          disabled={!activeEntry.translatedText.trim()}
+                          className="qg-btn-ghost inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-medium disabled:opacity-40"
+                        >
+                          <Bookmark className="h-3 w-3 text-[var(--qg-accent)]" />
+                          <span>{isKa ? 'TM-ში შენახვა' : 'Save to TM'}</span>
+                        </button>
+                        {onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('tm')}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--qg-accent-soft)] hover:underline"
+                          >
+                            <Database className="h-3 w-3" />
+                            <span>{isKa ? 'TM ცენტრი' : 'TM Hub'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {!tmSettings.enabled ? (
+                        <p className="rounded-lg border border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/8 p-3 text-[11px] text-[var(--qg-warning)]">
+                          {isKa
+                            ? 'თარგმანის მეხსიერება გამორთულია პარამეტრებში.'
+                            : 'Translation Memory is disabled in settings.'}
+                        </p>
+                      ) : tmMatches.length === 0 ? (
+                        <p className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3 text-xs text-[var(--qg-text-muted)]">
+                          {isKa
+                            ? 'თარგმანის მეხსიერებაში მსგავსი ჩანაწერი ჯერ არ არის.'
+                            : 'No translation memory matches for this string yet.'}
                         </p>
                       ) : (
-                        tmMatches.map((m) => (
-                          <div key={m.entry.id} className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-2.5 text-xs space-y-1">
-                            <div className="flex items-center justify-between text-[11px] text-slate-500">
-                              <span>{m.entry.projectName}</span>
-                              <span className="font-mono tabular-nums text-[#38BDF8]">{m.similarityPct}%</span>
+                        tmMatches.map((m) => {
+                          const isComparing = tmCompareId === m.entry.id;
+                          const approvalBadge =
+                            m.entry.approvalStatus === 'approved'
+                              ? { label: isKa ? 'დამტკიც.' : 'Approved', cls: 'text-[var(--qg-success)] bg-[var(--qg-success)]/12 border-[var(--qg-success)]/25' }
+                              : m.entry.approvalStatus === 'needs_review'
+                                ? { label: isKa ? 'გადასახ.' : 'Review', cls: 'text-[var(--qg-warning)] bg-[var(--qg-warning)]/12 border-[var(--qg-warning)]/25' }
+                                : m.entry.approvalStatus === 'rejected'
+                                  ? { label: isKa ? 'უარყ.' : 'Rejected', cls: 'text-[var(--qg-error)] bg-[var(--qg-error)]/12 border-[var(--qg-error)]/25' }
+                                  : { label: isKa ? 'დრაფტი' : 'Draft', cls: 'text-[var(--qg-text-muted)] bg-[var(--qg-secondary)] border-[var(--qg-border)]' };
+
+                          const matchLabel =
+                            m.matchType === 'exact'
+                              ? isKa ? 'ზუსტი' : 'Exact'
+                              : m.matchType === 'normalized'
+                                ? isKa ? 'ნორმ.' : 'Norm.'
+                                : m.matchType === 'contextual'
+                                  ? isKa ? 'კონტექსტ.' : 'Context'
+                                  : isKa ? 'მსგავსი' : 'Fuzzy';
+
+                          return (
+                            <div
+                              key={m.entry.id}
+                              className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5 text-xs transition-colors hover:border-[var(--qg-border-strong)]"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/15 px-1.5 py-0.5 font-mono font-semibold tabular-nums text-[var(--qg-accent-soft)]">
+                                    {m.similarityPct}%
+                                  </span>
+                                  <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-1.5 py-0.5 font-medium text-[var(--qg-text-secondary)]">
+                                    {matchLabel}
+                                  </span>
+                                  <span className={`rounded border px-1.5 py-0.5 font-medium ${approvalBadge.cls}`}>
+                                    {approvalBadge.label}
+                                  </span>
+                                </div>
+                                <span className="text-[var(--qg-text-muted)]">
+                                  {m.entry.scope === 'global' ? (isKa ? 'გლობ.' : 'Global') : m.entry.projectName}
+                                </span>
+                              </div>
+
+                              <div className="text-[11px] leading-relaxed text-[var(--qg-text-muted)]">{m.entry.sourceText}</div>
+                              <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 py-1.5 text-[12px] leading-relaxed text-[var(--qg-text)]">
+                                {m.entry.targetText}
+                              </div>
+
+                              {(m.entry.speaker || m.entry.contextCategory || (m.entry.reuseCount ?? 0) > 0) && (
+                                <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--qg-text-muted)]">
+                                  {m.entry.speaker && <span>{m.entry.speaker}</span>}
+                                  {m.entry.contextCategory && <span className="capitalize">{m.entry.contextCategory}</span>}
+                                  {(m.entry.reuseCount ?? 0) > 0 && (
+                                    <span className="font-mono tabular-nums text-[var(--qg-text-secondary)]">
+                                      ×{m.entry.reuseCount}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {m.glossaryConflicts && m.glossaryConflicts.length > 0 && (
+                                <div className="flex items-start gap-1.5 rounded-lg border border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/8 px-2 py-1.5 text-[10px] text-[var(--qg-warning)]">
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  <span>
+                                    {isKa ? 'გლოსარიუმის კონფლიქტი:' : 'Glossary conflict:'}{' '}
+                                    {m.glossaryConflicts.map((c) => `${c.sourceTerm} → ${c.expectedTarget}`).join(', ')}
+                                  </span>
+                                </div>
+                              )}
+
+                              {isComparing && (
+                                <div className="space-y-1 rounded-lg border border-[var(--qg-border-strong)] bg-[var(--qg-rail)] p-2 text-[11px]">
+                                  <div className="text-[10px] text-[var(--qg-text-muted)]">
+                                    {isKa ? 'მიმდინარე:' : 'Current:'}
+                                  </div>
+                                  <div className="text-[var(--qg-text-secondary)]">
+                                    {activeEntry.translatedText.trim() || (isKa ? '(ცარიელია)' : '(empty)')}
+                                  </div>
+                                  <div className="pt-1 text-[10px] text-[var(--qg-accent-soft)]">
+                                    {isKa ? 'TM ვარიანტი:' : 'TM suggestion:'}
+                                  </div>
+                                  <div className="text-[var(--qg-text)]">{m.entry.targetText}</div>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => applyTmSuggestion(m, 'replace')}
+                                    className="rounded-md bg-[var(--qg-accent)]/18 px-2 py-1 text-[10px] font-semibold text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/28"
+                                  >
+                                    {isKa ? 'ჩანაცვლება' : 'Apply'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => applyTmSuggestion(m, 'insert')}
+                                    className="qg-btn-ghost rounded-md px-2 py-1 text-[10px]"
+                                  >
+                                    {isKa ? 'ჩამატება' : 'Insert'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setTmCompareId(isComparing ? null : m.entry.id)}
+                                    className={`rounded-md border px-2 py-1 text-[10px] transition-colors ${
+                                      isComparing
+                                        ? 'border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/15 text-[var(--qg-accent-soft)]'
+                                        : 'border-[var(--qg-border)] text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]'
+                                    }`}
+                                  >
+                                    {isKa ? 'შედარება' : 'Compare'}
+                                  </button>
+                                </div>
+                                {onSaveTmEntries && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkTmInappropriate(m.entry.id)}
+                                    title={isKa ? 'შეუფერებლად მონიშვნა' : 'Mark Inappropriate'}
+                                    className="rounded p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-error)]/12 hover:text-[var(--qg-error)]"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            <div className="text-slate-400">{m.entry.sourceText}</div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-white">{m.entry.targetText}</span>
-                              <button
-                                onClick={() =>
-                                  onUpdateEntry(activeEntry.id, {
-                                    translatedText: m.entry.targetText,
-                                    status: 'needs_review',
-                                    translationSource: 'tm',
-                                  }, true)
-                                }
-                                className="shrink-0 text-[11px] text-[#38BDF8] hover:underline"
-                              >
-                                {isKa ? 'ჩასმა' : 'Apply'}
-                              </button>
-                            </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   )}
 
+                  {/* Context Tab (real entry metadata + adjacent lines + speaker profiles) */}
+                  {contextTab === 'context' && (
+                    <div className="space-y-3 text-xs">
+                      <div className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                          {isKa ? 'სტრიქონის კონტექსტი' : 'String Context'}
+                        </div>
+                        <div className="space-y-1.5 text-[11px]">
+                          <div className="flex justify-between gap-2">
+                            <span className="text-[var(--qg-text-muted)]">{isKa ? 'ფაილი' : 'File'}</span>
+                            <span className="truncate font-mono text-[10px] text-[var(--qg-text-secondary)]" title={activeEntry.filePath}>
+                              {activeEntry.filePath || '—'}
+                            </span>
+                          </div>
+                          {activeEntry.namespace && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-[var(--qg-text-muted)]">{isKa ? 'სივრცე' : 'Namespace'}</span>
+                              <span className="truncate font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                                {activeEntry.namespace}
+                              </span>
+                            </div>
+                          )}
+                          {activeEntry.sceneId && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-[var(--qg-text-muted)]">{isKa ? 'სცენა' : 'Scene'}</span>
+                              <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
+                                {activeEntry.sceneId}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between gap-2">
+                            <span className="text-[var(--qg-text-muted)]">{isKa ? 'მოსაუბრე' : 'Speaker'}</span>
+                            <span className="text-[var(--qg-text)]">{activeEntry.speaker || '—'}</span>
+                          </div>
+                        </div>
+
+                        {(activeEntry.previousLine || activeEntry.nextLine || activeEntry.contextNote) && (
+                          <div className="space-y-2 border-t border-[var(--qg-border)] pt-2">
+                            {activeEntry.previousLine && (
+                              <div>
+                                <div className="text-[10px] text-[var(--qg-text-muted)]">
+                                  {isKa ? 'წინა ხაზი' : 'Previous line'}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[var(--qg-text-secondary)]">
+                                  {activeEntry.previousLine}
+                                </div>
+                              </div>
+                            )}
+                            {activeEntry.nextLine && (
+                              <div>
+                                <div className="text-[10px] text-[var(--qg-text-muted)]">
+                                  {isKa ? 'შემდეგი ხაზი' : 'Next line'}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[var(--qg-text-secondary)]">
+                                  {activeEntry.nextLine}
+                                </div>
+                              </div>
+                            )}
+                            {activeEntry.contextNote && (
+                              <div>
+                                <div className="text-[10px] text-[var(--qg-accent-soft)]">
+                                  {isKa ? 'შენიშვნა' : 'Context note'}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[var(--qg-text)]">
+                                  {activeEntry.contextNote}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Character Profiles */}
+                      <div className="space-y-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                          {isKa ? 'პერსონაჟების პროფილები' : 'Speaker Profiles'}
+                        </div>
+                        {characters.map((ch) => (
+                          <div key={ch.id} className="space-y-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="flex items-center gap-1.5 font-semibold text-[var(--qg-text)]">
+                                <Users className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+                                {ch.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteCharacter(ch.id)}
+                                className="text-[var(--qg-text-muted)] hover:text-[var(--qg-error)]"
+                              >
+                                ×
+                              </button>
+                            </div>
+                            <div className="flex gap-1.5">
+                              <input
+                                value={ch.role}
+                                onChange={(e) => onUpdateCharacter(ch.id, { role: e.target.value })}
+                                placeholder={isKa ? 'როლი' : 'Role'}
+                                className="w-1/2 rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
+                              />
+                              <select
+                                value={ch.formality}
+                                onChange={(e) => onUpdateCharacter(ch.id, { formality: e.target.value as CharacterProfile['formality'] })}
+                                className="w-1/2 rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
+                              >
+                                <option value="casual">casual</option>
+                                <option value="formal">formal</option>
+                                <option value="mixed">mixed</option>
+                                <option value="archaic">archaic</option>
+                              </select>
+                            </div>
+                            <input
+                              value={ch.personality}
+                              onChange={(e) => onUpdateCharacter(ch.id, { personality: e.target.value })}
+                              placeholder={isKa ? 'ხასიათი' : 'Personality'}
+                              className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
+                            />
+                            <input
+                              value={ch.speechStyle}
+                              onChange={(e) => onUpdateCharacter(ch.id, { speechStyle: e.target.value })}
+                              placeholder={isKa ? 'მეტყველების სტილი' : 'Speech style'}
+                              className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
+                            />
+                            <input
+                              value={ch.relationships}
+                              onChange={(e) => onUpdateCharacter(ch.id, { relationships: e.target.value })}
+                              placeholder={isKa ? 'ურთიერთობები' : 'Relationships'}
+                              className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 py-0.5 text-[10px] text-[var(--qg-text-secondary)]"
+                            />
+                          </div>
+                        ))}
+                        <div className="space-y-1.5 rounded-lg border border-dashed border-[var(--qg-border)] p-2.5">
+                          <div className="flex gap-1.5">
+                            <input
+                              value={newCharName}
+                              onChange={(e) => setNewCharName(e.target.value)}
+                              placeholder={isKa ? 'სახელი' : 'Name'}
+                              className="w-1/2 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                            />
+                            <input
+                              value={newCharRole}
+                              onChange={(e) => setNewCharRole(e.target.value)}
+                              placeholder={isKa ? 'როლი' : 'Role'}
+                              className="w-1/2 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                            />
+                          </div>
+                          <div className="flex gap-1.5">
+                            <select
+                              value={newCharFormality}
+                              onChange={(e) => setNewCharFormality(e.target.value as CharacterProfile['formality'])}
+                              className="w-1/3 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                            >
+                              <option value="casual">casual</option>
+                              <option value="formal">formal</option>
+                              <option value="mixed">mixed</option>
+                              <option value="archaic">archaic</option>
+                            </select>
+                            <input
+                              value={newCharPersonality}
+                              onChange={(e) => setNewCharPersonality(e.target.value)}
+                              placeholder={isKa ? 'ხასიათი' : 'Personality'}
+                              className="w-2/3 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                            />
+                          </div>
+                          <input
+                            value={newCharStyle}
+                            onChange={(e) => setNewCharStyle(e.target.value)}
+                            placeholder={isKa ? 'მეტყველების სტილი…' : 'Speech style…'}
+                            className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                          />
+                          <input
+                            value={newCharRelations}
+                            onChange={(e) => setNewCharRelations(e.target.value)}
+                            placeholder={isKa ? 'ურთიერთობები…' : 'Relationships…'}
+                            className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-[11px] text-[var(--qg-text)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!newCharName.trim()) return;
+                              onAddCharacter({
+                                projectId: project.id,
+                                name: newCharName.trim(),
+                                gender: 'unknown',
+                                role: newCharRole.trim() || 'Character',
+                                personality: newCharPersonality.trim(),
+                                formality: newCharFormality,
+                                speechStyle: newCharStyle.trim(),
+                                commonExpressions: [],
+                                relationships: newCharRelations.trim(),
+                              });
+                              setNewCharName('');
+                              setNewCharRole('');
+                              setNewCharPersonality('');
+                              setNewCharStyle('');
+                              setNewCharRelations('');
+                            }}
+                            className="w-full rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
+                          >
+                            {isKa ? '+ პერსონაჟის დამატება' : '+ Add Character'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Glossary Tab */}
                   {contextTab === 'glossary' && (
                     <div className="space-y-2">
                       <div className="flex items-center justify-end gap-1.5">
-                        <input
-                          ref={glossaryImportRef}
-                          type="file"
-                          accept=".json,.csv"
-                          className="hidden"
-                          onChange={(e) => void handleImportGlossaryFile(e)}
-                        />
                         <button
+                          type="button"
                           onClick={() => glossaryImportRef.current?.click()}
-                          className="rounded border border-[#232F46] px-2 py-0.5 text-[10px] text-slate-300 hover:bg-[#172033]"
+                          className="qg-btn-ghost rounded px-2 py-0.5 text-[10px]"
                         >
                           {isKa ? 'იმპორტი' : 'Import'}
                         </button>
                         <button
+                          type="button"
                           onClick={() =>
                             triggerFileDownload(
                               `${project.name.replace(/\s+/g, '_')}_glossary.json`,
@@ -2012,20 +3796,30 @@ export function TranslationWorkspaceView({
                             )
                           }
                           disabled={glossary.length === 0}
-                          className="rounded border border-[#232F46] px-2 py-0.5 text-[10px] text-slate-300 hover:bg-[#172033] disabled:opacity-40"
+                          className="qg-btn-ghost rounded px-2 py-0.5 text-[10px] disabled:opacity-40"
                         >
                           {isKa ? 'ექსპორტი' : 'Export'}
                         </button>
                       </div>
                       {glossary.map((term) => (
-                        <div key={term.id} className="flex items-center justify-between rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-2 text-xs">
-                          <div>
-                            <span className="text-slate-200">{term.sourceTerm}</span> →{' '}
-                            <span className="text-[#38BDF8]">{term.targetTerm}</span>
-                          </div>
+                        <div
+                          key={term.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-xs"
+                        >
                           <button
+                            type="button"
+                            onClick={() => insertTokenOrTerm(term.targetTerm)}
+                            title={isKa ? 'დააჭირე თარგმანში ჩასასმელად' : 'Click to insert into editor'}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <span className="text-[var(--qg-text-secondary)]">{term.sourceTerm}</span>{' '}
+                            <span className="text-[var(--qg-text-muted)]">→</span>{' '}
+                            <span className="font-medium text-[var(--qg-accent-soft)]">{term.targetTerm}</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => onDeleteGlossaryTerm(term.id)}
-                            className="text-[11px] text-slate-500 hover:text-red-400"
+                            className="text-[11px] text-[var(--qg-text-muted)] hover:text-[var(--qg-error)]"
                           >
                             ×
                           </button>
@@ -2037,16 +3831,17 @@ export function TranslationWorkspaceView({
                           onChange={(e) => setNewSourceTerm(e.target.value)}
                           onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                           placeholder="EN"
-                          className="w-1/2 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white"
+                          className="w-1/2 rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-xs text-[var(--qg-text)]"
                         />
                         <input
                           value={newTargetTerm}
                           onChange={(e) => setNewTargetTerm(e.target.value)}
                           onContextMenu={(ev) => setContextMenu(buildContextMenuFromEvent(ev))}
                           placeholder="ქართული"
-                          className="w-1/2 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-xs text-white"
+                          className="w-1/2 rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-1 text-xs text-[var(--qg-text)]"
                         />
                         <button
+                          type="button"
                           onClick={() => {
                             if (!newSourceTerm.trim() || !newTargetTerm.trim()) return;
                             onAddGlossaryTerm({
@@ -2060,7 +3855,7 @@ export function TranslationWorkspaceView({
                             setNewSourceTerm('');
                             setNewTargetTerm('');
                           }}
-                          className="rounded bg-[#38BDF8] px-2.5 py-1 text-xs font-semibold text-[#0B0F17]"
+                          className="qg-btn-primary rounded-md px-2.5 py-1 text-xs"
                         >
                           <BookOpen className="h-3.5 w-3.5" />
                         </button>
@@ -2068,162 +3863,220 @@ export function TranslationWorkspaceView({
                     </div>
                   )}
 
-                  {contextTab === 'characters' && (
-                    <div className="space-y-2">
-                      {characters.map((ch) => (
-                        <div key={ch.id} className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-2.5 text-xs space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="flex items-center gap-1.5 font-semibold text-white">
-                              <Users className="h-3.5 w-3.5 text-[#38BDF8]" />
-                              {ch.name}
-                            </span>
-                            <button onClick={() => onDeleteCharacter(ch.id)} className="text-slate-500 hover:text-red-400">×</button>
-                          </div>
-                          <div className="flex gap-1.5">
-                            <input
-                              value={ch.role}
-                              onChange={(e) => onUpdateCharacter(ch.id, { role: e.target.value })}
-                              placeholder={isKa ? 'როლი' : 'Role'}
-                              className="w-1/2 rounded border border-[#232F46] bg-[#111724] px-2 py-0.5 text-[10px] text-slate-200"
-                            />
-                            <select
-                              value={ch.formality}
-                              onChange={(e) => onUpdateCharacter(ch.id, { formality: e.target.value as CharacterProfile['formality'] })}
-                              className="w-1/2 rounded border border-[#232F46] bg-[#111724] px-1.5 py-0.5 text-[10px] text-slate-200"
-                            >
-                              <option value="casual">casual</option>
-                              <option value="formal">formal</option>
-                              <option value="mixed">mixed</option>
-                              <option value="archaic">archaic</option>
-                            </select>
-                          </div>
-                          <input
-                            value={ch.personality}
-                            onChange={(e) => onUpdateCharacter(ch.id, { personality: e.target.value })}
-                            placeholder={isKa ? 'ხასიათი (მაგ: სარკასტული, უხეში)' : 'Personality (e.g. sarcastic, blunt)'}
-                            className="w-full rounded border border-[#232F46] bg-[#111724] px-2 py-0.5 text-[10px] text-slate-200"
-                          />
-                          <input
-                            value={ch.speechStyle}
-                            onChange={(e) => onUpdateCharacter(ch.id, { speechStyle: e.target.value })}
-                            placeholder={isKa ? 'მეტყველების სტილი' : 'Speech style / tone'}
-                            className="w-full rounded border border-[#232F46] bg-[#111724] px-2 py-0.5 text-[10px] text-slate-200"
-                          />
-                          <input
-                            value={ch.relationships}
-                            onChange={(e) => onUpdateCharacter(ch.id, { relationships: e.target.value })}
-                            placeholder={isKa ? 'ურთიერთობები' : 'Relationships'}
-                            className="w-full rounded border border-[#232F46] bg-[#111724] px-2 py-0.5 text-[10px] text-slate-200"
-                          />
-                        </div>
-                      ))}
-                      <div className="space-y-1.5 border-t border-[#212C42] pt-2">
-                        <div className="flex gap-1.5">
-                          <input
-                            value={newCharName}
-                            onChange={(e) => setNewCharName(e.target.value)}
-                            placeholder={isKa ? 'სახელი' : 'Name'}
-                            className="w-1/2 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                          />
-                          <input
-                            value={newCharRole}
-                            onChange={(e) => setNewCharRole(e.target.value)}
-                            placeholder={isKa ? 'როლი' : 'Role'}
-                            className="w-1/2 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                          />
-                        </div>
-                        <div className="flex gap-1.5">
-                          <select
-                            value={newCharFormality}
-                            onChange={(e) => setNewCharFormality(e.target.value as CharacterProfile['formality'])}
-                            className="w-1/3 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                          >
-                            <option value="casual">casual</option>
-                            <option value="formal">formal</option>
-                            <option value="mixed">mixed</option>
-                            <option value="archaic">archaic</option>
-                          </select>
-                          <input
-                            value={newCharPersonality}
-                            onChange={(e) => setNewCharPersonality(e.target.value)}
-                            placeholder={isKa ? 'ხასიათი' : 'Personality'}
-                            className="w-2/3 rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                          />
-                        </div>
-                        <input
-                          value={newCharStyle}
-                          onChange={(e) => setNewCharStyle(e.target.value)}
-                          placeholder={isKa ? 'მეტყველების სტილი…' : 'Speech style / tone…'}
-                          className="w-full rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                        />
-                        <input
-                          value={newCharRelations}
-                          onChange={(e) => setNewCharRelations(e.target.value)}
-                          placeholder={isKa ? 'ურთიერთობები…' : 'Relationships…'}
-                          className="w-full rounded border border-[#232F46] bg-[#0B0F17] px-2 py-1 text-[11px] text-white"
-                        />
-                        <button
-                          onClick={() => {
-                            if (!newCharName.trim()) return;
-                            onAddCharacter({
-                              projectId: project.id,
-                              name: newCharName.trim(),
-                              gender: 'unknown',
-                              role: newCharRole.trim() || 'Character',
-                              personality: newCharPersonality.trim(),
-                              formality: newCharFormality,
-                              speechStyle: newCharStyle.trim(),
-                              commonExpressions: [],
-                              relationships: newCharRelations.trim(),
-                            });
-                            setNewCharName('');
-                            setNewCharRole('');
-                            setNewCharPersonality('');
-                            setNewCharStyle('');
-                            setNewCharRelations('');
-                          }}
-                          className="w-full rounded bg-[#172033] py-1 text-[11px] font-medium text-[#38BDF8] hover:bg-[#1C273D]"
-                        >
-                          {isKa ? '+ პერსონაჟის დამატება' : '+ Add Character'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
+                  {/* History Tab */}
                   {contextTab === 'history' && (
                     <div className="space-y-2">
                       {!activeEntry.history?.length ? (
-                        <p className="text-xs text-slate-500">
+                        <p className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3 text-xs text-[var(--qg-text-muted)]">
                           {isKa ? 'ამ სტრიქონს ჯერ არ აქვს რედაქტირების ისტორია.' : 'No edit history recorded yet.'}
                         </p>
                       ) : (
                         activeEntry.history.slice().reverse().map((rev, idx) => (
-                          <div key={idx} className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-2.5 text-xs space-y-1">
-                            <div className="flex items-center justify-between text-[10px] text-slate-500">
+                          <div
+                            key={idx}
+                            className="space-y-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5 text-xs"
+                          >
+                            <div className="flex items-center justify-between text-[10px] text-[var(--qg-text-muted)]">
                               <span className="flex items-center gap-1">
                                 <History className="h-3 w-3" />
                                 {new Date(rev.timestamp).toLocaleString()}
                               </span>
                               <button
+                                type="button"
                                 onClick={() => onUpdateEntry(activeEntry.id, { translatedText: rev.text, status: rev.status }, false)}
-                                className="flex items-center gap-1 text-[#38BDF8] hover:underline"
+                                className="flex items-center gap-1 font-medium text-[var(--qg-accent-soft)] hover:underline"
                               >
                                 <RotateCcw className="h-3 w-3" />
                                 {isKa ? 'დაბრუნება' : 'Revert'}
                               </button>
                             </div>
-                            <div className="text-slate-200">{rev.text || '(empty)'}</div>
+                            <div className="text-[var(--qg-text)]">{rev.text || '(empty)'}</div>
                           </div>
                         ))
                       )}
                     </div>
                   )}
+
+                  {/* Gemini AI & Review Tab */}
+                  {contextTab === 'gemini' && (
+                    <div className="space-y-3 text-xs">
+                      <div className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5 font-semibold text-[var(--qg-text)]">
+                            <Sparkles className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+                            <span>{settings.aiProvider === 'gemini' ? 'Google Gemini' : isKa ? 'ლოკალური AI' : 'Local AI'}</span>
+                          </span>
+                          <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
+                            {activeGeminiModel}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleLocalAiTranslate()}
+                            disabled={aiBusy || translationMode === 'manual'}
+                            className="qg-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] disabled:opacity-40"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>{aiBusy ? (isKa ? 'ითარგმნება…' : 'Translating…') : (isKa ? 'თარგმნა' : 'Translate')}</span>
+                          </button>
+                          {settings.aiProvider === 'gemini' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleReviewWithGemini()}
+                              disabled={reviewBusy || !activeEntry.translatedText.trim()}
+                              className="qg-btn-ghost flex-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-40"
+                            >
+                              {reviewBusy ? (isKa ? 'მოწმდება…' : 'Reviewing…') : (isKa ? 'შემოწმება' : 'Review')}
+                            </button>
+                          )}
+                        </div>
+                        {onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('models')}
+                            className="text-[10px] font-medium text-[var(--qg-accent-soft)] hover:underline"
+                          >
+                            {isKa ? 'მოდელებისა და პარამეტრების მართვა →' : 'Configure models & fallbacks →'}
+                          </button>
+                        )}
+                      </div>
+
+                      {!activeEntry.reviewSuggestion ? (
+                        <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3 text-[11px] text-[var(--qg-text-muted)]">
+                          {isKa
+                            ? 'გაუშვით Gemini-ის მეორე შემოწმება აზრის, ბუნებრიობის, გრამატიკის, პერსონაჟის ხმის და ცვლადების შესამოწმებლად.'
+                            : 'Run a second-pass Gemini review to verify meaning, natural Georgian phrasing, grammar, character voice, glossary terms, and placeholders.'}
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
+                          <div className="flex items-center justify-between text-[10px] text-[var(--qg-text-muted)]">
+                            <span className="font-mono">{activeEntry.reviewSuggestion.model}</span>
+                            <span className={activeEntry.reviewSuggestion.hasIssue ? 'text-[var(--qg-warning)]' : 'text-[var(--qg-success)]'}>
+                              {activeEntry.reviewSuggestion.hasIssue
+                                ? isKa ? 'გაუმჯობესების შეთავაზება' : 'Suggestion available'
+                                : isKa ? 'შენიშვნა არ არის' : 'No issues found'}
+                            </span>
+                          </div>
+                          {activeEntry.reviewSuggestion.warnings.map((w, i) => (
+                            <div key={i} className="text-[11px] text-[var(--qg-warning)]">• {w}</div>
+                          ))}
+                          {activeEntry.reviewSuggestion.suggestions.map((s, i) => (
+                            <div key={i} className="text-[11px] text-[var(--qg-text-secondary)]">→ {s}</div>
+                          ))}
+                          {activeEntry.reviewSuggestion.suggestedTranslation && (
+                            <div className="space-y-2 border-t border-[var(--qg-border)] pt-2">
+                              <div className="text-[10px] font-medium text-[var(--qg-accent-soft)]">
+                                {isKa ? 'შეთავაზება' : 'Suggested Improvement'}
+                              </div>
+                              <div className="rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-surface)] p-2 text-[var(--qg-text)]">
+                                {activeEntry.reviewSuggestion.suggestedTranslation}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyEditedText(
+                                      activeEntry,
+                                      activeEntry.reviewSuggestion!.suggestedTranslation!,
+                                      'gemini',
+                                    );
+                                    onUpdateEntry(activeEntry.id, { reviewSuggestion: undefined, status: 'verified' }, true);
+                                  }}
+                                  className="rounded-md bg-[var(--qg-success)] px-2.5 py-1 text-[11px] font-semibold text-[#101119] hover:brightness-105"
+                                >
+                                  {isKa ? 'მიღება' : 'Approve'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateEntry(activeEntry.id, { reviewSuggestion: undefined })}
+                                  className="qg-btn-ghost rounded-md px-2.5 py-1 text-[11px]"
+                                >
+                                  {isKa ? 'უარყოფა' : 'Reject'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(sessionUsage.input > 0 || sessionUsage.output > 0) && (
+                        <div className="space-y-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5 font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                          <div className="font-sans text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-secondary)]">
+                            {isKa ? 'სესიის სტატისტიკა' : 'Session Metrics'}
+                          </div>
+                          <div>
+                            {sessionUsage.activeModel ? `${sessionUsage.activeModel} · ` : ''}
+                            {sessionUsage.stringsPerSec > 0 ? `${sessionUsage.stringsPerSec} str/s` : ''}
+                          </div>
+                          <div>
+                            {sessionUsage.requests} req · {sessionUsage.input} in · {sessionUsage.output} out
+                          </div>
+                          {(sessionUsage.cached > 0 || sessionUsage.dedupSaved > 0 || sessionUsage.fallbackCount > 0) && (
+                            <div>
+                              {sessionUsage.cached > 0 ? `${sessionUsage.cached} cached ` : ''}
+                              {sessionUsage.dedupSaved > 0 ? `${sessionUsage.dedupSaved} dedup ` : ''}
+                              {sessionUsage.fallbackCount > 0 ? `${sessionUsage.fallbackCount} fallback` : ''}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </>
-            )}
-          </div>
+              </aside>
+            </>
+          )}
         </div>
       )}
+
+      {/* Always-mounted hidden file inputs for unified Exp/Imp modal */}
+      <input ref={fileInputRef} type="file" accept=".csv" className="hidden" onChange={(e) => void handleImportCsv(e)} />
+      <input
+        ref={glossaryImportRef}
+        type="file"
+        accept=".json,.csv"
+        className="hidden"
+        onChange={(e) => void handleImportGlossaryFile(e)}
+      />
+
+      <ExpImpModal
+        open={expImpOpen}
+        lang={lang}
+        projectName={project.name}
+        entryCount={entries.length}
+        glossaryCount={glossary.length}
+        onClose={() => setExpImpOpen(false)}
+        onExportCsv={() =>
+          triggerFileDownload(
+            `${project.name.replace(/\s+/g, '_')}_ka.csv`,
+            exportTranslationsToCsv(entries),
+            'text/csv;charset=utf-8',
+          )
+        }
+        onExportPo={() =>
+          triggerFileDownload(
+            `${project.name.replace(/\s+/g, '_')}_ka.po`,
+            exportTranslationsToPo(entries, project.name),
+          )
+        }
+        onExportBundle={() =>
+          triggerFileDownload(
+            `${project.name.replace(/\s+/g, '_')}.qartuproj.json`,
+            exportProjectBundle(project, entries, glossary),
+            'application/json',
+          )
+        }
+        onExportGlossary={() =>
+          triggerFileDownload(
+            `${project.name.replace(/\s+/g, '_')}_glossary.json`,
+            JSON.stringify(glossary, null, 2),
+            'application/json',
+          )
+        }
+        onTriggerImportCsv={() => fileInputRef.current?.click()}
+        onTriggerImportGlossary={() => glossaryImportRef.current?.click()}
+      />
 
       <EditorContextMenu
         lang={lang}

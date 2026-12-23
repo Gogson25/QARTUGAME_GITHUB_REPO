@@ -86,7 +86,7 @@ export function WorkflowGuideBar({
   const activeStep = steps.find((s) => s.id === currentSection) ?? steps.find((s) => !s.done) ?? steps[0];
 
   return (
-    <div className="border-b border-[#212C42] bg-[#0E131F]/95 px-5 py-2.5">
+    <div className="border-b border-[var(--qg-border)] bg-[var(--qg-canvas)]/95 px-5 py-2.5">
       <div className="mx-auto flex max-w-[1380px] flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -98,10 +98,10 @@ export function WorkflowGuideBar({
                     onClick={() => onNavigate(step.id)}
                     className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       isCurrent
-                        ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#38BDF8]'
+                        ? 'border-[var(--qg-accent)]/60 bg-[var(--qg-accent)]/15 text-[var(--qg-accent)]'
                         : step.done
                           ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                          : 'border-[#212C42] bg-[#111724] text-slate-400 hover:border-[#2E3D5A] hover:text-slate-200'
+                          : 'border-[var(--qg-border)] bg-[var(--qg-rail)] text-slate-400 hover:border-[var(--qg-border-strong)] hover:text-slate-200'
                     }`}
                   >
                     {step.done ? (
@@ -119,7 +119,7 @@ export function WorkflowGuideBar({
 
           <button
             onClick={onSwitchToAdvanced}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#212C42] px-2 py-1 text-[11px] text-slate-400 hover:bg-[#172033] hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--qg-border)] px-2 py-1 text-[11px] text-slate-400 hover:bg-[var(--qg-surface)] hover:text-white"
             title={isKa ? 'გამოცდილ რეჟიმზე გადასვლა' : 'Hide beginner workflow guide'}
           >
             <SlidersHorizontal className="h-3 w-3" />

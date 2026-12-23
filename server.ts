@@ -49,7 +49,7 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -92,6 +92,7 @@ async function startServer() {
   app.post('/api/gemini/translate', async (req, res) => {
     const body = (req.body ?? {}) as {
       jobId?: unknown;
+      parentJobId?: unknown;
       model?: unknown;
       fallbackModels?: unknown;
       thinkingLevel?: unknown;
@@ -138,6 +139,7 @@ async function startServer() {
 
     const result = await translateBatchWithGemini(getServerGeminiKey(), {
       jobId: typeof body.jobId === 'string' ? body.jobId : undefined,
+      parentJobId: typeof body.parentJobId === 'string' ? body.parentJobId : undefined,
       model,
       fallbackModels,
       thinkingLevel,

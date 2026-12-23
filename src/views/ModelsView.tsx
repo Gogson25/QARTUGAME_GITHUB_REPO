@@ -373,12 +373,12 @@ export function ModelsView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 rounded-lg border border-[#212C42] bg-[#0E131F] p-1">
+        <div className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-1">
           <button
             onClick={() => setActiveTab('gemini')}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'gemini'
-                ? 'bg-[#38BDF8] text-[#0B0F17]'
+                ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
@@ -392,7 +392,7 @@ export function ModelsView({
             }}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'ollama'
-                ? 'bg-[#172033] text-white'
+                ? 'bg-[var(--qg-surface)] text-white'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -406,7 +406,7 @@ export function ModelsView({
         <div className="space-y-6">
           {/* Connection Status & Active Policy */}
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+            <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">
                   {isKa ? 'Gemini კავშირის სტატუსი' : 'Gemini Connection Status'}
@@ -414,7 +414,7 @@ export function ModelsView({
                 <button
                   onClick={() => void refreshGemini()}
                   disabled={geminiLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3 py-1 text-[11px] text-slate-200 hover:bg-[#172033] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-1 text-[11px] text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3 w-3 ${geminiLoading ? 'animate-spin' : ''}`} />
                   <span>{isKa ? 'მოდელების შემოწმება' : 'Check Live Models'}</span>
@@ -441,18 +441,18 @@ export function ModelsView({
                   </span>
                 )}
               </div>
-              <div className="flex items-start gap-2 rounded-lg border border-[#1E2A42] bg-[#0B0F17] p-3 text-[11px] leading-relaxed text-slate-400">
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--qg-elevated)] bg-[var(--qg-canvas)] p-3 text-[11px] leading-relaxed text-slate-400">
                 <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 <span>{isKa ? GEMINI_PRIVACY_NOTICE_KA : GEMINI_PRIVACY_NOTICE_EN}</span>
               </div>
             </div>
 
-            <div className="space-y-3 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+            <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white">
                   {isKa ? 'არჩეული მოდელი და უსაფრთხო გადართვა' : 'Active Model & Fallback Policy'}
                 </span>
-                <span className="font-mono text-[11px] text-[#38BDF8]">
+                <span className="font-mono text-[11px] text-[var(--qg-accent)]">
                   {settings.aiProvider === 'gemini' ? settings.geminiModelId : `${settings.aiProvider} active`}
                 </span>
               </div>
@@ -466,7 +466,7 @@ export function ModelsView({
                     onChange={(e) =>
                       onUpdateSettings({ geminiFallbackPolicy: e.target.value as GeminiFallbackPolicy })
                     }
-                    className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
                   >
                     <option value="ask">{isKa ? 'მკითხე გადართვამდე' : 'Ask before switching'}</option>
                     <option value="stop">{isKa ? 'გაჩერდი შეცდომაზე' : 'Stop on error'}</option>
@@ -482,37 +482,52 @@ export function ModelsView({
                   <select
                     value={settings.geminiBackupModelId}
                     onChange={(e) => onUpdateSettings({ geminiBackupModelId: e.target.value })}
-                    className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
                   >
-                    <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                    <option value="gemini-helium">gemini-helium</option>
-                    <option value="gemini-4-argon">gemini-4-argon</option>
-                    {selectableBackupModels
-                      .filter((m) => !candidateIds.has(m.id))
-                      .map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id}
-                        </option>
-                      ))}
+                    {selectableBackupModels.length > 0 && (
+                      <optgroup label={isKa ? 'ხელმისაწვდომი მოდელები' : 'Available on your API key'}>
+                        {selectableBackupModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName || m.id} ({m.id})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={isKa ? 'კატალოგი' : 'Catalog'}>
+                      {primaryCandidates
+                        .filter((m) => !selectableBackupModels.some((s) => s.id === m.id))
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName || m.id} ({m.id})
+                          </option>
+                        ))}
+                      {primaryCandidates.length === 0 && (
+                        <>
+                          <option value="gemini-3.8-flash">Gemini 3.8 Flash (gemini-3.8-flash)</option>
+                          <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (gemini-3.5-flash-lite)</option>
+                          <option value="gemini-helium">Gemini Helium (gemini-helium)</option>
+                          <option value="gemini-4-argon">Gemini 4 Argon (gemini-4-argon)</option>
+                        </>
+                      )}
+                    </optgroup>
                   </select>
                 </div>
               </div>
 
               {/* Ordered Auto-Fallback Priority List */}
-              <div className="space-y-1.5 rounded-lg border border-[#1E2A42] bg-[#0B0F17] p-3">
+              <div className="space-y-1.5 rounded-lg border border-[var(--qg-elevated)] bg-[var(--qg-canvas)] p-3">
                 <div className="text-[11px] font-medium text-slate-300">
                   {isKa ? 'ავტომატური გადართვის პრიორიტეტული რიგი' : 'Auto-Fallback Priority Sequence'}
                 </div>
                 <div className="space-y-1">
                   {fallbackQueue.map((item, idx) => (
-                    <div key={item.id} className="flex items-center justify-between gap-2 rounded bg-[#111724] px-2.5 py-1 text-xs">
+                    <div key={item.id} className="flex items-center justify-between gap-2 rounded bg-[var(--qg-rail)] px-2.5 py-1 text-xs">
                       <label className="flex cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
                           checked={item.enabled}
                           onChange={() => togglePriorityEnabled(idx)}
-                          className="h-3.5 w-3.5 accent-[#38BDF8]"
+                          className="h-3.5 w-3.5 accent-[var(--qg-accent)]"
                         />
                         <span className="font-mono text-[11px] text-slate-500">#{idx + 1}</span>
                         <span className={`font-mono text-xs ${item.enabled ? 'text-white' : 'text-slate-500 line-through'}`}>
@@ -524,7 +539,7 @@ export function ModelsView({
                           type="button"
                           onClick={() => movePriority(idx, -1)}
                           disabled={idx === 0}
-                          className="rounded border border-[#232F46] p-1 text-slate-300 hover:bg-[#172033] disabled:opacity-30"
+                          className="rounded border border-[var(--qg-border)] p-1 text-slate-300 hover:bg-[var(--qg-surface)] disabled:opacity-30"
                           aria-label={`Move ${item.id} up`}
                         >
                           <ArrowUp className="h-3 w-3" />
@@ -533,7 +548,7 @@ export function ModelsView({
                           type="button"
                           onClick={() => movePriority(idx, 1)}
                           disabled={idx === fallbackQueue.length - 1}
-                          className="rounded border border-[#232F46] p-1 text-slate-300 hover:bg-[#172033] disabled:opacity-30"
+                          className="rounded border border-[var(--qg-border)] p-1 text-slate-300 hover:bg-[var(--qg-surface)] disabled:opacity-30"
                           aria-label={`Move ${item.id} down`}
                         >
                           <ArrowDown className="h-3 w-3" />
@@ -560,20 +575,20 @@ export function ModelsView({
           )}
 
           {/* Candidate Gemini Models */}
-          <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#212C42] bg-[#0E131F] px-5 py-3">
+          <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-5 py-3">
               <span className="text-xs font-semibold text-slate-200">
                 {isKa ? 'რეკომენდებული Gemini მოდელები (რეალური შემოწმება)' : 'Candidate Gemini Models (Live Availability)'}
               </span>
               {geminiLoading && (
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#38BDF8]">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--qg-accent)]">
                   <Loader2 className="h-3 w-3 animate-spin" />
                   <span>{isKa ? 'მოწმდება…' : 'Probing API…'}</span>
                 </span>
               )}
             </div>
 
-            <div className="divide-y divide-[#1A2336]">
+            <div className="divide-y divide-[var(--qg-elevated)]">
               {primaryCandidates.length === 0 && !geminiLoading && (
                 <div className="px-5 py-6 text-xs text-slate-400">
                   {isKa
@@ -628,7 +643,7 @@ export function ModelsView({
                         <button
                           onClick={() => void handleTestGeminiModel(model.id)}
                           disabled={!model.available || isTesting}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#2E3D5A] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-40"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                         >
                           {isTesting ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -648,8 +663,8 @@ export function ModelsView({
                           disabled={!model.available}
                           className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
                             isSelected
-                              ? 'bg-[#38BDF8] text-[#0B0F17]'
-                              : 'bg-[#172033] text-slate-200 hover:bg-[#38BDF8] hover:text-[#0B0F17]'
+                              ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
+                              : 'bg-[var(--qg-surface)] text-slate-200 hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]'
                           }`}
                         >
                           {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : (isKa ? 'არჩევა' : 'Select')}
@@ -694,20 +709,20 @@ export function ModelsView({
 
           {/* Extra live models returned by the API */}
           {extraLiveModels.length > 0 && (
-            <div className="rounded-xl border border-[#212C42] bg-[#111724]">
+            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
               <button
                 onClick={() => setShowAllLiveModels((v) => !v)}
-                className="flex w-full items-center justify-between px-5 py-3 text-left text-xs font-medium text-slate-300 hover:bg-[#172033]/50"
+                className="flex w-full items-center justify-between px-5 py-3 text-left text-xs font-medium text-slate-300 hover:bg-[var(--qg-surface)]/50"
               >
                 <span>
                   {isKa
                     ? `ანგარიშზე ხელმისაწვდომი სხვა Gemini მოდელები (${extraLiveModels.length})`
                     : `Additional Live Gemini Models on This Account (${extraLiveModels.length})`}
                 </span>
-                <span className="text-[#38BDF8]">{showAllLiveModels ? (isKa ? 'დამალვა' : 'Hide') : (isKa ? 'ჩვენება' : 'Show')}</span>
+                <span className="text-[var(--qg-accent)]">{showAllLiveModels ? (isKa ? 'დამალვა' : 'Hide') : (isKa ? 'ჩვენება' : 'Show')}</span>
               </button>
               {showAllLiveModels && (
-                <div className="divide-y divide-[#1A2336] border-t border-[#212C42]">
+                <div className="divide-y divide-[var(--qg-elevated)] border-t border-[var(--qg-border)]">
                   {extraLiveModels.map((m) => {
                     const isSelected = settings.aiProvider === 'gemini' && settings.geminiModelId === m.id;
                     return (
@@ -725,7 +740,7 @@ export function ModelsView({
                             })
                           }
                           className={`rounded px-2.5 py-1 text-[11px] font-medium ${
-                            isSelected ? 'bg-[#38BDF8] text-[#0B0F17]' : 'border border-[#2E3D5A] text-slate-200 hover:bg-[#172033]'
+                            isSelected ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'border border-[var(--qg-border)] text-slate-200 hover:bg-[var(--qg-surface)]'
                           }`}
                         >
                           {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : (isKa ? 'არჩევა' : 'Select')}
@@ -742,7 +757,7 @@ export function ModelsView({
 
       {activeTab === 'ollama' && (
         <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#212C42] bg-[#111724] px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-4">
             <p className="text-xs text-slate-400">
               {isKa
                 ? 'Ollama არის არასავალდებულო ლოკალური ოფლაინ ალტერნატივა. მთავარი თარგმნისთვის რეკომენდებულია Google Gemini.'
@@ -751,7 +766,7 @@ export function ModelsView({
             <button
               onClick={() => void checkOllama()}
               disabled={checking}
-              className="flex items-center gap-2 rounded-lg border border-[#2E3D5A] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-50"
+              className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
               <span>{isKa ? 'Ollama-ს შემოწმება' : 'Check Ollama'}</span>
@@ -759,7 +774,7 @@ export function ModelsView({
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-2 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+            <div className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white">Ollama Service (Optional)</span>
                 <span className={`text-xs font-medium ${status?.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
@@ -773,7 +788,7 @@ export function ModelsView({
               <input
                 value={settings.aiEndpoint}
                 onChange={(e) => onUpdateSettings({ aiEndpoint: e.target.value })}
-                className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-1.5 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 font-mono text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
               />
               {status?.cliVersion && (
                 <p className="font-mono text-[11px] text-slate-400">CLI: {status.cliVersion}</p>
@@ -781,9 +796,9 @@ export function ModelsView({
               {status?.error && <p className="text-[11px] text-amber-300">{status.error}</p>}
             </div>
 
-            <div className="space-y-2 rounded-xl border border-[#212C42] bg-[#111724] p-5">
+            <div className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Cpu className="h-4 w-4 text-[#38BDF8]" />
+                <Cpu className="h-4 w-4 text-[var(--qg-accent)]" />
                 <span>{isKa ? 'სისტემის რესურსები' : 'Detected Hardware'}</span>
               </div>
               {hardware?.detected ? (
@@ -807,8 +822,8 @@ export function ModelsView({
             </div>
           )}
 
-          <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#212C42] bg-[#0E131F] px-5 py-3">
+          <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-5 py-3">
               <span className="text-xs font-semibold text-slate-200">
                 {isKa ? 'ლოკალური მოდელები' : 'Local Ollama Models'}
               </span>
@@ -817,7 +832,7 @@ export function ModelsView({
                   value={customModel}
                   onChange={(e) => setCustomModel(e.target.value)}
                   placeholder={isKa ? 'მოდელი (მაგ: gemma3:4b)' : 'Custom tag (e.g. gemma3:4b)'}
-                  className="rounded-md border border-[#232F46] bg-[#0B0F17] px-2.5 py-1 font-mono text-xs text-white focus:border-[#38BDF8] focus:outline-none"
+                  className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1 font-mono text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
                 />
                 <button
                   onClick={() => {
@@ -825,7 +840,7 @@ export function ModelsView({
                     void handlePull(customModel.trim());
                     setCustomModel('');
                   }}
-                  className="flex items-center gap-1 rounded-md bg-[#172033] px-2.5 py-1 text-xs text-[#38BDF8] hover:bg-[#1C273D]"
+                  className="flex items-center gap-1 rounded-md bg-[var(--qg-surface)] px-2.5 py-1 text-xs text-[var(--qg-accent)] hover:bg-[var(--qg-elevated)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Pull</span>
@@ -833,7 +848,7 @@ export function ModelsView({
               </div>
             </div>
 
-            <div className="divide-y divide-[#1A2336]">
+            <div className="divide-y divide-[var(--qg-elevated)]">
               {allDisplayOllamaModels.map((model) => {
                 const isInstalled = activeModels.includes(model.id);
                 const isSelected = settings.aiProvider === 'ollama' && settings.selectedModelId === model.id;
@@ -857,12 +872,12 @@ export function ModelsView({
                       </p>
                       {prog && !prog.done && (
                         <div className="mt-2 max-w-sm space-y-1">
-                          <div className="flex justify-between text-[11px] text-[#38BDF8]">
+                          <div className="flex justify-between text-[11px] text-[var(--qg-accent)]">
                             <span>{prog.status}</span>
                             <span className="font-mono tabular-nums">{prog.percent ?? 0}%</span>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1C273D]">
-                            <div className="h-full bg-[#38BDF8]" style={{ width: `${prog.percent ?? 0}%` }} />
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--qg-elevated)]">
+                            <div className="h-full bg-[var(--qg-accent)]" style={{ width: `${prog.percent ?? 0}%` }} />
                           </div>
                         </div>
                       )}
@@ -878,8 +893,8 @@ export function ModelsView({
                             }
                             className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
                               isSelected
-                                ? 'bg-[#38BDF8] text-[#0B0F17]'
-                                : 'border border-[#2E3D5A] text-slate-200 hover:bg-[#172033]'
+                                ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
+                                : 'border border-[var(--qg-border)] text-slate-200 hover:bg-[var(--qg-surface)]'
                             }`}
                           >
                             {isSelected ? (isKa ? 'არჩეულია' : 'Active') : (isKa ? 'არჩევა' : 'Use Ollama')}
@@ -895,7 +910,7 @@ export function ModelsView({
                       ) : (
                         <button
                           onClick={() => void handlePull(model.id)}
-                          className="flex items-center gap-1.5 rounded-lg bg-[#172033] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#38BDF8] hover:text-[#0B0F17]"
+                          className="flex items-center gap-1.5 rounded-lg bg-[var(--qg-surface)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]"
                         >
                           <Download className="h-3.5 w-3.5" />
                           <span>{isKa ? 'ჩამოტვირთვა' : 'Download'}</span>
@@ -908,7 +923,7 @@ export function ModelsView({
             </div>
           </div>
 
-          <div className="space-y-4 rounded-xl border border-[#212C42] bg-[#111724] p-6">
+          <div className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-white">
@@ -923,7 +938,7 @@ export function ModelsView({
               <button
                 onClick={() => void handleRunBenchmark()}
                 disabled={benchmarkRunning || activeModels.length === 0}
-                className="flex items-center gap-2 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-40"
+                className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5" />
                 <span>{benchmarkRunning ? (isKa ? 'მიმდინარეობს…' : 'Running…') : (isKa ? 'ტესტის გაშვება' : 'Run Benchmark')}</span>
@@ -934,9 +949,9 @@ export function ModelsView({
               {GEORGIAN_BENCHMARK_CASES.map((bc) => {
                 const caseResults = benchmarkResults.filter((r) => r.caseId === bc.id);
                 return (
-                  <div key={bc.id} className="space-y-3 rounded-lg border border-[#212C42] bg-[#0B0F17] p-4">
+                  <div key={bc.id} className="space-y-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#38BDF8]">{bc.category}</span>
+                      <span className="font-semibold text-[var(--qg-accent)]">{bc.category}</span>
                       <span className="text-slate-500">{bc.contextNote}</span>
                     </div>
                     <div className="text-sm text-slate-200">{bc.sourceText}</div>
@@ -944,7 +959,7 @@ export function ModelsView({
                     {caseResults.length > 0 && (
                       <div className="grid gap-3 pt-2 md:grid-cols-2">
                         {caseResults.map((res) => (
-                          <div key={res.model} className="space-y-2 rounded-lg border border-[#212C42] bg-[#111724] p-3 text-xs">
+                          <div key={res.model} className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-xs">
                             <div className="flex items-center justify-between font-mono text-[11px]">
                               <span className="font-semibold text-white">{res.model}</span>
                               <span className="tabular-nums text-slate-400">{res.durationMs} ms</span>
@@ -970,8 +985,8 @@ export function ModelsView({
                                   onClick={() => rateResult(bc.id, res.model, rating)}
                                   className={`rounded px-2 py-0.5 text-[10px] capitalize ${
                                     res.humanRating === rating
-                                      ? 'bg-[#38BDF8] font-semibold text-[#0B0F17]'
-                                      : 'bg-[#172033] text-slate-400 hover:text-white'
+                                      ? 'bg-[var(--qg-accent)] font-semibold text-[var(--qg-accent-contrast)]'
+                                      : 'bg-[var(--qg-surface)] text-slate-400 hover:text-white'
                                   }`}
                                 >
                                   {rating}

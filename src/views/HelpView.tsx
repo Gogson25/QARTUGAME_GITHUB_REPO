@@ -50,7 +50,7 @@ export function HelpView({ lang }: HelpViewProps) {
         </p>
       </div>
 
-      <div className="divide-y divide-[#212C42] rounded-xl border border-[#212C42] bg-[#111724]">
+      <div className="divide-y divide-[var(--qg-border)] rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
         {GUIDE_SECTIONS.map((s) => (
           <div key={s.titleEn} className="space-y-1.5 p-5">
             <h2 className="text-sm font-semibold text-white">{isKa ? s.titleKa : s.titleEn}</h2>

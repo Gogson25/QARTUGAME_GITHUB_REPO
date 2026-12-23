@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -10,14 +11,15 @@ import type {
 import { parseLocres } from '../../src/shared/parsers/locresParser.js';
 import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
 import {
+  classifyExtractionCategory,
   deduplicateLocEntries,
   detectLocalizationCulture,
   validateExtractedLocEntry,
 } from '../../src/shared/parsers/locEntryValidator.js';
 import {
   parseCsvFull,
-  parseIniLocalization,
-  parseJsonLocalization,
+  parseIniLocalizationDetailed,
+  parseJsonLocalizationDetailed,
   parsePoFile,
   parseSubtitles,
   parseUnrealManifest,
@@ -96,8 +98,21 @@ export function extractAssetsFromDisk(
     const fileWarnings: string[] = [];
     let rawCount = 0;
     let invalidCount = 0;
+    let excludedCount = 0;
+    let fileSizeBytes = 0;
+    let sha256: string | undefined;
     let parserUsed: ExtractionResourceReport['parserUsed'] = 'none';
     let resourceType: ResourceType = 'TEXT_RESOURCE';
+
+    try {
+      const stat = fs.statSync(absPath);
+      fileSizeBytes = stat.size;
+      if (stat.size <= 50 * 1024 * 1024) {
+        sha256 = crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+      }
+    } catch {
+      // non-fatal fingerprint read failure
+    }
 
     const pushValidated = (candidate: Omit<TranslationEntry, 'validationWarnings' | 'lastModified'>) => {
       rawCount += 1;
@@ -257,7 +272,9 @@ export function extractAssetsFromDisk(
       } else if (ext === '.json') {
         parserUsed = 'textFormat';
         const text = fs.readFileSync(absPath, 'utf-8');
-        for (const r of parseJsonLocalization(text)) {
+        const detailed = parseJsonLocalizationDetailed(text);
+        excludedCount += detailed.excludedCount;
+        for (const r of detailed.records) {
           pushValidated({
             id: `${projectId}_json_${entries.length + fileEntries.length + 1}`,
             projectId,
@@ -305,7 +322,9 @@ export function extractAssetsFromDisk(
       } else if (ext === '.ini') {
         parserUsed = 'textFormat';
         const text = fs.readFileSync(absPath, 'utf-8');
-        for (const r of parseIniLocalization(text)) {
+        const detailed = parseIniLocalizationDetailed(text);
+        excludedCount += detailed.excludedCount;
+        for (const r of detailed.records) {
           pushValidated({
             id: `${projectId}_ini_${entries.length + fileEntries.length + 1}`,
             projectId,
@@ -420,6 +439,11 @@ export function extractAssetsFromDisk(
       if (parserUsed !== 'none') {
         const { unique, duplicateCount } = deduplicateLocEntries(fileEntries);
         entries.push(...unique);
+        const category = unique[0]
+          ? classifyExtractionCategory(unique[0].assetType, unique[0].tags)
+          : resourceType === 'LOCALIZATION_RESOURCE'
+            ? 'primary_localization'
+            : 'structured_text';
         resourceReports.push({
           id: `res_${pathIdx}_${entries.length}`,
           archivePath: archiveLabel,
@@ -428,11 +452,15 @@ export function extractAssetsFromDisk(
           isEngineResource: isEngine,
           isModResource: isMod,
           resourceType,
+          extractionCategory: category,
           parserUsed,
-          rawEntriesFound: rawCount,
+          rawEntriesFound: rawCount + excludedCount,
           validEntriesCount: unique.length,
           duplicateCount,
           invalidCount,
+          excludedCount,
+          fileSizeBytes,
+          sha256,
           status: 'parsed',
           includedInMainTable: false, // decided at pipeline/culture selection stage
           warnings: fileWarnings,

@@ -530,7 +530,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#232F46] bg-[#111724] shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] shadow-2xl">
         {/* Hidden real file & folder inputs */}
         <input
           ref={folderInputRef}
@@ -558,7 +558,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
         />
 
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#212C42] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--qg-border)] px-6 py-4">
           <div>
             <h2 className="text-lg font-semibold text-white">
               {isKa ? 'თამაშის / ფაილების იმპორტი' : 'Import Game or Localization Files'}
@@ -571,7 +571,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-[#1C273D] hover:text-white"
+            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-[var(--qg-elevated)] hover:text-white"
             aria-label="Close wizard"
           >
             <X className="h-5 w-5" />
@@ -579,7 +579,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
         </div>
 
         {/* Stepper */}
-        <div className="grid grid-cols-6 border-b border-[#212C42] bg-[#0E131F] px-6 py-3">
+        <div className="grid grid-cols-6 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-6 py-3">
           {STEPS.map((s) => {
             const active = s.num === step;
             const done = s.num < step;
@@ -589,16 +589,16 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                 disabled={s.num > step && !scanDone && s.num > 3}
                 onClick={() => s.num <= step && setStep(s.num)}
                 className={`flex items-center gap-2 text-left text-xs transition-colors ${
-                  active ? 'text-[#38BDF8] font-semibold' : done ? 'text-emerald-400' : 'text-slate-500'
+                  active ? 'text-[var(--qg-accent)] font-semibold' : done ? 'text-emerald-400' : 'text-slate-500'
                 }`}
               >
                 <span
                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] tabular-nums ${
                     active
-                      ? 'bg-[#38BDF8]/20 text-[#38BDF8]'
+                      ? 'bg-[var(--qg-accent)]/20 text-[var(--qg-accent)]'
                       : done
                         ? 'bg-emerald-500/20 text-emerald-400'
-                        : 'bg-[#172033] text-slate-500'
+                        : 'bg-[var(--qg-surface)] text-slate-500'
                   }`}
                 >
                   {done ? '✓' : s.num}
@@ -614,8 +614,8 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           {step === 1 && (
             <div className="space-y-5">
               {!isDesktop && (
-                <div className="flex items-start gap-3 rounded-lg border border-[#2E3D5A] bg-[#0E131F] p-3.5 text-xs text-slate-300">
-                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[#38BDF8]" />
+                <div className="flex items-start gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5 text-xs text-slate-300">
+                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--qg-accent)]" />
                   <span>
                     {isKa
                       ? 'აირჩიე რეალური საქაღალდე ან ცალკეული ფაილები (.locres, .po, .manifest, .csv, .json, .xml, .ini, .srt, .vtt, .ttf, .otf, .qartuproj.json). ბრაუზერი აანალიზებს ფაილების რეალურ ბაიტებს ლოკალურად.'
@@ -637,10 +637,10 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   if (dropped.length > 0) applyBrowserFiles(dropped, 'files');
                 }}
                 className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-10 text-center transition-colors ${
-                  dragOver ? 'border-[#38BDF8] bg-[#38BDF8]/10' : 'border-[#2E3D5A] bg-[#0B0F17]/60'
+                  dragOver ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/10' : 'border-[var(--qg-border)] bg-[var(--qg-canvas)]/60'
                 }`}
               >
-                <FolderOpen className="mb-3 h-10 w-10 text-[#38BDF8]" />
+                <FolderOpen className="mb-3 h-10 w-10 text-[var(--qg-accent)]" />
                 <p className="text-sm font-medium text-white">
                   {isKa ? 'გადმოიტანე ფაილები აქ ან აირჩიე საქაღალდე' : 'Drop localization files here or browse a folder'}
                 </p>
@@ -650,14 +650,14 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                   <button
                     onClick={() => void handleDesktopBrowseFolder()}
-                    className="flex items-center gap-2 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-[#7DD3FC]"
+                    className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] transition-colors hover:bg-[var(--qg-accent-hover)]"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>{isKa ? 'საქაღალდის არჩევა' : 'Select Folder'}</span>
                   </button>
                   <button
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-2 rounded-lg border border-[#2E3D5A] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[#172033]"
+                    className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[var(--qg-surface)]"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     <span>{isKa ? 'ფაილების არჩევა' : 'Select Files'}</span>
@@ -689,7 +689,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     onChange={(e) => setGameDir(e.target.value)}
                     placeholder={isDesktop ? 'C:\\Games\\MyGame' : isKa ? 'აირჩიე ფაილები ზემოთ' : 'Choose files above'}
                     readOnly={!isDesktop}
-                    className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2 font-mono text-xs text-slate-200 focus:border-[#38BDF8] focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 font-mono text-xs text-slate-200 focus:border-[var(--qg-accent)] focus:outline-none"
                   />
                 </div>
                 <div>
@@ -700,13 +700,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     value={gameName}
                     onChange={(e) => setGameName(e.target.value)}
                     placeholder={isKa ? 'ავტომატურად შეივსება არჩევისას' : 'Auto-filled on selection'}
-                    className="w-full rounded-lg border border-[#232F46] bg-[#0B0F17] px-3 py-2 text-xs text-slate-200 focus:border-[#38BDF8] focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-xs text-slate-200 focus:border-[var(--qg-accent)] focus:outline-none"
                   />
                 </div>
               </div>
 
               {isDesktop && importMode === 'folder' && gameDir.trim().length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#38BDF8]/35 bg-[#38BDF8]/10 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 p-4">
                   <div className="space-y-0.5 text-xs">
                     <div className="font-semibold text-white">
                       {isKa ? 'ერთი კლიკით ავტომატური ანალიზი და ამოღება' : 'One-Click Automatic Localization Extraction'}
@@ -722,7 +722,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                       setStep(3);
                       void handleStartScan();
                     }}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-bold text-[#0B0F17] hover:bg-[#7DD3FC]"
+                    className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-bold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
                   >
                     <Play className="h-3.5 w-3.5" />
                     <span>{isKa ? 'თამაშის ანალიზი და რესურსების ამოღება' : 'Analyze Game & Extract Localization Resources'}</span>
@@ -734,9 +734,9 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
           {step === 2 && (
             <div className="space-y-5">
-              <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-5">
+              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
                 <div className="flex items-center gap-3">
-                  <HardDrive className="h-6 w-6 text-[#38BDF8]" />
+                  <HardDrive className="h-6 w-6 text-[var(--qg-accent)]" />
                   <div>
                     <h3 className="text-sm font-semibold text-white">
                       {isKa ? 'ძრავის და ფორმატების იდენტიფიკაცია' : 'Engine & Container Settings'}
@@ -754,7 +754,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     <select
                       value={engine}
                       onChange={(e) => setEngine(e.target.value as GameEngineType)}
-                      className="w-full rounded-lg border border-[#232F46] bg-[#111724] px-3 py-2 text-sm text-white focus:border-[#38BDF8] focus:outline-none"
+                      className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
                     >
                       <option value="Unknown">Auto-detect / Generic</option>
                       <option value="UE5">Unreal Engine 5 (Pak + IoStore)</option>
@@ -767,13 +767,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                       value={engineVersion}
                       onChange={(e) => setEngineVersion(e.target.value)}
                       placeholder="Auto"
-                      className="w-full rounded-lg border border-[#232F46] bg-[#111724] px-3 py-2 font-mono text-sm text-white focus:border-[#38BDF8] focus:outline-none"
+                      className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 font-mono text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-5">
+              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
                   <ShieldAlert className="h-4 w-4 text-amber-400" />
                   <span>
@@ -787,7 +787,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   value={aesKeyInput}
                   onChange={(e) => setAesKeyInput(e.target.value)}
                   placeholder="64 hex chars (local only, never uploaded)"
-                  className="mt-3 w-full rounded-lg border border-[#232F46] bg-[#111724] px-3 py-2 font-mono text-xs text-slate-200 focus:border-[#38BDF8] focus:outline-none"
+                  className="mt-3 w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 font-mono text-xs text-slate-200 focus:border-[var(--qg-accent)] focus:outline-none"
                 />
                 <p className="mt-2 text-[11px] text-slate-500">
                   {isKa
@@ -800,7 +800,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
           {step === 3 && (
             <div className="space-y-5">
-              <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-5">
+              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <h3 className="text-sm font-semibold text-white">
@@ -817,7 +817,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   {!scanning && (
                     <button
                       onClick={() => void handleStartScan()}
-                      className="flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]"
+                      className="flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
                     >
                       <Play className="h-3.5 w-3.5" />
                       <span>{scanDone ? (isKa ? 'თავიდან გაშვება' : 'Rescan') : (isKa ? 'დაწყება' : 'Start Scan')}</span>
@@ -831,7 +831,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   </p>
                 )}
 
-                <div className="mt-5 grid grid-cols-2 gap-4 border-t border-[#212C42] pt-4 sm:grid-cols-4">
+                <div className="mt-5 grid grid-cols-2 gap-4 border-t border-[var(--qg-border)] pt-4 sm:grid-cols-4">
                   <div>
                     <div className="text-[11px] text-slate-500">{isKa ? 'შემოწმებული ფაილები' : 'Files Inspected'}</div>
                     <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-white">
@@ -841,7 +841,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   </div>
                   <div>
                     <div className="text-[11px] text-slate-500">{isKa ? 'ამოღებული სტრიქონები' : 'Strings Extracted'}</div>
-                    <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#38BDF8]">
+                    <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--qg-accent)]">
                       {extractedEntries.length}
                     </div>
                   </div>
@@ -874,12 +874,12 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
           {step === 4 && (
             <div className="grid gap-5 sm:grid-cols-2">
-              <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-5">
+              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
                 <label className="mb-2 block text-xs text-slate-400">{isKa ? 'წყარო ენა' : 'Source Language'}</label>
                 <select
                   value={sourceLang}
                   onChange={(e) => setSourceLang(e.target.value)}
-                  className="w-full rounded-lg border border-[#232F46] bg-[#111724] px-3 py-2.5 text-sm text-white focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2.5 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
                 >
                   <option value="en">English (en)</option>
                   <option value="de">Deutsch (de)</option>
@@ -889,12 +889,12 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   <option value="ru">Русский (ru)</option>
                 </select>
               </div>
-              <div className="rounded-xl border border-[#38BDF8]/40 bg-[#0B0F17] p-5">
-                <label className="mb-2 block text-xs text-[#38BDF8]">{isKa ? 'სამიზნე ენა' : 'Target Language'}</label>
+              <div className="rounded-xl border border-[var(--qg-accent)]/40 bg-[var(--qg-canvas)] p-5">
+                <label className="mb-2 block text-xs text-[var(--qg-accent)]">{isKa ? 'სამიზნე ენა' : 'Target Language'}</label>
                 <select
                   value={targetLang}
                   onChange={(e) => setTargetLang(e.target.value)}
-                  className="w-full rounded-lg border border-[#38BDF8]/50 bg-[#111724] px-3 py-2.5 text-sm text-white focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-rail)] px-3 py-2.5 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
                 >
                   <option value="ka">ქართული (Georgian · ka)</option>
                   <option value="en">English (en)</option>
@@ -920,7 +920,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                       <button
                         onClick={() => void handleInstallArchiveTool('repak')}
                         disabled={installingTool !== null}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#38BDF8] px-3 py-1.5 text-[11px] font-semibold text-[#0B0F17] hover:bg-[#7DD3FC] disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 text-[11px] font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-50"
                       >
                         {installingTool === 'repak' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                         <span>{isKa ? 'RePak-ის დაყენება' : 'Install RePak'}</span>
@@ -930,7 +930,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                       <button
                         onClick={() => void handleInstallArchiveTool('retoc')}
                         disabled={installingTool !== null}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#0B0F17] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[#172033] disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-canvas)] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[var(--qg-surface)] disabled:opacity-50"
                       >
                         {installingTool === 'retoc' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                         <span>{isKa ? 'Retoc-ის დაყენება' : 'Install Retoc'}</span>
@@ -951,7 +951,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   {isKa ? 'ავტომატური შედეგები მზადაა' : 'Automatic Extraction Summary Ready'}
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
-                  <div>Strings: <strong className="text-[#38BDF8]">{finalEntries.length.toLocaleString()}</strong></div>
+                  <div>Strings: <strong className="text-[var(--qg-accent)]">{finalEntries.length.toLocaleString()}</strong></div>
                   <div>Fonts: <strong className="text-white">{finalFonts.length}</strong></div>
                   <div>Audio: <strong className="text-white">{audioCount}</strong></div>
                   <div>Subtitles: <strong className="text-white">{extractedSubtitles.length}</strong></div>
@@ -967,7 +967,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
               <button
                 onClick={() => setShowAdvancedAssets((v) => !v)}
-                className="inline-flex items-center gap-2 rounded-lg border border-[#212C42] bg-[#0B0F17] px-3 py-2 text-xs text-slate-300 hover:bg-[#172033]"
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-xs text-slate-300 hover:bg-[var(--qg-surface)]"
               >
                 <span>
                   {showAdvancedAssets
@@ -981,7 +981,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
               </button>
 
               {showAdvancedAssets && (assets.length === 0 ? (
-                <div className="rounded-xl border border-[#212C42] bg-[#0B0F17] p-8 text-center text-xs text-slate-400">
+                <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-8 text-center text-xs text-slate-400">
                   {isKa ? 'მხარდაჭერილი ფაილები ვერ მოიძებნა.' : 'No supported assets discovered in selection.'}
                 </div>
               ) : (
@@ -995,14 +995,14 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                         : 'Archives (.pak / .utoc / .ucas)'
                       : cat;
                   return (
-                    <div key={cat} className="overflow-hidden rounded-xl border border-[#212C42] bg-[#0B0F17]">
-                      <div className="flex items-center justify-between border-b border-[#212C42] bg-[#111724] px-4 py-2.5">
+                    <div key={cat} className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
+                      <div className="flex items-center justify-between border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2.5">
                         <span className="text-xs font-semibold uppercase tracking-wide text-slate-200">{catTitle}</span>
                         <span className="text-xs tabular-nums text-slate-400">
                           {list.filter((a) => a.selected).length} / {list.length}
                         </span>
                       </div>
-                      <div className="max-h-72 divide-y divide-[#1A2336] overflow-y-auto">
+                      <div className="max-h-72 divide-y divide-[var(--qg-elevated)] overflow-y-auto">
                         {list.map((asset) => {
                           const isArchive = asset.category === 'archive';
                           const statusMeta = asset.archiveStatus ? ARCHIVE_STATUS_LABELS[asset.archiveStatus] : null;
@@ -1010,20 +1010,20 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                           return (
                             <div
                               key={asset.id}
-                              className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-[#141C2B]"
+                              className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-[var(--qg-rail)]"
                             >
                               <input
                                 type="checkbox"
                                 checked={asset.selected}
                                 disabled={!asset.supported && !isArchive}
                                 onChange={() => toggleAsset(asset.id)}
-                                className="h-4 w-4 shrink-0 rounded border-[#2E3D5A] accent-[#38BDF8]"
+                                className="h-4 w-4 shrink-0 rounded border-[var(--qg-border)] accent-[var(--qg-accent)]"
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="truncate font-mono text-slate-200">{asset.relativePath}</span>
                                   {asset.resourceType && asset.resourceType !== 'OTHER' && (
-                                    <span className="rounded border border-[#2E3D5A] bg-[#111724] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                    <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                                       {asset.resourceType}
                                     </span>
                                   )}
@@ -1040,7 +1040,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                                   {(asset.entryCount ?? asset.itemCount) !== undefined && (
                                     <>
                                       <span>·</span>
-                                      <span className="text-[#38BDF8] tabular-nums">
+                                      <span className="text-[var(--qg-accent)] tabular-nums">
                                         {(asset.entryCount ?? asset.itemCount)?.toLocaleString()} items
                                       </span>
                                     </>
@@ -1072,7 +1072,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                                   <button
                                     onClick={() => void handleInspectSingleArchive(asset)}
                                     disabled={inspectingAssetId === asset.id}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[#2E3D5A] bg-[#111724] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-[#172033] disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-50"
                                   >
                                     {inspectingAssetId === asset.id && <Loader2 className="h-3 w-3 animate-spin" />}
                                     <span>{isKa ? 'შემოწმება' : 'Inspect'}</span>
@@ -1083,7 +1083,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                                         onOpenArchive?.(joinFsPath(gameDir, asset.relativePath));
                                         onClose();
                                       }}
-                                      className="inline-flex items-center gap-1 rounded-lg bg-[#38BDF8]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/25"
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--qg-accent)]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--qg-accent)] hover:bg-[var(--qg-accent)]/25"
                                     >
                                       <FolderOpen className="h-3 w-3" />
                                       <span>{isKa ? 'გახსნა' : 'Open Archive'}</span>
@@ -1107,7 +1107,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
               <CoverImage
                 alt={gameName}
                 title={gameName || 'Game Project'}
-                className="h-56 w-44 shrink-0 rounded-xl border border-[#232F46]"
+                className="h-56 w-44 shrink-0 rounded-xl border border-[var(--qg-border)]"
               />
               <div className="flex-1 space-y-4">
                 <div>
@@ -1118,7 +1118,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   <h3 className="mt-1 text-xl font-semibold text-white">{gameName || 'Untitled Project'}</h3>
                   <p className="mt-0.5 break-all font-mono text-xs text-slate-400">{gameDir}</p>
                 </div>
-                <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-[#212C42] pt-4 text-xs">
+                <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-[var(--qg-border)] pt-4 text-xs">
                   <div>
                     <span className="text-slate-500">{isKa ? 'ძრავი' : 'Engine'}:</span>{' '}
                     <span className="text-slate-200">{engine} {engineVersion}</span>
@@ -1129,7 +1129,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   </div>
                   <div>
                     <span className="text-slate-500">{isKa ? 'სტრიქონები' : 'Strings'}:</span>{' '}
-                    <span className="tabular-nums text-[#38BDF8] font-mono">{finalEntries.length}</span>
+                    <span className="tabular-nums text-[var(--qg-accent)] font-mono">{finalEntries.length}</span>
                   </div>
                   <div>
                     <span className="text-slate-500">{isKa ? 'ფონტები / სუბტიტრები' : 'Fonts / Subtitles'}:</span>{' '}
@@ -1152,10 +1152,10 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[#212C42] bg-[#0E131F] px-6 py-4">
+        <div className="flex items-center justify-between border-t border-[var(--qg-border)] bg-[var(--qg-canvas)] px-6 py-4">
           <button
             onClick={() => (step === 1 ? onClose() : setStep((s) => s - 1))}
-            className="rounded-lg border border-[#2E3D5A] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[#172033]"
+            className="rounded-lg border border-[var(--qg-border)] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[var(--qg-surface)]"
           >
             {step === 1 ? (isKa ? 'გაუქმება' : 'Cancel') : (isKa ? 'უკან' : 'Back')}
           </button>
@@ -1171,14 +1171,14 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                 setStep((s) => s + 1);
               }}
               disabled={(step === 1 && !canProceedFromStep1) || (step === 3 && !scanDone)}
-              className="rounded-lg bg-[#38BDF8] px-5 py-2 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-[#7DD3FC] disabled:opacity-40"
+              className="rounded-lg bg-[var(--qg-accent)] px-5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] transition-colors hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
             >
               {isKa ? 'შემდეგი' : 'Next'}
             </button>
           ) : (
             <button
               onClick={handleConfirm}
-              className="rounded-lg bg-emerald-500 px-5 py-2 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-emerald-400"
+              className="rounded-lg bg-emerald-500 px-5 py-2 text-xs font-semibold text-[#101119] transition-colors hover:bg-emerald-400"
             >
               {isKa ? 'პროექტის შექმნა' : 'Create Project'}
             </button>

@@ -1,19 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
+  ArrowRight,
   Cpu,
+  Database,
   FolderKanban,
   HelpCircle,
   Home,
   Info,
   Languages,
+  Layers,
   Menu,
-  Mic,
   PackageCheck,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   Sparkles,
   Type,
-  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -24,12 +27,14 @@ import type {
   DiagnosticLogEntry,
   GameFontAsset,
   GameProject,
+  GeminiUsageRecord,
   GlossaryTerm,
   HardwareInfo,
   InGameChecklistItem,
   NavSection,
   RestorePoint,
   SubtitleCue,
+  TmUsageEvent,
   ToolRegistryEntry,
   TranslationEntry,
   TranslationMemoryEntry,
@@ -38,21 +43,26 @@ import type {
 import { NAV_LABELS, t } from './shared/i18n';
 import { validateTranslationEntry } from './shared/georgianQuality';
 import { DEFAULT_GEMINI_FALLBACK_ORDER, GEMINI_DEFAULT_MODEL } from './shared/geminiPrompts';
+import { DEFAULT_TM_SETTINGS, mergeOrUpsertTmRecord, normalizeTmRecord } from './shared/tmEngine';
+import { applyThemeToDocument, DEFAULT_THEME_SETTINGS } from './shared/themes';
 import { CANDIDATE_OLLAMA_MODELS, INITIAL_CHECKLIST, INITIAL_TOOL_REGISTRY } from './data/catalog';
 import { QartuLogo } from './components/QartuLogo';
+import { MountainArt } from './components/MountainArt';
+import { CoverImage } from './components/CoverImage';
+import { CircularProgress } from './components/CircularProgress';
 import { ImportWizardModal, type ImportCompletePayload } from './components/ImportWizardModal';
 import { WorkflowGuideBar } from './components/WorkflowGuideBar';
 import { DashboardView } from './views/DashboardView';
 import { SetupCenterView } from './views/SetupCenterView';
 import { GamesLibraryView } from './views/GamesLibraryView';
-import { ArchiveExplorerView, type ArchiveImportPayload } from './views/ArchiveExplorerView';
+import { type ArchiveImportPayload } from './views/ArchiveExplorerView';
+import { ResourcesView, type ResourceTab } from './views/ResourcesView';
 import { TranslationWorkspaceView } from './views/TranslationWorkspaceView';
+import { TranslationMemoryView } from './views/TranslationMemoryView';
 import { ModelsView } from './views/ModelsView';
-import { FontsView } from './views/FontsView';
-import { AudioView } from './views/AudioView';
 import { BuildTestView } from './views/BuildTestView';
 import { ToolsView } from './views/ToolsView';
-import { SettingsView } from './views/SettingsView';
+import { SettingsView, type SettingsTab } from './views/SettingsView';
 import { HelpView } from './views/HelpView';
 import { AboutView } from './views/AboutView';
 
@@ -68,13 +78,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiEndpoint: 'http://127.0.0.1:11434',
   selectedModelId: 'translategemma:12b',
   geminiModelId: GEMINI_DEFAULT_MODEL,
-  geminiBackupModelId: 'gemini-3.5-flash-lite',
+  geminiBackupModelId: 'gemini-2.5-flash',
   geminiFallbackPolicy: 'fallback_to_backup',
   geminiFallbackOrder: DEFAULT_GEMINI_FALLBACK_ORDER,
   geminiAutoReview: false,
-  geminiThinkingLevel: 'medium',
-  aiBatchSize: 20,
-  aiConcurrency: 3,
+  geminiThinkingLevel: 'minimal',
+  aiBatchSize: 50,
+  aiConcurrency: 6,
   aiContextWindow: 8192,
   defaultProfile: 'natural_ka',
   defaultTranslationMode: 'natural',
@@ -83,20 +93,43 @@ const DEFAULT_SETTINGS: AppSettings = {
   requireInstallConfirmation: true,
   restorePointRetention: 5,
   advancedMode: false,
+  processingMode: 'balanced',
+  tmSettings: DEFAULT_TM_SETTINGS,
+  theme: DEFAULT_THEME_SETTINGS,
 };
 
-const NAV_ITEMS: Array<{ id: NavSection; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'dashboard', icon: Home },
-  { id: 'setup', icon: Sparkles },
-  { id: 'games', icon: FolderKanban },
-  { id: 'archives', icon: Archive },
-  { id: 'translation', icon: Languages },
-  { id: 'models', icon: Cpu },
-  { id: 'fonts', icon: Type },
-  { id: 'audio', icon: Mic },
-  { id: 'build', icon: PackageCheck },
-  { id: 'tools', icon: Wrench },
-  { id: 'settings', icon: Settings },
+const NAV_GROUPS: Array<{
+  id: 'studio' | 'tools' | 'system';
+  label: { ka: string; en: string };
+  items: Array<{ id: NavSection; icon: React.ComponentType<{ className?: string }> }>;
+}> = [
+  {
+    id: 'studio',
+    label: { ka: 'სტუდია', en: 'Studio' },
+    items: [
+      { id: 'dashboard', icon: Home },
+      { id: 'games', icon: FolderKanban },
+      { id: 'translation', icon: Languages },
+      { id: 'tm', icon: Database },
+    ],
+  },
+  {
+    id: 'tools',
+    label: { ka: 'რესურსები და AI', en: 'Resources & AI' },
+    items: [
+      { id: 'resources', icon: Layers },
+      { id: 'fonts', icon: Type },
+      { id: 'models', icon: Cpu },
+    ],
+  },
+  {
+    id: 'system',
+    label: { ka: 'ექსპორტი და სისტემა', en: 'Build & System' },
+    items: [
+      { id: 'build', icon: PackageCheck },
+      { id: 'settings', icon: Settings },
+    ],
+  },
 ];
 
 function recomputeStats(
@@ -129,8 +162,45 @@ function recomputeStats(
 export default function App() {
   const isDesktop = typeof window !== 'undefined' && Boolean(window.qartuAPI?.isDesktop);
 
-  const [section, setSection] = useState<NavSection>('dashboard');
+  const [section, setSectionRaw] = useState<NavSection>('dashboard');
+  const [resourceTab, setResourceTab] = useState<ResourceTab>('archives');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('ai');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const setSection = (next: NavSection) => {
+    if (next === 'archives') {
+      setResourceTab('archives');
+      setSectionRaw('resources');
+      return;
+    }
+    if (next === 'fonts') {
+      setResourceTab('fonts');
+      setSectionRaw('resources');
+      return;
+    }
+    if (next === 'audio') {
+      setResourceTab('audio');
+      setSectionRaw('resources');
+      return;
+    }
+    if (next === 'models') {
+      setSettingsTab('models');
+      setSectionRaw('settings');
+      return;
+    }
+    if (next === 'tools' || next === 'setup') {
+      setSettingsTab('dependencies');
+      setSectionRaw('settings');
+      return;
+    }
+    if (next === 'help' || next === 'about') {
+      setSettingsTab('about');
+      setSectionRaw('settings');
+      return;
+    }
+    setSectionRaw(next);
+  };
   const [wizardOpen, setWizardOpen] = useState(false);
 
   // Strictly EMPTY initial state — zero preloaded fake/demo projects
@@ -140,6 +210,8 @@ export default function App() {
   const [glossary, setGlossary] = useState<GlossaryTerm[]>([]);
   const [characters, setCharacters] = useState<CharacterProfile[]>([]);
   const [tmEntries, setTmEntries] = useState<TranslationMemoryEntry[]>([]);
+  const [tmUsageEvents, setTmUsageEvents] = useState<TmUsageEvent[]>([]);
+  const [usageHistory, setUsageHistory] = useState<GeminiUsageRecord[]>([]);
   const [fonts, setFonts] = useState<GameFontAsset[]>([]);
   const [audioAssets, setAudioAssets] = useState<AudioAsset[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
@@ -189,7 +261,10 @@ export default function App() {
       });
       void api.checkToolRegistry().then(setTools);
       void api.getHardwareInfo().then(setHardware);
-      void api.dbGetTm().then(setTmEntries);
+      void api.dbGetTm().then((rows) => setTmEntries(rows.map(normalizeTmRecord)));
+      if (api.dbGetTmUsageEvents) {
+        void api.dbGetTmUsageEvents().then(setTmUsageEvents).catch(() => {});
+      }
       void api.dbGetLogs().then(setLogs);
       void api.dbGetProjects().then(async (dbProjects) => {
         // Hydrate any cached covers from SQLite artwork_cache
@@ -229,6 +304,9 @@ export default function App() {
           setSubtitles(pSubs);
           setBuilds(pBuilds);
           setRestorePoints(pRps);
+          if (api.dbGetUsageHistory) {
+            void api.dbGetUsageHistory(first.id).then(setUsageHistory).catch(() => {});
+          }
         }
       });
       return;
@@ -244,6 +322,8 @@ export default function App() {
         glossary: GlossaryTerm[];
         characters: CharacterProfile[];
         tmEntries: TranslationMemoryEntry[];
+        tmUsageEvents: TmUsageEvent[];
+        usageHistory: GeminiUsageRecord[];
         fonts: GameFontAsset[];
         audioAssets: AudioAsset[];
         subtitles: SubtitleCue[];
@@ -258,14 +338,22 @@ export default function App() {
       if (Array.isArray(parsed.entries)) setEntries(parsed.entries);
       if (Array.isArray(parsed.glossary)) setGlossary(parsed.glossary);
       if (Array.isArray(parsed.characters)) setCharacters(parsed.characters);
-      if (Array.isArray(parsed.tmEntries)) setTmEntries(parsed.tmEntries);
+      if (Array.isArray(parsed.tmEntries)) setTmEntries(parsed.tmEntries.map(normalizeTmRecord));
+      if (Array.isArray(parsed.tmUsageEvents)) setTmUsageEvents(parsed.tmUsageEvents);
+      if (Array.isArray(parsed.usageHistory)) setUsageHistory(parsed.usageHistory);
       if (Array.isArray(parsed.fonts)) setFonts(parsed.fonts);
       if (Array.isArray(parsed.audioAssets)) setAudioAssets(parsed.audioAssets);
       if (Array.isArray(parsed.subtitles)) setSubtitles(parsed.subtitles);
       if (Array.isArray(parsed.builds)) setBuilds(parsed.builds);
       if (Array.isArray(parsed.restorePoints)) setRestorePoints(parsed.restorePoints);
       if (Array.isArray(parsed.checklist)) setChecklist(parsed.checklist);
-      if (parsed.settings) setSettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
+      if (parsed.settings) {
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          ...parsed.settings,
+          tmSettings: { ...DEFAULT_TM_SETTINGS, ...(parsed.settings.tmSettings ?? {}) },
+        });
+      }
       if (Array.isArray(parsed.logs)) setLogs(parsed.logs);
     } catch {
       // Ignore corrupt browser cache and remain clean
@@ -286,6 +374,8 @@ export default function App() {
             glossary,
             characters,
             tmEntries,
+            tmUsageEvents: tmUsageEvents.slice(0, 2000),
+            usageHistory: usageHistory.slice(0, 500),
             fonts,
             audioAssets,
             subtitles,
@@ -309,6 +399,8 @@ export default function App() {
     glossary,
     characters,
     tmEntries,
+    tmUsageEvents,
+    usageHistory,
     fonts,
     audioAssets,
     subtitles,
@@ -589,10 +681,56 @@ export default function App() {
     });
   };
 
+  const handleSaveTmEntries = (next: TranslationMemoryEntry[]) => {
+    const normalized = next.map(normalizeTmRecord);
+    setTmEntries(normalized);
+    if (isDesktop && window.qartuAPI) {
+      void window.qartuAPI.dbSaveTm(normalized);
+    }
+  };
+
+  const handleRecordTmUsageEvents = (
+    events: TmUsageEvent[],
+    hitCountsByTmId?: Record<string, { exact?: number; fuzzy?: number; contextual?: number; reuse?: number }>,
+  ) => {
+    if (events.length > 0) {
+      setTmUsageEvents((prev) => [...events, ...prev].slice(0, 2000));
+      if (isDesktop && window.qartuAPI?.dbSaveTmUsageEvent) {
+        for (const ev of events) {
+          void window.qartuAPI.dbSaveTmUsageEvent(ev);
+        }
+      }
+    }
+    if (hitCountsByTmId && Object.keys(hitCountsByTmId).length > 0) {
+      setTmEntries((prev) => {
+        const next = prev.map((rec) => {
+          const delta = hitCountsByTmId[rec.id];
+          if (!delta) return rec;
+          return normalizeTmRecord({
+            ...rec,
+            reuseCount: (rec.reuseCount ?? 0) + (delta.reuse ?? 0),
+            exactMatchCount: (rec.exactMatchCount ?? 0) + (delta.exact ?? 0),
+            fuzzyMatchCount: (rec.fuzzyMatchCount ?? 0) + (delta.fuzzy ?? 0),
+            contextualMatchCount: (rec.contextualMatchCount ?? 0) + (delta.contextual ?? 0),
+            lastReusedAt: new Date().toISOString(),
+          });
+        });
+        if (isDesktop && window.qartuAPI) {
+          void window.qartuAPI.dbSaveTm(next);
+        }
+        return next;
+      });
+    }
+  };
+
   const handleSaveToTm = (entry: TranslationEntry) => {
     if (!entry.translatedText.trim()) return;
-    const item: TranslationMemoryEntry = {
-      id: `tm_${Date.now()}`,
+    const now = new Date().toISOString();
+    const charProf = entry.speaker
+      ? characters.find((c) => c.name.toLowerCase() === entry.speaker!.toLowerCase())
+      : undefined;
+    const incoming: TranslationMemoryEntry = normalizeTmRecord({
+      id: `tm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       sourceText: entry.sourceText,
       targetText: entry.translatedText,
       sourceLang: entry.sourceLang,
@@ -600,16 +738,35 @@ export default function App() {
       projectId: entry.projectId,
       projectName: activeProject?.name ?? 'Project',
       contextCategory: entry.category,
-      approved: true,
-      updatedAt: new Date().toISOString(),
-    };
+      speaker: entry.speaker,
+      filePath: entry.filePath,
+      namespace: entry.namespace,
+      sourceKey: entry.sourceKey,
+      sceneId: entry.sceneId,
+      formality: charProf?.formality,
+      personality: charProf?.personality,
+      contextNote: entry.contextNote,
+      translationSource: entry.translationSource,
+      aiModel: entry.aiModel,
+      scope: 'project',
+      approvalStatus: entry.status === 'verified' ? 'approved' : 'unreviewed',
+      approved: entry.status === 'verified',
+      createdAt: now,
+      updatedAt: now,
+    });
     setTmEntries((prev) => {
-      const filtered = prev.filter((x) => x.sourceText.trim() !== item.sourceText.trim());
-      const next = [item, ...filtered];
+      const merged = mergeOrUpsertTmRecord(prev, incoming, {
+        changeSource: entry.aiGenerated ? 'ai_edit' : 'manual',
+        allowOverwriteApproved: true,
+      });
       if (isDesktop && window.qartuAPI) {
-        void window.qartuAPI.dbSaveTm(next);
+        if (window.qartuAPI.dbUpsertTmRecord) {
+          void window.qartuAPI.dbUpsertTmRecord(merged.record);
+        } else {
+          void window.qartuAPI.dbSaveTm(merged.list);
+        }
       }
-      return next;
+      return merged.list;
     });
   };
 
@@ -895,6 +1052,8 @@ export default function App() {
     setGlossary([]);
     setCharacters([]);
     setTmEntries([]);
+    setTmUsageEvents([]);
+    setUsageHistory([]);
     setFonts([]);
     setAudioAssets([]);
     setSubtitles([]);
@@ -903,129 +1062,420 @@ export default function App() {
     setLogs([]);
   };
 
+  const activePct =
+    activeProject && activeProject.stats.totalStrings > 0
+      ? Math.round((activeProject.stats.translatedStrings / activeProject.stats.totalStrings) * 100)
+      : 0;
+  const approvedTmCount = useMemo(
+    () => tmEntries.filter((rec) => rec.approvalStatus === 'approved' || rec.approved).length,
+    [tmEntries],
+  );
+  const activeReviewCount = useMemo(
+    () =>
+      activeEntries.filter(
+        (e) => e.status === 'needs_review' || e.status === 'ai_draft' || e.reviewSuggestion?.hasIssue,
+      ).length,
+    [activeEntries],
+  );
+
+  // Sync Theme Studio tokens immediately whenever theme preferences change
+  useEffect(() => {
+    applyThemeToDocument(settings.theme);
+  }, [settings.theme]);
+
+  const showStatsStrip =
+    Boolean(activeProject) &&
+    ['translation', 'resources', 'build', 'tm'].includes(section);
+
+  const isNavItemActive = (id: NavSection): boolean => {
+    if (id === 'fonts') return section === 'resources' && resourceTab === 'fonts';
+    if (id === 'resources') return section === 'resources' && resourceTab !== 'fonts';
+    if (id === 'models') return section === 'settings' && settingsTab === 'models';
+    if (id === 'settings') return section === 'settings' && settingsTab !== 'models' && settingsTab !== 'about';
+    return section === id;
+  };
+
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#0B0F17] text-[#F1F5F9]">
-      {/* Sidebar */}
+    <div className="qg-ambient-bg flex h-screen w-full overflow-hidden text-[var(--qg-text)]">
+      {/* Permanent Left Sidebar with Untouched Dusk Mountain Artwork */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-[#212C42] bg-[#0E131F] transition-transform lg:static lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden border-r border-[var(--qg-border)] bg-[var(--qg-rail)] transition-[width,transform] duration-200 ease-out lg:static lg:translate-x-0 ${
+          sidebarCollapsed ? 'lg:w-[68px] w-[248px]' : 'w-[248px]'
+        } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        <div className="flex h-14 items-center justify-between border-b border-[#212C42] px-5">
-          <button onClick={() => setSection('dashboard')} className="flex items-center gap-2.5 text-left">
-            <QartuLogo size={28} />
-            <span className="font-[var(--font-display)] text-base font-bold tracking-tight text-white">
-              QartuGame
-            </span>
+        {/* Top brand lockup */}
+        <div
+          className={`relative z-10 flex h-14 shrink-0 items-center border-b border-[var(--qg-border)]/70 ${
+            sidebarCollapsed ? 'justify-between px-4 lg:justify-center lg:px-2' : 'justify-between px-4'
+          }`}
+        >
+          <button
+            onClick={() => setSection('dashboard')}
+            title="QartuGame"
+            className="flex items-center gap-2.5 text-left"
+          >
+            <QartuLogo size={30} />
+            <div className={sidebarCollapsed ? 'lg:hidden' : ''}>
+              <div className="font-[var(--font-display)] text-[15px] font-bold tracking-tight text-[var(--qg-text)] leading-tight">
+                QartuGame
+              </div>
+              <div className="text-[10px] font-medium text-[var(--qg-accent-soft)]">
+                {lang === 'ka' ? 'ლოკალიზაციის სტუდია' : 'Localization Studio'}
+              </div>
+            </div>
           </button>
           <button
             onClick={() => setSidebarOpen(false)}
-            className="rounded p-1 text-slate-400 hover:text-white lg:hidden"
+            className="rounded-lg p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
             aria-label="Close navigation"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {NAV_ITEMS.map(({ id, icon: Icon }) => {
-            const active = section === id;
-            return (
-              <button
-                key={id}
-                onClick={() => {
-                  setSection(id);
-                  setSidebarOpen(false);
-                }}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                  active ? 'bg-[#172033] text-[#38BDF8]' : 'text-slate-400 hover:bg-[#141C2B] hover:text-slate-100'
+        {/* Navigation groups */}
+        <nav className="relative z-10 flex-1 space-y-4 overflow-y-auto px-2.5 py-3.5">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.id} className="space-y-0.5">
+              <div
+                className={`px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] text-[var(--qg-text-muted)] ${
+                  sidebarCollapsed ? 'lg:hidden' : ''
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{NAV_LABELS[id][lang]}</span>
+                {group.label[lang]}
+              </div>
+              {group.items.map(({ id, icon: Icon }) => {
+                const active = isNavItemActive(id);
+                const badgeCount = id === 'tm' ? tmEntries.length : null;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => {
+                      setSection(id);
+                      setSidebarOpen(false);
+                    }}
+                    title={NAV_LABELS[id][lang]}
+                    className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all whitespace-nowrap ${
+                      sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                    } ${
+                      active
+                        ? 'qg-nav-active'
+                        : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]/65 hover:text-[var(--qg-text)]'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-[16px] w-[16px] shrink-0 transition-colors ${
+                        active
+                          ? 'text-[var(--qg-accent)]'
+                          : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
+                      }`}
+                    />
+                    <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                      {NAV_LABELS[id][lang]}
+                    </span>
+                    {badgeCount !== null && badgeCount > 0 && (
+                      <span
+                        className={`ml-auto font-mono text-[10px] tabular-nums text-[var(--qg-accent-soft)] ${
+                          sidebarCollapsed ? 'lg:hidden' : ''
+                        }`}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+
+          {/* Active Project Summary Card inside Sidebar */}
+          {activeProject && (
+            <div className={sidebarCollapsed ? 'hidden' : 'pt-2'}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('translation');
+                  setSidebarOpen(false);
+                }}
+                className="group w-full overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)]/92 text-left transition-colors hover:border-[var(--qg-accent)]/50"
+              >
+                <div className="flex items-center gap-2.5 p-2.5">
+                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
+                    <CoverImage
+                      src={activeProject.coverUrl}
+                      alt={activeProject.name}
+                      title={activeProject.name}
+                      className="h-full w-full"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-[var(--qg-text)] group-hover:text-[var(--qg-accent-soft)]">
+                      {activeProject.name}
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums text-[var(--qg-text-muted)]">
+                      <span>
+                        {activeProject.stats.translatedStrings}/{activeProject.stats.totalStrings}
+                      </span>
+                      <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
+                    </div>
+                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--qg-secondary)]">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{ width: `${activePct}%`, backgroundColor: 'var(--qg-accent)' }}
+                      />
+                    </div>
+                  </div>
+                </div>
               </button>
-            );
-          })}
+            </div>
+          )}
         </nav>
 
-        <div className="space-y-1 border-t border-[#212C42] p-3">
-          <button
-            onClick={() => {
-              setSection('help');
-              setSidebarOpen(false);
-            }}
-            className={`flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              section === 'help' ? 'bg-[#172033] text-[#38BDF8]' : 'text-slate-400 hover:bg-[#141C2B] hover:text-slate-100'
-            }`}
-          >
-            <HelpCircle className="h-4 w-4 shrink-0" />
-            <span>{NAV_LABELS.help[lang]}</span>
-          </button>
-          <button
-            onClick={() => {
-              setSection('about');
-              setSidebarOpen(false);
-            }}
-            className={`flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              section === 'about' ? 'bg-[#172033] text-[#38BDF8]' : 'text-slate-400 hover:bg-[#141C2B] hover:text-slate-100'
-            }`}
-          >
-            <Info className="h-4 w-4 shrink-0" />
-            <span>{NAV_LABELS.about[lang]}</span>
-          </button>
-          <div className="flex items-center justify-between px-3 pt-1.5 text-[11px] text-slate-500">
-            <span className="truncate">by Gogson25</span>
+        {/* Bottom area with integrated untouched dusk mountain artwork */}
+        <div className="relative mt-auto shrink-0 border-t border-[var(--qg-border)]/70 overflow-hidden">
+          <div className="pointer-events-none absolute inset-0">
+            <MountainArt variant="sidebar" className="h-full w-full object-bottom opacity-60" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[var(--qg-rail)] via-[var(--qg-rail)]/55 to-[var(--qg-rail)]/88" />
+          </div>
+
+          <div className="relative z-10 space-y-1 p-2.5">
             <button
-              onClick={() => setSettings((s) => ({ ...s, interfaceLang: s.interfaceLang === 'ka' ? 'en' : 'ka' }))}
-              className="shrink-0 font-medium text-slate-400 hover:text-white"
+              onClick={() => {
+                setSettingsTab('theme');
+                setSectionRaw('settings');
+                setSidebarOpen(false);
+              }}
+              title={lang === 'ka' ? 'თემების სტუდია' : 'Theme Studio'}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+              } ${
+                section === 'settings' && settingsTab === 'theme'
+                  ? 'qg-nav-active'
+                  : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]/50 hover:text-[var(--qg-text)]'
+              }`}
             >
-              {lang === 'ka' ? 'KA / EN' : 'EN / KA'}
+              <Palette className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />
+              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>
+                {lang === 'ka' ? 'თემების სტუდია' : 'Theme Studio'}
+              </span>
             </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  setSection('help');
+                  setSidebarOpen(false);
+                }}
+                title={NAV_LABELS.help[lang]}
+                className={`flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-hover)]/50 hover:text-[var(--qg-text)] ${
+                  sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                }`}
+              >
+                <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>{NAV_LABELS.help[lang]}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setSection('about');
+                  setSidebarOpen(false);
+                }}
+                title={NAV_LABELS.about[lang]}
+                className={`flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-hover)]/50 hover:text-[var(--qg-text)] ${
+                  sidebarCollapsed ? 'lg:hidden' : ''
+                }`}
+              >
+                <Info className="h-3.5 w-3.5 shrink-0" />
+                <span>{NAV_LABELS.about[lang]}</span>
+              </button>
+            </div>
+
+            <div
+              className={`flex items-center justify-between gap-2 px-2 pt-2 text-[10px] text-[var(--qg-text-secondary)] ${
+                sidebarCollapsed ? 'lg:flex-col lg:px-0' : ''
+              }`}
+            >
+              <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                <div className="truncate font-medium text-[var(--qg-text)]/90">
+                  Created by Gogson25 — Goga Otarashvili
+                </div>
+                <div className="font-mono text-[9px] text-[var(--qg-text-muted)]">QartuGame v1.0</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  onClick={() => setSettings((s) => ({ ...s, interfaceLang: s.interfaceLang === 'ka' ? 'en' : 'ka' }))}
+                  title={lang === 'ka' ? 'ენის შეცვლა' : 'Switch Language'}
+                  className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)]/85 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]"
+                >
+                  {lang === 'ka' ? 'KA' : 'EN'}
+                </button>
+                <button
+                  onClick={() => setSidebarCollapsed((c) => !c)}
+                  title={sidebarCollapsed ? (lang === 'ka' ? 'გაშლა' : 'Expand sidebar') : (lang === 'ka' ? 'ჩაკეცვა' : 'Collapse sidebar')}
+                  className="hidden rounded border border-[var(--qg-border)] bg-[var(--qg-surface)]/85 p-1 text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)] lg:inline-flex"
+                >
+                  {sidebarCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </aside>
 
       {sidebarOpen && (
-        <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />
+        <div className="fixed inset-0 z-30 bg-black/65 backdrop-blur-[2px] lg:hidden" onClick={() => setSidebarOpen(false)} />
       )}
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#212C42] bg-[#0E131F] px-5">
-          <div className="flex min-w-0 items-center gap-3">
+        {/* Top Bar with subtle untouched mountain atmosphere */}
+        <header className="relative flex h-14 shrink-0 items-center justify-between gap-4 overflow-hidden border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5">
+          <div className="pointer-events-none absolute inset-0">
+            <MountainArt variant="banner" className="h-full w-full object-center opacity-22" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[var(--qg-rail)]/96 via-[var(--qg-rail)]/80 to-[var(--qg-rail)]/92" />
+          </div>
+
+          <div className="relative z-10 flex min-w-0 items-center gap-3">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="rounded p-1.5 text-slate-400 hover:bg-[#172033] hover:text-white lg:hidden"
+              className="rounded-lg p-1.5 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
               aria-label="Open navigation"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
-              <span className="whitespace-nowrap font-medium text-white">{NAV_LABELS[section][lang]}</span>
-              {activeProject && (
+            <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--qg-text-muted)]">
+              <span className="whitespace-nowrap font-semibold text-[var(--qg-text)]">
+                {NAV_LABELS[section][lang]}
+              </span>
+              {projectsWithStats.length > 1 && activeProject ? (
                 <>
                   <span aria-hidden="true">/</span>
-                  <span className="truncate text-slate-300">{activeProject.name}</span>
+                  <select
+                    value={activeProject.id}
+                    onChange={(e) => handleSelectProject(e.target.value)}
+                    aria-label={lang === 'ka' ? 'პროექტის არჩევა' : 'Select project'}
+                    className="max-w-[200px] truncate rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2 py-1 text-xs font-medium text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
+                  >
+                    {projectsWithStats.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
                 </>
+              ) : (
+                activeProject && (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <span className="truncate text-[var(--qg-text-secondary)]">{activeProject.name}</span>
+                  </>
+                )
               )}
             </div>
           </div>
 
-          <button
-            onClick={() => setWizardOpen(true)}
-            className="shrink-0 whitespace-nowrap rounded-lg bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-[#7DD3FC]"
-          >
-            {t('addGame', lang)}
-          </button>
+          <div className="relative z-10 flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsTab('ai');
+                setSectionRaw('settings');
+              }}
+              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] md:inline-flex"
+              title={lang === 'ka' ? 'Gemini პარამეტრები' : 'Gemini Settings'}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+              <span className="font-mono text-[11px]">{settings.geminiModelId}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSection('tm')}
+              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] sm:inline-flex"
+              title={lang === 'ka' ? 'თარგმანის მეხსიერების გახსნა' : 'Open Translation Memory'}
+            >
+              <Database className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
+              <span>TM</span>
+              <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">{approvedTmCount}</span>
+            </button>
+
+            <button
+              onClick={() => setWizardOpen(true)}
+              className="qg-btn-primary shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs"
+            >
+              {t('addGame', lang)}
+            </button>
+          </div>
         </header>
 
+        {/* Compact Project Statistics Strip */}
+        {showStatsStrip && activeProject && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--qg-border)] bg-[var(--qg-surface)]/75 px-5 py-2">
+            <div className="flex flex-wrap items-center gap-5">
+              <div className="flex items-center gap-2.5">
+                <CircularProgress value={activePct} size={36} strokeWidth={3} />
+                <div>
+                  <div className="text-[11px] font-semibold text-[var(--qg-text)]">
+                    {activeProject.name}
+                  </div>
+                  <div className="text-[10px] text-[var(--qg-text-muted)]">
+                    {activeProject.engine} {activeProject.engineVersion}
+                  </div>
+                </div>
+              </div>
+
+              <div className="hidden h-7 w-px bg-[var(--qg-border)] sm:block" />
+
+              <div className="flex flex-wrap items-center gap-5 text-xs">
+                <div>
+                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'სულ' : 'Total'}</span>
+                  <div className="font-mono text-xs font-semibold tabular-nums text-[var(--qg-text)]">
+                    {activeProject.stats.totalStrings}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'ნათარგმნი' : 'Translated'}</span>
+                  <div className="font-mono text-xs font-semibold tabular-nums text-[var(--qg-success)]">
+                    {activeProject.stats.translatedStrings}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'გადასახ.' : 'Review'}</span>
+                  <div className="font-mono text-xs font-semibold tabular-nums text-[var(--qg-warning)]">
+                    {activeReviewCount}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'შეცდ.' : 'Errors'}</span>
+                  <div
+                    className={`font-mono text-xs font-semibold tabular-nums ${
+                      activeProject.stats.errorStrings > 0 ? 'text-[var(--qg-error)]' : 'text-[var(--qg-success)]'
+                    }`}
+                  >
+                    {activeProject.stats.errorStrings}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {section !== 'translation' && (
+              <button
+                type="button"
+                onClick={() => setSection('translation')}
+                className="qg-btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium whitespace-nowrap"
+              >
+                <span>{lang === 'ka' ? 'თარგმანის გაგრძელება' : 'Continue Translation'}</span>
+                <ArrowRight className="h-3 w-3 text-[var(--qg-accent)]" />
+              </button>
+            )}
+          </div>
+        )}
+
         {!isDesktop && section === 'dashboard' && (
-          <div className="border-b border-[#212C42] bg-[#0E131F]/80 px-5 py-1.5 text-[11px] text-slate-400">
+          <div className="border-b border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-5 py-1.5 text-[11px] text-[var(--qg-text-muted)]">
             {t('browserModeNotice', lang)}
           </div>
         )}
 
-        {!settings.advancedMode && ['games', 'archives', 'translation', 'fonts', 'build'].includes(section) && (
+        {!settings.advancedMode && ['games', 'resources', 'archives', 'translation', 'fonts', 'build'].includes(section) && (
           <WorkflowGuideBar
             lang={lang}
             currentSection={section}
@@ -1045,10 +1495,26 @@ export default function App() {
               isDesktop={isDesktop}
               projects={projectsWithStats}
               activeProjectId={activeProject?.id ?? ''}
+              tmEntries={tmEntries}
+              geminiModelId={settings.geminiModelId}
               onSelectProject={handleSelectProject}
               onUpdateProjectCover={handleUpdateProjectCover}
               onNavigate={setSection}
               onOpenWizard={() => setWizardOpen(true)}
+            />
+          )}
+          {section === 'tm' && (
+            <TranslationMemoryView
+              lang={lang}
+              projects={projectsWithStats}
+              activeProject={activeProject}
+              tmEntries={tmEntries}
+              tmUsageEvents={tmUsageEvents}
+              usageHistory={usageHistory}
+              settings={settings}
+              onSaveTmEntries={handleSaveTmEntries}
+              onUpdateSettings={updateSettings}
+              onAddGlossaryTerm={handleAddGlossaryTerm}
             />
           )}
           {section === 'setup' && (
@@ -1074,17 +1540,27 @@ export default function App() {
               onOpenWizard={() => setWizardOpen(true)}
             />
           )}
-          {section === 'archives' && (
-            <ArchiveExplorerView
+          {section === 'resources' && (
+            <ResourcesView
               lang={lang}
               isDesktop={isDesktop}
+              activeTab={resourceTab}
+              onTabChange={setResourceTab}
               tools={tools}
               activeProject={activeProject}
+              entries={activeEntries}
+              fonts={activeFonts}
+              audioAssets={activeAudio}
+              subtitles={subtitles}
               initialArchivePath={pendingArchivePath}
               onInitialArchiveHandled={() => setPendingArchivePath(null)}
               onToolsChange={setTools}
               onNavigate={setSection}
               onImportedFromArchive={handleImportedFromArchive}
+              onAssignFont={handleAssignFont}
+              onAddFontAsset={handleAddFontAsset}
+              onUpdateAudio={handleUpdateAudio}
+              onReplaceSubtitles={handleReplaceSubtitles}
             />
           )}
           {section === 'translation' && (
@@ -1096,6 +1572,8 @@ export default function App() {
               glossary={activeGlossary}
               characters={activeCharacters}
               tmEntries={tmEntries}
+              tmUsageEvents={tmUsageEvents}
+              usageHistory={usageHistory}
               settings={settings}
               onUpdateEntry={handleUpdateEntry}
               onBatchUpdateEntries={handleBatchUpdateEntries}
@@ -1106,6 +1584,9 @@ export default function App() {
               onUpdateCharacter={handleUpdateCharacter}
               onDeleteCharacter={handleDeleteCharacter}
               onSaveToTm={handleSaveToTm}
+              onSaveTmEntries={handleSaveTmEntries}
+              onRecordTmUsageEvents={handleRecordTmUsageEvents}
+              onUpdateSettings={updateSettings}
               onOpenWizard={() => setWizardOpen(true)}
               onNavigate={setSection}
               focusEntryId={focusEntryId}
@@ -1114,38 +1595,6 @@ export default function App() {
                 setFocusEntryId(null);
                 setFocusFilterErrors(false);
               }}
-            />
-          )}
-          {section === 'models' && (
-            <ModelsView
-              lang={lang}
-              isDesktop={isDesktop}
-              settings={settings}
-              candidates={CANDIDATE_OLLAMA_MODELS}
-              hardware={hardware}
-              onUpdateSettings={updateSettings}
-            />
-          )}
-          {section === 'fonts' && (
-            <FontsView
-              lang={lang}
-              isDesktop={isDesktop}
-              project={activeProject}
-              fonts={activeFonts}
-              entries={activeEntries}
-              onAssignFont={handleAssignFont}
-              onAddFontAsset={handleAddFontAsset}
-            />
-          )}
-          {section === 'audio' && (
-            <AudioView
-              lang={lang}
-              isDesktop={isDesktop}
-              project={activeProject}
-              audioAssets={activeAudio}
-              subtitles={subtitles}
-              onUpdateAudio={handleUpdateAudio}
-              onReplaceSubtitles={handleReplaceSubtitles}
             />
           )}
           {section === 'build' && (
@@ -1179,16 +1628,6 @@ export default function App() {
               onNavigateToFonts={() => setSection('fonts')}
             />
           )}
-          {section === 'tools' && (
-            <ToolsView
-              lang={lang}
-              isDesktop={isDesktop}
-              tools={tools}
-              activeGameDir={activeProject?.gameDir}
-              onToolsChange={setTools}
-              onUpdateSettings={updateSettings}
-            />
-          )}
           {section === 'settings' && (
             <SettingsView
               lang={lang}
@@ -1196,13 +1635,50 @@ export default function App() {
               settings={settings}
               hardware={hardware}
               logs={logs}
+              activeTab={settingsTab}
+              onTabChange={setSettingsTab}
+              renderModelsTab={() => (
+                <ModelsView
+                  lang={lang}
+                  isDesktop={isDesktop}
+                  settings={settings}
+                  candidates={CANDIDATE_OLLAMA_MODELS}
+                  hardware={hardware}
+                  onUpdateSettings={updateSettings}
+                />
+              )}
+              renderDependenciesTab={() => (
+                <div className="space-y-4">
+                  <ToolsView
+                    lang={lang}
+                    isDesktop={isDesktop}
+                    tools={tools}
+                    activeGameDir={activeProject?.gameDir}
+                    onToolsChange={setTools}
+                    onUpdateSettings={updateSettings}
+                  />
+                  <SetupCenterView
+                    lang={lang}
+                    isDesktop={isDesktop}
+                    tools={tools}
+                    hardware={hardware}
+                    ollamaEndpoint={settings.aiEndpoint}
+                    onToolsChange={setTools}
+                    onNavigate={setSection}
+                  />
+                </div>
+              )}
+              renderAboutTab={() => (
+                <div className="space-y-4">
+                  <AboutView lang={lang} />
+                  <HelpView lang={lang} />
+                </div>
+              )}
               onUpdateSettings={updateSettings}
               onNavigate={setSection}
               onClearBrowserData={handleClearBrowserData}
             />
           )}
-          {section === 'help' && <HelpView lang={lang} />}
-          {section === 'about' && <AboutView lang={lang} />}
         </main>
       </div>
 

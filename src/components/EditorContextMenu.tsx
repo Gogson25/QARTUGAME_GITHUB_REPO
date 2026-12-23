@@ -292,14 +292,14 @@ export function EditorContextMenu({
   };
 
   const itemCls =
-    'flex w-full items-center justify-between gap-4 rounded px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-[#172033] hover:text-white disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent';
+    'flex w-full items-center justify-between gap-4 rounded px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-[var(--qg-surface)] hover:text-white disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent';
 
   return (
     <div
       ref={menuRef}
       style={{ left: pos.left, top: pos.top }}
       role="menu"
-      className="fixed z-50 w-60 rounded-lg border border-[#2A3752] bg-[#0E131F] p-1.5 shadow-2xl"
+      className="fixed z-50 w-60 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-1.5 shadow-2xl"
       onContextMenu={(ev) => ev.preventDefault()}
     >
       {isEditable && (
@@ -318,7 +318,7 @@ export function EditorContextMenu({
             </span>
             <span className="font-mono text-[10px] text-slate-500">Ctrl+Y</span>
           </button>
-          <div className="my-1 border-t border-[#212C42]" />
+          <div className="my-1 border-t border-[var(--qg-border)]" />
         </>
       )}
 
@@ -386,7 +386,7 @@ export function EditorContextMenu({
 
       {menu.entry && onEntryAction && (
         <>
-          <div className="my-1 border-t border-[#212C42]" />
+          <div className="my-1 border-t border-[var(--qg-border)]" />
           <div className="px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-500">
             {isKa ? 'ლოკალიზაცია' : 'Localization'}
           </div>
@@ -400,7 +400,7 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <Copy className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <Copy className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
               <span>{isKa ? 'ორიგინალი ტექსტის კოპირება' : 'Copy Original Text'}</span>
             </span>
           </button>
@@ -431,7 +431,7 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <ClipboardPaste className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <ClipboardPaste className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
               <span>{isKa ? 'თარგმანში ჩასმა' : 'Paste into Translation'}</span>
             </span>
           </button>

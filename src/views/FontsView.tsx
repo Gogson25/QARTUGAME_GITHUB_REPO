@@ -226,7 +226,7 @@ export function FontsView({
     }
 
     const fileName = picked.split(/[\\/]/).pop() || 'font.ttf';
-    registerInspectedAsset(fileName, picked, inspection.totalGlyphCount * 128, inspection);
+    registerInspectedAsset(fileName, picked, inspection.fileSizeBytes ?? 0, inspection);
   };
 
   return (
@@ -246,12 +246,12 @@ export function FontsView({
           {isDesktop && (
             <button
               onClick={() => void handleDesktopInspect()}
-              className="rounded-lg border border-[#2E3D5A] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#172033]"
+              className="rounded-lg border border-[var(--qg-border)] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)]"
             >
               {isKa ? 'დისკიდან შემოწმება (.ttf/.otf/.ufont)' : 'Inspect From Disk (.ttf/.otf/.ufont)'}
             </button>
           )}
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-[#38BDF8] px-3.5 py-2 text-xs font-semibold text-[#0B0F17] hover:bg-[#7DD3FC]">
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]">
             <Upload className="h-3.5 w-3.5" />
             <span>{isKa ? 'ფონტის შემოწმება / დამატება (.ttf/.otf)' : 'Inspect / Import Font (.ttf/.otf)'}</span>
             <input type="file" accept=".ttf,.otf" className="hidden" onChange={(e) => void handleImportLocalFont(e)} />
@@ -273,12 +273,12 @@ export function FontsView({
 
       {/* Real SFNT Binary Inspection Report */}
       {activeInspection && activeInspection.valid && (
-        <div className="rounded-xl border border-[#212C42] bg-[#111724] p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#212C42] pb-3">
+        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--qg-border)] pb-3">
             <div>
               <div className="text-sm font-semibold text-white">
                 {activeInspection.fullName}{' '}
-                <span className="font-mono text-xs font-normal text-[#38BDF8]">({activeInspection.format})</span>
+                <span className="font-mono text-xs font-normal text-[var(--qg-accent)]">({activeInspection.format})</span>
               </div>
               <div className="mt-1 text-[11px] text-slate-400">
                 {activeInspection.familyName} · {activeInspection.subfamilyName} · {activeInspection.totalGlyphCount} glyphs
@@ -302,9 +302,9 @@ export function FontsView({
 
           <div className="grid gap-3 md:grid-cols-3">
             {activeInspection.ranges.map((rng) => (
-              <div key={rng.id} className="rounded-lg border border-[#212C42] bg-[#0B0F17] p-3.5 text-xs space-y-2">
+              <div key={rng.id} className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5 text-xs space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-[11px] text-[#38BDF8]">{rng.range}</span>
+                  <span className="font-mono text-[11px] text-[var(--qg-accent)]">{rng.range}</span>
                   <span className={`font-mono font-semibold tabular-nums ${rng.coveragePct === 100 ? 'text-emerald-400' : rng.coveragePct > 0 ? 'text-amber-400' : 'text-red-400'}`}>
                     {rng.coveragePct}%
                   </span>
@@ -324,6 +324,40 @@ export function FontsView({
             ))}
           </div>
 
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--qg-border)] pt-3 text-[11px] text-slate-400">
+            <span>
+              {isKa ? 'მთავრული' : 'Mtavruli'}:{' '}
+              <span className={activeInspection.mtavruliComplete ? 'text-emerald-400' : 'text-amber-400'}>
+                {activeInspection.mtavruliComplete ? (isKa ? 'სრული' : 'Complete') : (isKa ? 'არასრული' : 'Incomplete')}
+              </span>
+            </span>
+            <span>·</span>
+            <span>
+              {isKa ? 'ნუსხური' : 'Nuskhuri'}:{' '}
+              <span className={activeInspection.nuskhuriComplete ? 'text-emerald-400' : 'text-slate-300'}>
+                {activeInspection.nuskhuriComplete ? (isKa ? 'სრული' : 'Complete') : (isKa ? 'ნაწილობრივი/არა' : 'Partial/Missing')}
+              </span>
+            </span>
+            <span>·</span>
+            <span>
+              {isKa ? 'პუნქტუაცია („“–—…)' : 'Punctuation („“–—…)'}:{' '}
+              <span className={activeInspection.punctuationComplete ? 'text-emerald-400' : 'text-amber-400'}>
+                {activeInspection.punctuationComplete
+                  ? (isKa ? 'სრული' : 'Complete')
+                  : `${isKa ? 'აკლია' : 'Missing'}: ${(activeInspection.missingPunctuation ?? []).join(' ')}`}
+              </span>
+            </span>
+            <span>·</span>
+            <span>
+              {isKa ? 'ციფრები (0–9)' : 'Digits (0–9)'}:{' '}
+              <span className={activeInspection.digitsComplete ? 'text-emerald-400' : 'text-amber-400'}>
+                {activeInspection.digitsComplete
+                  ? (isKa ? 'სრული' : 'Complete')
+                  : `${isKa ? 'აკლია' : 'Missing'}: ${(activeInspection.missingDigits ?? []).join(' ')}`}
+              </span>
+            </span>
+          </div>
+
           {activeInspection.projectMissingChars.length > 0 && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
               {isKa ? 'პროექტის თარგმანებში გამოყენებული ნაკლული სიმბოლოები: ' : 'Missing chars used in your translations: '}
@@ -334,10 +368,10 @@ export function FontsView({
       )}
 
       {/* Live Georgian Preview (Mkhedruli + Mtavruli) */}
-      <div className="rounded-xl border border-[#212C42] bg-[#111724] p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#212C42] pb-3">
+      <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] pb-3">
           <div className="flex items-center gap-2 text-xs text-slate-300">
-            <Type className="h-4 w-4 text-[#38BDF8]" />
+            <Type className="h-4 w-4 text-[var(--qg-accent)]" />
             <span>
               {isKa ? 'ცოცხალი ქართული ნიმუში (მხედრული და მთავრული)' : 'Live Georgian Preview (Mkhedruli & Mtavruli)'}:{' '}
               <strong className="text-white">{activeReplacement?.name ?? 'Noto Sans Georgian'}</strong>
@@ -352,15 +386,15 @@ export function FontsView({
           style={{ fontFamily: activeReplacement?.familyCss ?? '"Noto Sans Georgian", sans-serif' }}
         >
           <div className="text-xl font-semibold leading-snug">{SAMPLE_MKHEDRULI}</div>
-          <div className="text-lg tracking-wide text-[#38BDF8]">{SAMPLE_MTAVRULI}</div>
+          <div className="text-lg tracking-wide text-[var(--qg-accent)]">{SAMPLE_MTAVRULI}</div>
           <div className="text-sm text-slate-400">{SAMPLE_PUNCT}</div>
         </div>
       </div>
 
       {/* Dual Panel */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-          <div className="border-b border-[#212C42] bg-[#0E131F] px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
+        <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+          <div className="border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
             {isKa ? 'პროექტის ფონტები' : 'PROJECT FONTS'}
           </div>
           {fonts.length === 0 ? (
@@ -370,7 +404,7 @@ export function FontsView({
                 : 'No font assets imported yet. Upload a .ttf/.otf file above to run a real binary glyph audit.'}
             </div>
           ) : (
-            <div className="divide-y divide-[#1A2336]">
+            <div className="divide-y divide-[var(--qg-elevated)]">
               {fonts.map((font) => {
                 const selected = activeGameFont?.id === font.id;
                 const rep = allReplacementFonts.find((r) => r.id === font.replacementFontId);
@@ -382,7 +416,7 @@ export function FontsView({
                       setLastInspection(font.inspection ?? null);
                     }}
                     className={`block w-full px-5 py-4 text-left transition-colors ${
-                      selected ? 'bg-[#172033]' : 'hover:bg-[#141C2B]'
+                      selected ? 'bg-[var(--qg-surface)]' : 'hover:bg-[var(--qg-rail)]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -416,11 +450,11 @@ export function FontsView({
           )}
         </div>
 
-        <div className="overflow-hidden rounded-xl border border-[#212C42] bg-[#111724]">
-          <div className="border-b border-[#212C42] bg-[#0E131F] px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
+        <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+          <div className="border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
             {isKa ? 'ქართული ჩანაცვლებითი ფონტები' : 'REPLACEMENT FONT CATALOG'}
           </div>
-          <div className="divide-y divide-[#1A2336]">
+          <div className="divide-y divide-[var(--qg-elevated)]">
             {allReplacementFonts.map((rep) => {
               const isAssigned = activeGameFont?.replacementFontId === rep.id;
               return (
@@ -440,7 +474,7 @@ export function FontsView({
                       className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
                         isAssigned
                           ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-[#172033] text-slate-200 hover:bg-[#38BDF8] hover:text-[#0B0F17]'
+                          : 'bg-[var(--qg-surface)] text-slate-200 hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]'
                       }`}
                     >
                       {isAssigned ? (isKa ? 'არჩეულია' : 'Assigned') : (isKa ? 'მინიჭება' : 'Assign')}

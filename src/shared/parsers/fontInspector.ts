@@ -28,6 +28,12 @@ export interface FontInspectionResult {
   ranges: GeorgianRangeCoverage[];
   mkhedruliComplete: boolean;
   mtavruliComplete: boolean;
+  nuskhuriComplete?: boolean;
+  punctuationComplete?: boolean;
+  digitsComplete?: boolean;
+  missingPunctuation?: string[];
+  missingDigits?: string[];
+  fileSizeBytes?: number;
   overallGeorgianPct: number;
   projectMissingChars: string[];
 }
@@ -36,6 +42,8 @@ const GEORGIAN_BASIC_MKHEDRULI = Array.from({ length: 33 }, (_, i) => 0x10d0 + i
 const GEORGIAN_BASIC_ASOMTAVRULI = Array.from({ length: 38 }, (_, i) => 0x10a0 + i);
 const GEORGIAN_EXTENDED_MTAVRULI = Array.from({ length: 48 }, (_, i) => 0x1c90 + i);
 const GEORGIAN_SUPPLEMENT_NUSKHURI = Array.from({ length: 38 }, (_, i) => 0x2d00 + i);
+const GEORGIAN_PUNCTUATION = [0x201e, 0x201c, 0x2013, 0x2014, 0x2026]; // „ “ – — …
+const ASCII_DIGITS = Array.from({ length: 10 }, (_, i) => 0x0030 + i); // 0–9
 
 function getU16(view: DataView, offset: number): number {
   return view.getUint16(offset, false);
@@ -122,20 +130,26 @@ function parseCmapTable(view: DataView, offset: number, byteLength: number): Set
       const startChar = getU32(view, rec);
       const endChar = getU32(view, rec + 4);
       const startGlyph = getU32(view, rec + 8);
-      if (startGlyph === 0 && startChar === endChar) continue;
-      // Only collect ranges intersecting Georgian or reasonable BMP cap for speed
-      if (endChar >= 0x10a0 && startChar <= 0x2d2f) {
-        for (let cp = Math.max(startChar, 0x10a0); cp <= Math.min(endChar, 0x2d2f); cp += 1) {
+      if (endChar < startChar) continue;
+      // Glyph 0 is .notdef; if startGlyph is 0, the first char in the group is unmapped
+      const effectiveStart = startGlyph === 0 ? startChar + 1 : startChar;
+      if (effectiveStart > endChar) continue;
+      // Collect ranges intersecting Georgian, Latin-1/ASCII digits, and common punctuation
+      if (endChar >= 0x10a0 && effectiveStart <= 0x2d2f) {
+        for (let cp = Math.max(effectiveStart, 0x10a0); cp <= Math.min(endChar, 0x2d2f); cp += 1) {
           codePoints.add(cp);
         }
       }
-      if (startChar <= 0x00ff) {
-        for (let cp = startChar; cp <= Math.min(endChar, 0x00ff); cp += 1) {
+      if (effectiveStart <= 0x00ff) {
+        for (let cp = effectiveStart; cp <= Math.min(endChar, 0x00ff); cp += 1) {
           codePoints.add(cp);
         }
       }
-      // Track total unique count safely
-      codePoints.add(startChar);
+      if (endChar >= 0x2010 && effectiveStart <= 0x2030) {
+        for (let cp = Math.max(effectiveStart, 0x2010); cp <= Math.min(endChar, 0x2030); cp += 1) {
+          codePoints.add(cp);
+        }
+      }
     }
   } else if (bestFormat === 4 && bestSubtable + 14 <= byteLength) {
     const segCountX2 = getU16(view, bestSubtable + 6);
@@ -222,6 +236,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
       mkhedruliComplete: false,
       mtavruliComplete: false,
       overallGeorgianPct: 0,
+      fileSizeBytes: bytes.byteLength,
       projectMissingChars: [],
     };
   }
@@ -246,6 +261,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
       mkhedruliComplete: false,
       mtavruliComplete: false,
       overallGeorgianPct: 0,
+      fileSizeBytes: bytes.byteLength,
       projectMissingChars: [],
     };
   }
@@ -265,6 +281,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
       mkhedruliComplete: false,
       mtavruliComplete: false,
       overallGeorgianPct: 0,
+      fileSizeBytes: bytes.byteLength,
       projectMissingChars: [],
     };
   }
@@ -316,6 +333,15 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
 
   const mkhedruliComplete = GEORGIAN_BASIC_MKHEDRULI.every((cp) => supported.has(cp));
   const mtavruliComplete = GEORGIAN_EXTENDED_MTAVRULI.every((cp) => supported.has(cp));
+  const nuskhuriComplete = GEORGIAN_SUPPLEMENT_NUSKHURI.every((cp) => supported.has(cp));
+  const missingPunctuation = GEORGIAN_PUNCTUATION
+    .filter((cp) => !supported.has(cp))
+    .map((cp) => String.fromCodePoint(cp));
+  const missingDigits = ASCII_DIGITS
+    .filter((cp) => !supported.has(cp))
+    .map((cp) => String.fromCodePoint(cp));
+  const punctuationComplete = missingPunctuation.length === 0;
+  const digitsComplete = missingDigits.length === 0;
 
   const projectMissingSet = new Set<string>();
   for (const text of extraProjectTexts) {
@@ -343,6 +369,12 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
     ranges: [basicRange, extendedRange, supplementRange],
     mkhedruliComplete,
     mtavruliComplete,
+    nuskhuriComplete,
+    punctuationComplete,
+    digitsComplete,
+    missingPunctuation,
+    missingDigits,
+    fileSizeBytes: bytes.byteLength,
     overallGeorgianPct: totalCp > 0 ? Math.round((supportedCp / totalCp) * 100) : 0,
     projectMissingChars: Array.from(projectMissingSet),
   };

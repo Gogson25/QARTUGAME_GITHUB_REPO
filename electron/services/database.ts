@@ -5,16 +5,67 @@ import type {
   AudioAsset,
   BuildHistoryEntry,
   CharacterProfile,
+  DatabaseInfo,
   DiagnosticLogEntry,
+  EntriesPageRequest,
+  EntriesPageResult,
   GameFontAsset,
   GameProject,
+  GeminiUsageRecord,
   GlossaryTerm,
+  KnowledgeBaseEntry,
+  ResourceFingerprint,
   RestorePoint,
   SubtitleCue,
+  TmPageRequest,
+  TmPageResult,
+  TmUsageEvent,
   TranslationCheckpoint,
   TranslationEntry,
   TranslationMemoryEntry,
 } from '../../src/shared/types.js';
+import { normalizeTmRecord } from '../../src/shared/tmEngine.js';
+
+const CURRENT_SCHEMA_VERSION = 6;
+
+const DEFAULT_KNOWLEDGE_BASE: KnowledgeBaseEntry[] = [
+  {
+    id: 'kb_ue_pak_iostore',
+    category: 'archives',
+    title: 'UE4/UE5 .pak vs IoStore (.utoc/.ucas)',
+    content:
+      'Legacy UE4 games ship cooked assets inside .pak files read by RePak. UE5 and late UE4 games often pair a thin .pak (containing .locres/.ini/config) with IoStore containers (.utoc/.ucas) handled by Retoc and CUE4Parse. Place Georgian localization mods under Content/Paks/~mods with a _P suffix so the engine mounts them with higher priority.',
+    tags: ['ue4', 'ue5', 'pak', 'iostore', 'retoc', 'repak'],
+    updatedAt: '2026-12-23T00:00:00.000Z',
+  },
+  {
+    id: 'kb_locres_versions',
+    category: 'engine',
+    title: 'Unreal Engine LOCRES Versions (v0–v3)',
+    content:
+      'LOCRES v0 (Legacy) lacks a magic header and stores namespace/key hashes inline. v1 (Compact) uses a string table; v2 (Optimized) adds CRC32/CityHash64 key hashes; v3 (Optimized CityHash64 UTF-16) is standard across UE4.22+ and UE5. Always preserve Namespace + Key pairs even when English source strings are identical.',
+    tags: ['locres', 'ue4', 'ue5', 'cityhash'],
+    updatedAt: '2026-12-23T00:00:00.000Z',
+  },
+  {
+    id: 'kb_georgian_fonts',
+    category: 'fonts',
+    title: 'Georgian Unicode Ranges & Slate CompositeFont',
+    content:
+      'Georgian UI localization requires complete Mkhedruli (U+10D0–U+10FF) and Mtavruli (U+1C90–U+1CBF) glyphs for all-caps headers, plus Georgian quotation marks („ “) and dashes (– —). In Unreal Engine, fonts are packaged as FontFace (.ufont) referenced by CompositeFont assets. Always validate extracted SFNT bytes via cmap Format 4/12 before assuming extraction succeeded.',
+    tags: ['fonts', 'georgian', 'mkhedruli', 'mtavruli', 'ufont', 'slate'],
+    updatedAt: '2026-12-23T00:00:00.000Z',
+  },
+  {
+    id: 'kb_oodle_aes',
+    category: 'troubleshooting',
+    title: 'Oodle Compression & AES Keys',
+    content:
+      'Many commercial Unreal Engine archives use Oodle compression (oo2core_*_win64.dll) and optional AES-256 encryption. QartuGame never downloads proprietary Oodle DLLs; point Settings → Dependencies to the legitimate DLL shipped inside your own game installation.',
+    tags: ['oodle', 'aes', 'compression', 'archives'],
+    updatedAt: '2026-12-23T00:00:00.000Z',
+  },
+];
 
 export const SQLITE_MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -132,6 +183,45 @@ export const SQLITE_MIGRATIONS = [
     data TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );`,
+  `CREATE INDEX IF NOT EXISTS idx_entries_project_namespace ON translation_entries(project_id, namespace);`,
+  `CREATE TABLE IF NOT EXISTS knowledge_base (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS resource_fingerprints (
+    project_id TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, relative_path),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );`,
+  `CREATE TABLE IF NOT EXISTS gemini_usage_history (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    data_json TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_gemini_usage_created ON gemini_usage_history(created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_tm_source ON translation_memory(source_text);`,
+  `CREATE INDEX IF NOT EXISTS idx_tm_approved ON translation_memory(approved);`,
+  `CREATE INDEX IF NOT EXISTS idx_tm_updated ON translation_memory(updated_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS tm_usage_events (
+    id TEXT PRIMARY KEY,
+    tm_id TEXT NOT NULL,
+    project_id TEXT,
+    match_type TEXT NOT NULL,
+    reused INTEGER NOT NULL DEFAULT 1,
+    avoided_request INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    data_json TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_tm_usage_project ON tm_usage_events(project_id, created_at DESC);`,
 ];
 
 interface JsonStoreShape {
@@ -144,7 +234,11 @@ interface JsonStoreShape {
   subtitles?: Record<string, SubtitleCue[]>;
   checkpoints?: Record<string, TranslationCheckpoint>;
   artworkCache?: Record<string, ArtworkMetadata>;
+  knowledgeBase?: KnowledgeBaseEntry[];
+  resourceFingerprints?: Record<string, ResourceFingerprint[]>;
+  geminiUsageHistory?: GeminiUsageRecord[];
   tm: TranslationMemoryEntry[];
+  tmUsageEvents?: TmUsageEvent[];
   builds: Record<string, BuildHistoryEntry>;
   restorePoints: Record<string, RestorePoint>;
   logs: DiagnosticLogEntry[];
@@ -174,6 +268,8 @@ export class QartuDatabase {
   private jsonPath: string;
   private dbPath: string;
   private sqliteDb: SqliteInstance | null = null;
+  private activeDriver: 'sqlite' | 'json-atomic' = 'json-atomic';
+  private driverError: string | undefined = undefined;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -182,7 +278,7 @@ export class QartuDatabase {
     this.jsonPath = path.join(this.dataDir, 'qartugame.store.json');
   }
 
-  async init(): Promise<{ driver: 'sqlite' | 'json-atomic' }> {
+  async init(): Promise<{ driver: 'sqlite' | 'json-atomic'; driverError?: string }> {
     try {
       const modName = 'better-sqlite3';
       const sqliteModule = await import(/* @vite-ignore */ modName);
@@ -194,12 +290,23 @@ export class QartuDatabase {
         db.exec(stmt);
       }
       db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
-        4,
+        CURRENT_SCHEMA_VERSION,
         new Date().toISOString(),
       );
       this.sqliteDb = db;
+      this.activeDriver = 'sqlite';
+      this.driverError = undefined;
+      if (this.getKnowledgeBase().length === 0) {
+        for (const entry of DEFAULT_KNOWLEDGE_BASE) {
+          this.saveKnowledgeBaseEntry(entry);
+        }
+      }
       return { driver: 'sqlite' };
-    } catch {
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.activeDriver = 'json-atomic';
+      this.driverError = reason;
+      console.warn(`[QartuDatabase] SQLite driver unavailable (${reason}). Falling back to atomic JSON store at ${this.jsonPath}.`);
       if (!fs.existsSync(this.jsonPath)) {
         this.writeJsonAtomic({
           projects: {},
@@ -211,15 +318,51 @@ export class QartuDatabase {
           subtitles: {},
           checkpoints: {},
           artworkCache: {},
+          knowledgeBase: DEFAULT_KNOWLEDGE_BASE,
+          resourceFingerprints: {},
+          geminiUsageHistory: [],
           tm: [],
+          tmUsageEvents: [],
           builds: {},
           restorePoints: {},
           logs: [],
           settings: {},
         });
+      } else if (this.getKnowledgeBase().length === 0) {
+        for (const entry of DEFAULT_KNOWLEDGE_BASE) {
+          this.saveKnowledgeBaseEntry(entry);
+        }
       }
-      return { driver: 'json-atomic' };
+      return { driver: 'json-atomic', driverError: reason };
     }
+  }
+
+  getInfo(): DatabaseInfo {
+    const filePath = this.activeDriver === 'sqlite' ? this.dbPath : this.jsonPath;
+    let fileSizeBytes = 0;
+    try {
+      if (fs.existsSync(filePath)) fileSizeBytes = fs.statSync(filePath).size;
+    } catch {
+      fileSizeBytes = 0;
+    }
+    const projects = this.getProjects();
+    let totalEntries = 0;
+    if (this.sqliteDb) {
+      const row = this.sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM translation_entries').get() as { cnt?: number } | undefined;
+      totalEntries = Number(row?.cnt ?? 0);
+    } else {
+      const store = this.readJson();
+      for (const list of Object.values(store.entries)) totalEntries += list.length;
+    }
+    return {
+      driver: this.activeDriver,
+      driverError: this.driverError,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      dbPath: filePath,
+      fileSizeBytes,
+      projectCount: projects.length,
+      entryCount: totalEntries,
+    };
   }
 
   private readJson(): JsonStoreShape {
@@ -235,7 +378,11 @@ export class QartuDatabase {
         subtitles: raw.subtitles ?? {},
         checkpoints: raw.checkpoints ?? {},
         artworkCache: raw.artworkCache ?? {},
+        knowledgeBase: raw.knowledgeBase ?? [],
+        resourceFingerprints: raw.resourceFingerprints ?? {},
+        geminiUsageHistory: raw.geminiUsageHistory ?? [],
         tm: raw.tm ?? [],
+        tmUsageEvents: raw.tmUsageEvents ?? [],
         builds: raw.builds ?? {},
         restorePoints: raw.restorePoints ?? {},
         logs: raw.logs ?? [],
@@ -252,7 +399,11 @@ export class QartuDatabase {
         subtitles: {},
         checkpoints: {},
         artworkCache: {},
+        knowledgeBase: [],
+        resourceFingerprints: {},
+        geminiUsageHistory: [],
         tm: [],
+        tmUsageEvents: [],
         builds: {},
         restorePoints: {},
         logs: [],
@@ -316,6 +467,8 @@ export class QartuDatabase {
       const tx = this.sqliteDb.transaction(() => {
         this.sqliteDb!.prepare('DELETE FROM translation_checkpoints WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM artwork_cache WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare('DELETE FROM resource_fingerprints WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare('DELETE FROM gemini_usage_history WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
       });
       tx();
@@ -331,6 +484,10 @@ export class QartuDatabase {
     if (store.subtitles) delete store.subtitles[projectId];
     if (store.checkpoints) delete store.checkpoints[projectId];
     if (store.artworkCache) delete store.artworkCache[projectId];
+    if (store.resourceFingerprints) delete store.resourceFingerprints[projectId];
+    if (store.geminiUsageHistory) {
+      store.geminiUsageHistory = store.geminiUsageHistory.filter((r) => r.projectId !== projectId);
+    }
     this.writeJsonAtomic(store);
   }
 
@@ -495,19 +652,141 @@ export class QartuDatabase {
     this.writeJsonAtomic(store);
   }
 
-  /* ---- Translation Memory ---- */
+  /* ---- Translation Memory 2.0 ---- */
 
   getTm(): TranslationMemoryEntry[] {
     if (this.sqliteDb) {
       const rows = this.sqliteDb
         .prepare('SELECT data_json FROM translation_memory ORDER BY updated_at DESC')
         .all() as Array<{ data_json: string }>;
-      return rows.map((r) => JSON.parse(r.data_json) as TranslationMemoryEntry);
+      return rows.map((r) => normalizeTmRecord(JSON.parse(r.data_json) as TranslationMemoryEntry));
     }
-    return this.readJson().tm;
+    return this.readJson().tm.map(normalizeTmRecord);
+  }
+
+  getTmPage(req: TmPageRequest): TmPageResult {
+    const offset = Math.max(0, req.offset || 0);
+    const limit = Math.max(1, Math.min(200, req.limit || 50));
+    const search = (req.search ?? '').trim().toLowerCase();
+    const scope = req.scope && req.scope !== 'all' ? req.scope : null;
+    const approvalStatus = req.approvalStatus && req.approvalStatus !== 'all' ? req.approvalStatus : null;
+    const projectId = req.projectId && req.projectId !== 'all' ? req.projectId : null;
+    const category = req.category && req.category !== 'all' ? req.category.toLowerCase() : null;
+
+    const all = this.getTm();
+    const filtered = all.filter((r) => {
+      if (scope && r.scope !== scope) return false;
+      if (approvalStatus && r.approvalStatus !== approvalStatus) return false;
+      if (projectId && r.projectId !== projectId) return false;
+      if (category && (r.contextCategory || '').toLowerCase() !== category) return false;
+      if (search) {
+        const hay = `${r.sourceText} ${r.targetText} ${r.projectName} ${r.speaker ?? ''} ${r.contextNote ?? ''}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    return {
+      entries: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      offset,
+      limit,
+    };
+  }
+
+  upsertTmRecord(rawEntry: TranslationMemoryEntry): void {
+    const m = normalizeTmRecord(rawEntry);
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO translation_memory
+            (id, source_text, target_text, source_lang, target_lang, project_name, approved, data_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             source_text = excluded.source_text,
+             target_text = excluded.target_text,
+             source_lang = excluded.source_lang,
+             target_lang = excluded.target_lang,
+             project_name = excluded.project_name,
+             approved = excluded.approved,
+             data_json = excluded.data_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          m.id,
+          m.sourceText,
+          m.targetText,
+          m.sourceLang,
+          m.targetLang,
+          m.projectName,
+          m.approved ? 1 : 0,
+          JSON.stringify(m),
+          m.updatedAt,
+        );
+      return;
+    }
+    const store = this.readJson();
+    const idx = store.tm.findIndex((x) => x.id === m.id);
+    if (idx >= 0) store.tm[idx] = m;
+    else store.tm.unshift(m);
+    this.writeJsonAtomic(store);
+  }
+
+  deleteTmRecord(id: string): void {
+    if (this.sqliteDb) {
+      this.sqliteDb.prepare('DELETE FROM translation_memory WHERE id = ?').run(id);
+      return;
+    }
+    const store = this.readJson();
+    store.tm = store.tm.filter((x) => x.id !== id);
+    this.writeJsonAtomic(store);
+  }
+
+  getTmUsageEvents(projectId?: string): TmUsageEvent[] {
+    if (this.sqliteDb) {
+      const rows = projectId
+        ? (this.sqliteDb
+            .prepare('SELECT data_json FROM tm_usage_events WHERE project_id = ? ORDER BY created_at DESC LIMIT 1000')
+            .all(projectId) as Array<{ data_json: string }>)
+        : (this.sqliteDb
+            .prepare('SELECT data_json FROM tm_usage_events ORDER BY created_at DESC LIMIT 1000')
+            .all() as Array<{ data_json: string }>);
+      return rows.map((r) => JSON.parse(r.data_json) as TmUsageEvent);
+    }
+    const list = this.readJson().tmUsageEvents ?? [];
+    return (projectId ? list.filter((e) => e.projectId === projectId) : list).slice(0, 1000);
+  }
+
+  saveTmUsageEvent(event: TmUsageEvent): void {
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO tm_usage_events
+            (id, tm_id, project_id, match_type, reused, avoided_request, created_at, data_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json`,
+        )
+        .run(
+          event.id,
+          event.tmId,
+          event.projectId ?? null,
+          event.matchType,
+          event.reused ? 1 : 0,
+          event.avoidedGeminiRequest ? 1 : 0,
+          event.timestamp,
+          JSON.stringify(event),
+        );
+      return;
+    }
+    const store = this.readJson();
+    store.tmUsageEvents = store.tmUsageEvents ?? [];
+    store.tmUsageEvents.unshift(event);
+    store.tmUsageEvents = store.tmUsageEvents.slice(0, 2000);
+    this.writeJsonAtomic(store);
   }
 
   saveTm(entries: TranslationMemoryEntry[]): void {
+    const normalized = entries.map(normalizeTmRecord);
     if (this.sqliteDb) {
       const del = this.sqliteDb.prepare('DELETE FROM translation_memory');
       const ins = this.sqliteDb.prepare(
@@ -517,7 +796,7 @@ export class QartuDatabase {
       );
       const tx = this.sqliteDb.transaction(() => {
         del.run();
-        for (const m of entries) {
+        for (const m of normalized) {
           ins.run(
             m.id,
             m.sourceText,
@@ -535,7 +814,7 @@ export class QartuDatabase {
       return;
     }
     const store = this.readJson();
-    store.tm = entries;
+    store.tm = normalized;
     this.writeJsonAtomic(store);
   }
 
@@ -854,6 +1133,209 @@ export class QartuDatabase {
     const store = this.readJson();
     store.artworkCache = store.artworkCache ?? {};
     store.artworkCache[projectId] = metadata;
+    this.writeJsonAtomic(store);
+  }
+
+  /* ---- Paginated Entry Search & Counts ---- */
+
+  getEntryCounts(projectId: string): Record<string, number> {
+    const counts: Record<string, number> = { total: 0 };
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT status, COUNT(*) AS cnt FROM translation_entries WHERE project_id = ? GROUP BY status')
+        .all(projectId) as Array<{ status: string; cnt: number }>;
+      for (const row of rows) {
+        const c = Number(row.cnt ?? 0);
+        counts[row.status] = c;
+        counts.total += c;
+      }
+      return counts;
+    }
+    for (const e of this.getEntries(projectId)) {
+      counts[e.status] = (counts[e.status] ?? 0) + 1;
+      counts.total += 1;
+    }
+    return counts;
+  }
+
+  getEntriesPage(projectId: string, req: EntriesPageRequest): EntriesPageResult {
+    const offset = Math.max(0, req.offset || 0);
+    const limit = Math.max(1, Math.min(500, req.limit || 50));
+    const search = (req.search ?? '').trim().toLowerCase();
+    const statusFilter = req.status && req.status !== 'all' ? req.status : null;
+    const categoryFilter = req.category && req.category !== 'all' ? req.category : null;
+
+    if (this.sqliteDb && !categoryFilter && statusFilter !== 'errors') {
+      const where: string[] = ['project_id = ?'];
+      const args: unknown[] = [projectId];
+      if (statusFilter) {
+        where.push('status = ?');
+        args.push(statusFilter);
+      }
+      if (search) {
+        where.push('(LOWER(source_text) LIKE ? OR LOWER(translated_text) LIKE ? OR LOWER(source_key) LIKE ? OR LOWER(namespace) LIKE ?)');
+        const like = `%${search}%`;
+        args.push(like, like, like, like);
+      }
+      const clause = where.join(' AND ');
+      const totalRow = this.sqliteDb
+        .prepare(`SELECT COUNT(*) AS cnt FROM translation_entries WHERE ${clause}`)
+        .get(...args) as { cnt?: number } | undefined;
+      const total = Number(totalRow?.cnt ?? 0);
+      const rows = this.sqliteDb
+        .prepare(`SELECT data_json FROM translation_entries WHERE ${clause} ORDER BY rowid ASC LIMIT ? OFFSET ?`)
+        .all(...args, limit, offset) as Array<{ data_json: string }>;
+      return {
+        entries: rows.map((r) => JSON.parse(r.data_json) as TranslationEntry),
+        total,
+        offset,
+        limit,
+      };
+    }
+
+    const filtered = this.getEntries(projectId).filter((e) => {
+      if (statusFilter === 'errors') {
+        if (!e.validationWarnings?.some((w) => w.severity === 'error')) return false;
+      } else if (statusFilter && e.status !== statusFilter) {
+        return false;
+      }
+      if (categoryFilter && e.category !== categoryFilter) return false;
+      if (search) {
+        const hay = `${e.sourceText} ${e.translatedText} ${e.sourceKey} ${e.namespace}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+    return {
+      entries: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      offset,
+      limit,
+    };
+  }
+
+  /* ---- Gemini Usage History ---- */
+
+  getUsageHistory(projectId?: string): GeminiUsageRecord[] {
+    if (this.sqliteDb) {
+      const rows = projectId
+        ? (this.sqliteDb
+            .prepare('SELECT data_json FROM gemini_usage_history WHERE project_id = ? ORDER BY created_at DESC LIMIT 500')
+            .all(projectId) as Array<{ data_json: string }>)
+        : (this.sqliteDb
+            .prepare('SELECT data_json FROM gemini_usage_history ORDER BY created_at DESC LIMIT 500')
+            .all() as Array<{ data_json: string }>);
+      return rows.map((r) => JSON.parse(r.data_json) as GeminiUsageRecord);
+    }
+    const list = this.readJson().geminiUsageHistory ?? [];
+    return (projectId ? list.filter((r) => r.projectId === projectId) : list).slice(0, 500);
+  }
+
+  saveUsageRecord(record: GeminiUsageRecord): void {
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO gemini_usage_history (id, project_id, model, created_at, data_json)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json`,
+        )
+        .run(record.id, record.projectId ?? null, record.model, record.timestamp, JSON.stringify(record));
+      return;
+    }
+    const store = this.readJson();
+    store.geminiUsageHistory = store.geminiUsageHistory ?? [];
+    store.geminiUsageHistory.unshift(record);
+    store.geminiUsageHistory = store.geminiUsageHistory.slice(0, 1000);
+    this.writeJsonAtomic(store);
+  }
+
+  /* ---- Knowledge Base ---- */
+
+  getKnowledgeBase(): KnowledgeBaseEntry[] {
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT id, category, title, content, tags_json, updated_at FROM knowledge_base ORDER BY updated_at DESC')
+        .all() as Array<{ id: string; category: string; title: string; content: string; tags_json: string; updated_at: string }>;
+      return rows.map((r) => ({
+        id: r.id,
+        category: r.category as KnowledgeBaseEntry['category'],
+        title: r.title,
+        content: r.content,
+        tags: JSON.parse(r.tags_json) as string[],
+        updatedAt: r.updated_at,
+      }));
+    }
+    return this.readJson().knowledgeBase ?? [];
+  }
+
+  saveKnowledgeBaseEntry(entry: KnowledgeBaseEntry): void {
+    const updatedAt = entry.updatedAt || new Date().toISOString();
+    const record: KnowledgeBaseEntry = { ...entry, updatedAt };
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO knowledge_base (id, category, title, content, tags_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             category = excluded.category,
+             title = excluded.title,
+             content = excluded.content,
+             tags_json = excluded.tags_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(record.id, record.category, record.title, record.content, JSON.stringify(record.tags ?? []), updatedAt);
+      return;
+    }
+    const store = this.readJson();
+    const list = store.knowledgeBase ?? [];
+    const idx = list.findIndex((item) => item.id === record.id);
+    if (idx >= 0) list[idx] = record;
+    else list.unshift(record);
+    store.knowledgeBase = list;
+    this.writeJsonAtomic(store);
+  }
+
+  deleteKnowledgeBaseEntry(id: string): void {
+    if (this.sqliteDb) {
+      this.sqliteDb.prepare('DELETE FROM knowledge_base WHERE id = ?').run(id);
+      return;
+    }
+    const store = this.readJson();
+    store.knowledgeBase = (store.knowledgeBase ?? []).filter((item) => item.id !== id);
+    this.writeJsonAtomic(store);
+  }
+
+  /* ---- Resource Fingerprints ---- */
+
+  getResourceFingerprints(projectId: string): ResourceFingerprint[] {
+    if (this.sqliteDb) {
+      const rows = this.sqliteDb
+        .prepare('SELECT data_json FROM resource_fingerprints WHERE project_id = ? ORDER BY relative_path ASC')
+        .all(projectId) as Array<{ data_json: string }>;
+      return rows.map((r) => JSON.parse(r.data_json) as ResourceFingerprint);
+    }
+    return this.readJson().resourceFingerprints?.[projectId] ?? [];
+  }
+
+  saveResourceFingerprints(projectId: string, fingerprints: ResourceFingerprint[]): void {
+    const now = new Date().toISOString();
+    if (this.sqliteDb) {
+      const del = this.sqliteDb.prepare('DELETE FROM resource_fingerprints WHERE project_id = ?');
+      const ins = this.sqliteDb.prepare(
+        'INSERT INTO resource_fingerprints (project_id, relative_path, data_json, updated_at) VALUES (?, ?, ?, ?)',
+      );
+      const tx = this.sqliteDb.transaction(() => {
+        del.run(projectId);
+        for (const fp of fingerprints) {
+          ins.run(projectId, fp.internalPath, JSON.stringify(fp), now);
+        }
+      });
+      tx();
+      return;
+    }
+    const store = this.readJson();
+    store.resourceFingerprints = store.resourceFingerprints ?? {};
+    store.resourceFingerprints[projectId] = fingerprints;
     this.writeJsonAtomic(store);
   }
 
