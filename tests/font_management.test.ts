@@ -349,7 +349,7 @@ test('2. Independent Localization Activation vs Font Rendering diagnostics separ
     pakPath: 'D:/Games/Test/Paks/~mods/Test_999_ka_P.pak',
   });
   assert.equal(locHealthy.status, 'validated');
-  assert.equal(locHealthy.expectedLocresPath, 'Content/Localization/Game/ka/Game.locres');
+  assert.equal(locHealthy.expectedLocresPath, 'Game/Content/Localization/Game/ka/Game.locres');
 
   const offlineFont: GameFontAsset = {
     id: 'f_offline',

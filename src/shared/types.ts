@@ -604,6 +604,9 @@ export interface LocalizationActivationReport {
   locresEntriesWritten: number;
   georgianEntriesCount: number;
   culturePathValid: boolean;
+  projectRootPrefix: string;
+  cultureActivationStrategy: 'new_culture' | 'override_existing';
+  overrideCulture?: string;
   iniConfigHints: string[];
   issuesKa: string[];
   issuesEn: string[];
@@ -1277,6 +1280,8 @@ export interface TestBuildConfig {
   includeNeedsReview: boolean;
   deployToGame?: boolean;
   workflowStage?: WorkflowStage;
+  cultureActivationStrategy?: 'new_culture' | 'override_existing';
+  overrideCulture?: string;
 }
 
 export interface GameExecutableCandidate {

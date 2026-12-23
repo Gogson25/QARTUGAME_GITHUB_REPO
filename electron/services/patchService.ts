@@ -19,6 +19,7 @@ import {
 } from '../../src/shared/testBuildEngine.js';
 import {
   computeFontCoveragePct,
+  determineProjectRootPrefix,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
 } from '../../src/shared/localizationDiagnostics.js';
@@ -226,13 +227,19 @@ export async function createTestBuildToDisk(params: {
     const locresValidation = validateCompiledBuildOutput('locres', locresBin, plan.compiledEntries.length);
     warnings.push(...locresValidation.warnings);
 
+    const strategy = params.config.cultureActivationStrategy || 'new_culture';
+    const overrideCult = params.config.overrideCulture || 'en';
+    const activeCultureForPath = strategy === 'override_existing' && overrideCult ? overrideCult : params.targetLang;
+    const projectRoot = determineProjectRootPrefix(params.project, fonts);
+
     const stageRoot = path.join(outDir, 'stage');
     const locresStagePath = path.join(
       stageRoot,
+      projectRoot,
       'Content',
       'Localization',
       'Game',
-      params.targetLang,
+      activeCultureForPath,
       'Game.locres',
     );
     fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
@@ -280,6 +287,10 @@ export async function createTestBuildToDisk(params: {
       georgianEntriesCount,
       pakMountPoint: '../../../',
       pakPath: pakOutPath,
+      fonts,
+      projectRootPrefix: projectRoot,
+      cultureActivationStrategy: strategy,
+      overrideCulture: overrideCult,
     });
     const fontDiagnosis = diagnoseFontRendering({
       fonts,
@@ -504,8 +515,19 @@ export async function buildPakPatchToDisk(params: {
     };
   }
 
+  const projectRoot = determineProjectRootPrefix(params.project, fonts);
+  const activeCultureForPath = params.targetLang;
+
   const stageRoot = path.join(outDir, 'stage');
-  const locresStagePath = path.join(stageRoot, 'Content', 'Localization', 'Game', params.targetLang, 'Game.locres');
+  const locresStagePath = path.join(
+    stageRoot,
+    projectRoot,
+    'Content',
+    'Localization',
+    'Game',
+    activeCultureForPath,
+    'Game.locres',
+  );
   fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
   fs.writeFileSync(locresStagePath, locresBin);
 
@@ -552,6 +574,8 @@ export async function buildPakPatchToDisk(params: {
     georgianEntriesCount,
     pakMountPoint: '../../../',
     pakPath: pakOutPath,
+    fonts,
+    projectRootPrefix: projectRoot,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,

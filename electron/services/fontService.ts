@@ -4,6 +4,7 @@ import path from 'path';
 import {
   computeFontCompatibility,
   computeFontWorkflowStatus,
+  determineProjectRootPrefix,
 } from '../../src/shared/localizationDiagnostics.js';
 import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
 import type {
@@ -679,22 +680,31 @@ export async function rebuildAssignedFontsForBuild(params: {
       continue;
     }
 
+    const projectRoot = determineProjectRootPrefix(undefined, params.fonts);
     const cleanRel = gFont.internalPath.replace(/\\/g, '/').replace(/^\/+/, '');
     const lowerRel = cleanRel.toLowerCase();
+    let stagedRel = cleanRel;
+    if (!lowerRel.startsWith('engine/') && !lowerRel.startsWith(`${projectRoot.toLowerCase()}/`)) {
+      if (lowerRel.startsWith('content/') || lowerRel.startsWith('fonts/')) {
+        stagedRel = path.posix.join(projectRoot, cleanRel);
+      } else {
+        stagedRel = path.posix.join(projectRoot, 'Content', 'Fonts', path.basename(cleanRel));
+      }
+    }
 
     // Determine target relative path inside Unreal PAK stage
     const isDirectSfnt = lowerRel.endsWith('.ttf') || lowerRel.endsWith('.otf');
     const isUfont = lowerRel.endsWith('.ufont');
 
     if (isDirectSfnt || isUfont) {
-      const outPath = assertPathInside(params.stageDir, path.join(params.stageDir, cleanRel));
+      const outPath = assertPathInside(params.stageDir, path.join(params.stageDir, stagedRel));
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, repBytes);
 
       const verify = inspectFontBinary(fs.readFileSync(outPath));
       const validated = verify.valid;
-      if (validated) stagedRelativeFiles.push(cleanRel);
-      else warnings.push(`${gFont.name}: Re-read validation failed after staging ${cleanRel}.`);
+      if (validated) stagedRelativeFiles.push(stagedRel);
+      else warnings.push(`${gFont.name}: Re-read validation failed after staging ${stagedRel}.`);
 
       replacements.push({
         gameFontId: gFont.id,
@@ -704,7 +714,7 @@ export async function rebuildAssignedFontsForBuild(params: {
         replacementFontId: repId,
         replacementFontName: userFont.name,
         replacementFormat: userFont.format,
-        outputRelativePath: cleanRel,
+        outputRelativePath: stagedRel,
         rebuiltMethod: isUfont ? 'ufont_sfnt_replace' : 'sfnt_direct',
         validated,
       });
@@ -712,21 +722,23 @@ export async function rebuildAssignedFontsForBuild(params: {
     }
 
     // For .uasset FontFace assets: write companion .ufont (and run QartuUeHelper rebuild-font when original .uasset is loose on disk)
-    const ufontRel = cleanRel.replace(/\.uasset$/i, '.ufont');
+    const ufontRel = stagedRel.replace(/\.uasset$/i, '.ufont');
     const outUfontPath = assertPathInside(params.stageDir, path.join(params.stageDir, ufontRel));
     fs.mkdirSync(path.dirname(outUfontPath), { recursive: true });
 
     const origDiskPath =
       params.gameDir && fs.existsSync(path.join(params.gameDir, cleanRel))
         ? path.join(params.gameDir, cleanRel)
-        : undefined;
+        : params.gameDir && fs.existsSync(path.join(params.gameDir, stagedRel))
+          ? path.join(params.gameDir, stagedRel)
+          : undefined;
 
     let helperMethod: FontBuildManifestEntry['rebuiltMethod'] = 'ufont_sfnt_replace';
     let validated = false;
     let entryWarning: string | undefined;
 
     if (origDiskPath) {
-      const outUassetPath = assertPathInside(params.stageDir, path.join(params.stageDir, cleanRel));
+      const outUassetPath = assertPathInside(params.stageDir, path.join(params.stageDir, stagedRel));
       const helperRes = await runUeHelper({
         toolsDir: params.toolsDir,
         mode: 'rebuild-font',

@@ -143,6 +143,27 @@ export function computeFontCoveragePct(
   return Math.round(totalScore / pool.length);
 }
 
+export function determineProjectRootPrefix(project?: GameProject | null, fonts?: GameFontAsset[]): string {
+  if (fonts) {
+    for (const f of fonts) {
+      const parts = (f.internalPath || '').replace(/\\/g, '/').replace(/^\/+/, '').split('/');
+      if (parts.length > 1) {
+        const p0 = parts[0].toLowerCase();
+        if (p0 !== 'engine' && p0 !== 'content' && p0 !== 'localization' && p0 !== 'paks') {
+          return parts[0];
+        }
+      }
+    }
+  }
+  if (project?.name) {
+    const safe = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (safe && safe.toLowerCase() !== 'game' && safe.toLowerCase() !== 'content') {
+      return safe;
+    }
+  }
+  return 'Game';
+}
+
 export function diagnoseLocalizationActivation(params: {
   project?: GameProject | null;
   targetCulture: string;
@@ -151,9 +172,17 @@ export function diagnoseLocalizationActivation(params: {
   georgianEntriesCount: number;
   pakMountPoint?: string;
   pakPath?: string;
+  fonts?: GameFontAsset[];
+  projectRootPrefix?: string;
+  cultureActivationStrategy?: 'new_culture' | 'override_existing';
+  overrideCulture?: string;
 }): LocalizationActivationReport {
   const targetCulture = (params.targetCulture || 'ka').trim() || 'ka';
-  const expectedLocresPath = `Content/Localization/Game/${targetCulture}/Game.locres`;
+  const strategy = params.cultureActivationStrategy || 'new_culture';
+  const overrideCult = (params.overrideCulture || 'en').trim();
+  const activeCultureForPath = strategy === 'override_existing' && overrideCult ? overrideCult : targetCulture;
+  const projectRoot = params.projectRootPrefix || determineProjectRootPrefix(params.project, params.fonts);
+  const expectedLocresPath = `${projectRoot}/Content/Localization/Game/${activeCultureForPath}/Game.locres`;
   const pakMountPoint = params.pakMountPoint || '../../../';
   const pakName = (params.pakPath || '').split(/[\\/]/).pop() || '';
   const pakPatchPrioritySuffix = pakName ? /_p\.pak$/i.test(pakName) : true;
@@ -161,10 +190,10 @@ export function diagnoseLocalizationActivation(params: {
   const issuesKa: string[] = [];
   const issuesEn: string[] = [];
   const iniConfigHints = [
-    `[Internationalization]\n+LocalizationPaths=../../../${params.project?.name || 'Game'}/Content/Localization/Game`,
+    `[Internationalization]\n+LocalizationPaths=../../../${projectRoot}/Content/Localization/Game`,
   ];
 
-  const culturePathValid = expectedLocresPath.includes(`/${targetCulture}/Game.locres`);
+  const culturePathValid = expectedLocresPath.includes(`/${activeCultureForPath}/Game.locres`) && expectedLocresPath.startsWith(`${projectRoot}/Content/`);
   if (params.locresBytesWritten <= 0 || params.locresEntriesWritten <= 0) {
     issuesKa.push('Game.locres ფაილი ცარიელია ან სტრიქონები ვერ ჩაიწერა.');
     issuesEn.push('Generated Game.locres is empty or contains 0 localized entries.');
@@ -201,6 +230,9 @@ export function diagnoseLocalizationActivation(params: {
     locresEntriesWritten: params.locresEntriesWritten,
     georgianEntriesCount: params.georgianEntriesCount,
     culturePathValid,
+    projectRootPrefix: projectRoot,
+    cultureActivationStrategy: strategy,
+    overrideCulture: strategy === 'override_existing' ? overrideCult : undefined,
     iniConfigHints,
     issuesKa,
     issuesEn,
