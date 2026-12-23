@@ -18,8 +18,11 @@ import type {
   GeminiUsageRecord,
   GlossaryTerm,
   KnowledgeBaseEntry,
+  ProjectBackupRecord,
+  RecoveryPoint,
   ResourceFingerprint,
   SubtitleCue,
+  TestBuildConfig,
   TmPageRequest,
   TmUsageEvent,
   ToolRegistryEntry,
@@ -27,8 +30,18 @@ import type {
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationMode,
+  WorkflowStage,
 } from '../src/shared/types.js';
 import { compareGameUpdate } from './services/gameUpdateService.js';
+import {
+  createProjectBackup,
+  deleteProjectBackupSafe,
+  restoreProjectBackup,
+  restoreProjectRecoveryPoint,
+  saveProjectRecoveryPoint,
+  validateProjectBackup,
+} from './services/backupService.js';
+import { executeDiagnosticRepairAction, runFullSystemDiagnostics } from './services/diagnosticsService.js';
 import { ExternalMetadataCredentialStore, GeminiCredentialStore } from './services/credentialStore.js';
 import {
   fetchAndCacheOfficialArtwork,
@@ -78,7 +91,13 @@ import {
   getOodleConfigState,
 } from './services/oodleService.js';
 import { cancelOllamaInstall, installOllamaWindows, verifyOllamaModelResponse } from './services/ollamaSetup.js';
-import { detectEpicInstallations, detectSteamInstallations, inspectGameDirectory } from './services/gameDetector.js';
+import {
+  detectEpicInstallations,
+  detectGameExecutables,
+  detectSteamInstallations,
+  inspectGameDirectory,
+  launchGameExecutableSafe,
+} from './services/gameDetector.js';
 import {
   callLocalInference,
   cancelActiveJob,
@@ -92,9 +111,11 @@ import { isSafeExternalUrl } from './services/pathGuard.js';
 import {
   buildPakPatchToDisk,
   buildRealPatchToDisk,
+  createTestBuildToDisk,
   executeVerifiedRestore,
   installBuiltFileIntoGame,
   resolveGameLocalizationInstallPath,
+  verifyActiveRestorePointInstalled,
 } from './services/patchService.js';
 import { detectInstalledTools, UnrealEngineAdapter } from './services/unrealAdapter.js';
 
@@ -174,7 +195,9 @@ function registerIpcHandlers() {
   const dataDir = path.join(app.getPath('userData'), 'QartuGame');
   const toolsDir = getDefaultToolsDir(app.getPath('userData'));
   const backupsDir = path.join(dataDir, 'backups');
+  const projectBackupsRoot = path.join(dataDir, 'project-backups');
   const buildsDir = path.join(dataDir, 'builds');
+  const testBuildsDir = path.join(dataDir, 'test-builds');
   const artworkCacheRoot = path.join(dataDir, 'artwork-cache');
   const geminiCreds = new GeminiCredentialStore(dataDir, safeStorage);
   const externalCreds = new ExternalMetadataCredentialStore(dataDir, safeStorage);
@@ -649,41 +672,184 @@ function registerIpcHandlers() {
     async (_event, projectId: unknown, entries: unknown, format: unknown, dryRun: unknown) => {
       const id = typeof projectId === 'string' ? projectId : '';
       const validEntries = Array.isArray(entries) ? (entries as TranslationEntry[]) : db.getEntries(id);
-      const validFormat =
-        format === 'locres' || format === 'po' || format === 'csv' || format === 'json' || format === 'pak'
-          ? format
-          : 'locres';
-      const project = db.getProjects().find((p) => p.id === id);
-      const targetLang = project?.targetLanguage ?? 'ka';
+    const validFormat =
+      format === 'locres' || format === 'po' || format === 'csv' || format === 'json' || format === 'pak'
+        ? format
+        : 'locres';
+    const project = db.getProjects().find((p) => p.id === id);
+    const targetLang = project?.targetLanguage ?? 'ka';
 
-      let build: BuildHistoryEntry;
-      if (validFormat === 'pak') {
-        const oodleState = getOodleConfigState(toolsDir, db);
-        const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
-        build = await buildPakPatchToDisk({
-          projectId: id,
-          projectName: project?.name ?? 'Game',
-          buildsRoot: buildsDir,
-          toolsDir,
-          entries: validEntries,
-          dryRun: Boolean(dryRun),
-          targetLang,
-          spawnEnv,
-        });
+    let build: BuildHistoryEntry;
+    if (validFormat === 'pak') {
+      const oodleState = getOodleConfigState(toolsDir, db);
+      const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+      build = await buildPakPatchToDisk({
+        projectId: id,
+        projectName: project?.name ?? 'Game',
+        buildsRoot: buildsDir,
+        toolsDir,
+        entries: validEntries,
+        dryRun: Boolean(dryRun),
+        targetLang,
+        spawnEnv,
+      });
+    } else {
+      build = buildRealPatchToDisk({
+        projectId: id,
+        buildsRoot: buildsDir,
+        entries: validEntries,
+        format: validFormat,
+        dryRun: Boolean(dryRun),
+        targetLang,
+      });
+    }
+    db.saveBuild(build);
+    return build;
+  });
+
+  ipcMain.handle('build:createTest', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      throw new Error('Invalid Test Build parameters.');
+    }
+    const p = params as {
+      projectId: string;
+      entries: TranslationEntry[];
+      config: TestBuildConfig;
+    };
+    const project = db.getProjects().find((pr) => pr.id === p.projectId);
+    const entries = Array.isArray(p.entries) ? p.entries : db.getEntries(p.projectId);
+    const existingTestBuilds = db.getBuilds(p.projectId).filter((b) => b.isTestBuild).length;
+    const oodleState = getOodleConfigState(toolsDir, db);
+    const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
+
+    const build = await createTestBuildToDisk({
+      projectId: p.projectId,
+      projectName: project?.name ?? 'Game',
+      testBuildsRoot: testBuildsDir,
+      toolsDir,
+      entries,
+      config: p.config,
+      targetLang: project?.targetLanguage ?? 'ka',
+      existingBuildsCount: existingTestBuilds,
+      spawnEnv,
+    });
+
+    let installed = false;
+    let restorePoint = undefined;
+    let backupCreated: ProjectBackupRecord | null = null;
+    let error: string | undefined;
+
+    if (p.config.deployToGame && project && build.status !== 'blocked') {
+      if (project.antiCheatDetected) {
+        error = `Refused deployment: ${project.antiCheatName ?? 'Anti-cheat'} detected.`;
       } else {
-        build = buildRealPatchToDisk({
-          projectId: id,
-          buildsRoot: buildsDir,
-          entries: validEntries,
-          format: validFormat,
-          dryRun: Boolean(dryRun),
-          targetLang,
-        });
+        const targetSubdir = resolveGameLocalizationInstallPath(
+          project.gameDir,
+          build.outputFormat === 'pak' ? undefined : project.patchInstallPath,
+          build.outputFormat,
+          project.targetLanguage || 'ka',
+        );
+        if (!targetSubdir) {
+          error = 'Verified patch install path is not configured for this project.';
+        } else {
+          try {
+            const bkp = createProjectBackup({
+              db,
+              projectBackupsRoot,
+              projectId: project.id,
+              trigger: 'pre_patch_install',
+              notes: `Auto backup before deploying Test Build #${build.testBuildNumber}`,
+            });
+            backupCreated = bkp.backup;
+            restorePoint = installBuiltFileIntoGame({
+              projectId: project.id,
+              build,
+              gameDir: project.gameDir,
+              targetSubdir,
+              backupsRoot: backupsDir,
+              gameVersion: project.engineVersion,
+            });
+            db.saveRestorePoint(restorePoint);
+            installed = true;
+            build.installedToGame = true;
+          } catch (err) {
+            error = err instanceof Error ? err.message : 'Test build deployment failed.';
+          }
+        }
       }
-      db.saveBuild(build);
-      return build;
-    },
-  );
+    }
+
+    db.saveBuild(build);
+    if (project) {
+      db.saveProject({ ...project, lastTestBuildId: build.id });
+    }
+    return { build, installed, restorePoint, backupCreated, error };
+  });
+
+  ipcMain.handle('game:detectExecutables', async (_event, gameDir: unknown) => {
+    if (typeof gameDir !== 'string' || !gameDir.trim()) return [];
+    try {
+      return detectGameExecutables(gameDir);
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('game:selectExecutable', async (_event, defaultDir: unknown) => {
+    const res = await dialog.showOpenDialog({
+      defaultPath: typeof defaultDir === 'string' && fs.existsSync(defaultDir) ? defaultDir : undefined,
+      properties: ['openFile'],
+      filters: [{ name: 'Game Executable', extensions: ['exe'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('game:launch', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      return { launched: false, patchActive: false, error: 'Invalid launch parameters.' };
+    }
+    const p = params as { projectId: string; executablePath?: string };
+    const project = db.getProjects().find((pr) => pr.id === p.projectId);
+    if (!project) {
+      return { launched: false, patchActive: false, error: 'Project not found.' };
+    }
+
+    const restorePoints = db.getRestorePoints(project.id);
+    const patchActive = verifyActiveRestorePointInstalled(project.gameDir, restorePoints);
+
+    let exePath = p.executablePath || project.launchExecutablePath;
+    if (!exePath && project.gameDir) {
+      const detected = detectGameExecutables(project.gameDir);
+      exePath = detected.find((c) => c.recommended)?.filePath ?? detected[0]?.filePath;
+    }
+    if (!exePath && project.gameDir && project.executable) {
+      exePath = path.join(project.gameDir, project.executable);
+    }
+    if (!exePath) {
+      return {
+        launched: false,
+        patchActive,
+        error: 'No game executable configured. Select the game .exe first.',
+      };
+    }
+
+    const res = launchGameExecutableSafe({
+      executablePath: exePath,
+      gameDir: project.gameDir,
+      patchActive,
+      antiCheatDetected: project.antiCheatDetected,
+      antiCheatName: project.antiCheatName,
+    });
+    if (res.launched && res.executablePath) {
+      db.saveProject({
+        ...project,
+        launchExecutablePath: res.executablePath,
+        status: patchActive ? 'tested_in_game' : project.status,
+      });
+    }
+    return res;
+  });
 
   ipcMain.handle('build:install', async (_event, projectId: unknown, buildId: unknown) => {
     const id = typeof projectId === 'string' ? projectId : '';
@@ -769,6 +935,102 @@ function registerIpcHandlers() {
     };
     fs.writeFileSync(save.filePath, JSON.stringify(report, null, 2), 'utf-8');
     return { filePath: save.filePath };
+  });
+
+  ipcMain.handle('diag:runFull', async (_event, params: unknown) => {
+    const p = params && typeof params === 'object' ? (params as { projectId?: string; testLiveGemini?: boolean }) : {};
+    return runFullSystemDiagnostics({
+      db,
+      toolsDir,
+      projectBackupsRoot,
+      geminiCreds,
+      projectId: typeof p.projectId === 'string' ? p.projectId : undefined,
+      testLiveGemini: Boolean(p.testLiveGemini),
+      appVersion: app.getVersion(),
+    });
+  });
+
+  ipcMain.handle('diag:runRepair', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      return { ok: false, messageKa: 'არასწორი პარამეტრები.', messageEn: 'Invalid parameters.' };
+    }
+    const p = params as { actionId: string; projectId?: string };
+    return executeDiagnosticRepairAction({
+      actionId: p.actionId,
+      db,
+      toolsDir,
+      projectBackupsRoot,
+      projectId: typeof p.projectId === 'string' ? p.projectId : undefined,
+    });
+  });
+
+  /* ---- Project Backups & Recovery Points ---- */
+  ipcMain.handle('backups:list', async (_event, projectId: unknown) =>
+    db.getProjectBackups(typeof projectId === 'string' ? projectId : undefined),
+  );
+  ipcMain.handle('backups:create', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') throw new Error('Invalid backup parameters');
+    const p = params as {
+      projectId: string;
+      trigger: ProjectBackupRecord['trigger'];
+      notes?: string;
+      force?: boolean;
+    };
+    const appCfg = db.getAppSettings() as Partial<AppSettings>;
+    return createProjectBackup({
+      db,
+      projectBackupsRoot,
+      projectId: p.projectId,
+      trigger: p.trigger,
+      maxRetention: appCfg.backupSettings?.maxBackupsPerProject ?? 10,
+      notes: p.notes,
+      force: p.force,
+    });
+  });
+  ipcMain.handle('backups:validate', async (_event, backupId: unknown) => {
+    if (typeof backupId !== 'string') return { valid: false, error: 'Invalid backup ID' };
+    return validateProjectBackup({ db, backupId });
+  });
+  ipcMain.handle('backups:restore', async (_event, backupId: unknown) => {
+    if (typeof backupId !== 'string') return { ok: false, error: 'Invalid backup ID' };
+    return restoreProjectBackup({ db, projectBackupsRoot, backupId });
+  });
+  ipcMain.handle('backups:delete', async (_event, backupId: unknown) => {
+    if (typeof backupId !== 'string') return { deleted: false, error: 'Invalid backup ID' };
+    return deleteProjectBackupSafe({ db, backupId });
+  });
+
+  ipcMain.handle('recovery:list', async (_event, projectId: unknown) =>
+    db.getRecoveryPoints(typeof projectId === 'string' ? projectId : undefined),
+  );
+  ipcMain.handle('recovery:save', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') return null;
+    const p = params as {
+      projectId: string;
+      trigger: RecoveryPoint['trigger'];
+      workflowStage?: WorkflowStage;
+      activeEntryId?: string;
+      dirtyCount?: number;
+      summary?: string;
+    };
+    return saveProjectRecoveryPoint({
+      db,
+      projectId: p.projectId,
+      trigger: p.trigger,
+      workflowStage: p.workflowStage,
+      activeEntryId: p.activeEntryId,
+      dirtyCount: p.dirtyCount,
+      summary: p.summary,
+    });
+  });
+  ipcMain.handle('recovery:restore', async (_event, recoveryId: unknown) => {
+    if (typeof recoveryId !== 'string') return { ok: false, error: 'Invalid recovery ID' };
+    return restoreProjectRecoveryPoint({ db, recoveryId });
+  });
+  ipcMain.handle('recovery:delete', async (_event, recoveryId: unknown) => {
+    if (typeof recoveryId !== 'string') return false;
+    db.deleteRecoveryPoint(recoveryId);
+    return true;
   });
 
   /* ---- Full SQLite persistence ---- */

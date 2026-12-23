@@ -15,10 +15,28 @@ export type NavSection =
   | 'audio'
   | 'resources'
   | 'build'
+  | 'backups'
+  | 'diagnostics'
   | 'tools'
   | 'settings'
   | 'help'
   | 'about';
+
+export type WorkflowStage = 'scan' | 'extract' | 'translate' | 'review' | 'build';
+
+export type SaveStateStatus =
+  | 'saved'
+  | 'saving'
+  | 'unsaved'
+  | 'recovery_available'
+  | 'error';
+
+export interface SaveStateInfo {
+  status: SaveStateStatus;
+  lastSavedAt?: string;
+  dirtyCount: number;
+  error?: string;
+}
 
 export type ProcessingMode = 'balanced' | 'performance' | 'conservative';
 
@@ -117,6 +135,9 @@ export interface GameProject {
   status: ProjectStatus;
   patchInstallPath: string;
   patchPathVerified: boolean;
+  launchExecutablePath?: string;
+  lastWorkflowStage?: WorkflowStage;
+  lastTestBuildId?: string;
   aiProfile: TranslationProfileId;
   aiInstructions: string;
   lastModified: string;
@@ -1113,6 +1134,7 @@ export interface BuildHistoryEntry {
   version: string;
   builtAt: string;
   outputPath: string;
+  outputDir?: string;
   sizeBytes: number;
   dryRun: boolean;
   textCoveragePct: number;
@@ -1122,6 +1144,109 @@ export interface BuildHistoryEntry {
   filesCreated: string[];
   warnings: string[];
   outputFormat: string;
+  isTestBuild?: boolean;
+  testBuildNumber?: number;
+  workflowStage?: WorkflowStage;
+  includedCount?: number;
+  excludedCount?: number;
+  untranslatedPreservedCount?: number;
+  errorSkippedCount?: number;
+  validationPassed?: boolean;
+  installedToGame?: boolean;
+}
+
+export interface TestBuildConfig {
+  projectId: string;
+  format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
+  includeAiDrafts: boolean;
+  includeNeedsReview: boolean;
+  deployToGame?: boolean;
+  workflowStage?: WorkflowStage;
+}
+
+export interface GameExecutableCandidate {
+  filePath: string;
+  fileName: string;
+  relativePath: string;
+  recommended: boolean;
+  reason: string;
+}
+
+export interface LaunchGameResult {
+  launched: boolean;
+  executablePath?: string;
+  patchActive: boolean;
+  error?: string;
+  warning?: string;
+}
+
+export interface RecoveryPoint {
+  id: string;
+  projectId: string;
+  projectName: string;
+  createdAt: string;
+  trigger: 'autosave' | 'crash_guard' | 'pre_batch' | 'manual' | 'recovery_snapshot';
+  workflowStage?: WorkflowStage;
+  activeEntryId?: string;
+  totalEntries: number;
+  translatedCount: number;
+  dirtyCount: number;
+  checkpoint?: TranslationCheckpoint | null;
+  summary: string;
+  payloadJson?: string;
+}
+
+export interface BackupSettings {
+  autoBackupEnabled: boolean;
+  autoBackupIntervalMinutes: number;
+  backupBeforeRiskOps: boolean;
+  maxBackupsPerProject: number;
+}
+
+export interface ProjectBackupRecord {
+  id: string;
+  projectId: string;
+  projectName: string;
+  createdAt: string;
+  trigger: 'manual' | 'auto_interval' | 'pre_patch_install' | 'pre_restore' | 'pre_batch_ai' | 'pre_import';
+  contentHash: string;
+  sizeBytes: number;
+  entryCount: number;
+  translatedCount: number;
+  filePath?: string;
+  integrityVerified: boolean;
+  notes?: string;
+}
+
+export type DiagnosticCheckStatus = 'passed' | 'warning' | 'failed' | 'not_tested';
+
+export interface DiagnosticCheckItem {
+  id: string;
+  category: 'runtime' | 'database' | 'project' | 'tools' | 'ai' | 'fonts' | 'archives' | 'build' | 'storage' | 'packaging';
+  titleKa: string;
+  titleEn: string;
+  status: DiagnosticCheckStatus;
+  explanationKa: string;
+  explanationEn: string;
+  impactKa: string;
+  impactEn: string;
+  remediationKa: string;
+  remediationEn: string;
+  technicalDetail?: string;
+  repairActionId?: string;
+  repairLabelKa?: string;
+  repairLabelEn?: string;
+  requiresConfirmation?: boolean;
+}
+
+export interface DiagnosticReportSummary {
+  generatedAt: string;
+  totalChecks: number;
+  passedCount: number;
+  warningCount: number;
+  failedCount: number;
+  notTestedCount: number;
+  checks: DiagnosticCheckItem[];
 }
 
 export interface RestorePoint {
@@ -1201,6 +1326,9 @@ export interface AppSettings {
   requireInstallConfirmation: boolean;
   restorePointRetention: number;
   advancedMode: boolean;
+  autosaveIntervalSec?: number;
+  editorFontSize?: number;
+  backupSettings?: BackupSettings;
   processingMode?: ProcessingMode;
   oodleDllPath?: string;
   tmSettings?: TmSettings;
@@ -1396,6 +1524,23 @@ export interface ElectronQartuAPI {
     format: 'locres' | 'po' | 'csv' | 'json' | 'pak',
     dryRun: boolean,
   ) => Promise<BuildHistoryEntry>;
+  createTestBuild?: (params: {
+    projectId: string;
+    entries: TranslationEntry[];
+    config: TestBuildConfig;
+  }) => Promise<{
+    build: BuildHistoryEntry;
+    installed: boolean;
+    restorePoint?: RestorePoint;
+    backupCreated?: ProjectBackupRecord | null;
+    error?: string;
+  }>;
+  detectGameExecutables?: (gameDir: string) => Promise<GameExecutableCandidate[]>;
+  selectGameExecutable?: (defaultDir?: string) => Promise<string | null>;
+  launchGameExecutable?: (params: {
+    projectId: string;
+    executablePath?: string;
+  }) => Promise<LaunchGameResult>;
   installPatch: (projectId: string, buildId: string) => Promise<{ installed: boolean; restorePoint?: RestorePoint; error?: string }>;
   restoreOriginalGame: (projectId: string, restorePointId: string) => Promise<{ restored: boolean; filesRemoved: number; filesRestored: number; error?: string }>;
   openExternalSafe: (url: string) => Promise<boolean>;
@@ -1481,6 +1626,48 @@ export interface ElectronQartuAPI {
   dbDeleteKnowledgeBaseEntry?: (id: string) => Promise<boolean>;
   dbGetResourceFingerprints?: (projectId: string) => Promise<ResourceFingerprint[]>;
   dbSaveResourceFingerprints?: (projectId: string, fps: ResourceFingerprint[]) => Promise<boolean>;
+  backupsList?: (projectId?: string) => Promise<ProjectBackupRecord[]>;
+  backupsCreate?: (params: {
+    projectId: string;
+    trigger: ProjectBackupRecord['trigger'];
+    notes?: string;
+    force?: boolean;
+  }) => Promise<{ created: boolean; deduplicated: boolean; backup: ProjectBackupRecord }>;
+  backupsValidate?: (backupId: string) => Promise<{ valid: boolean; error?: string; entryCount?: number }>;
+  backupsRestore?: (backupId: string) => Promise<{
+    ok: boolean;
+    project?: GameProject;
+    entries?: TranslationEntry[];
+    glossary?: GlossaryTerm[];
+    characters?: CharacterProfile[];
+    fonts?: GameFontAsset[];
+    safetyBackup?: ProjectBackupRecord | null;
+    error?: string;
+  }>;
+  backupsDelete?: (backupId: string) => Promise<{ deleted: boolean; error?: string }>;
+  recoveryList?: (projectId?: string) => Promise<RecoveryPoint[]>;
+  recoverySave?: (params: {
+    projectId: string;
+    trigger: RecoveryPoint['trigger'];
+    workflowStage?: WorkflowStage;
+    activeEntryId?: string;
+    dirtyCount?: number;
+    summary?: string;
+  }) => Promise<RecoveryPoint | null>;
+  recoveryRestore?: (recoveryId: string) => Promise<{
+    ok: boolean;
+    entries?: TranslationEntry[];
+    checkpoint?: TranslationCheckpoint | null;
+    workflowStage?: WorkflowStage;
+    activeEntryId?: string;
+    error?: string;
+  }>;
+  recoveryDelete?: (recoveryId: string) => Promise<boolean>;
+  diagnosticsRunFull?: (params?: { projectId?: string; testLiveGemini?: boolean }) => Promise<DiagnosticReportSummary>;
+  diagnosticsRunRepair?: (params: {
+    actionId: string;
+    projectId?: string;
+  }) => Promise<{ ok: boolean; messageKa: string; messageEn: string }>;
   gameCompareUpdate?: (params: {
     projectId: string;
     newEntries: TranslationEntry[];

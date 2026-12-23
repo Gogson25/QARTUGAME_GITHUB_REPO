@@ -1,7 +1,14 @@
+import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import type { GameEngineType, GameProject, PlatformSource } from '../../src/shared/types.js';
-import { assertExistingDirectory } from './pathGuard.js';
+import type {
+  GameEngineType,
+  GameExecutableCandidate,
+  GameProject,
+  LaunchGameResult,
+  PlatformSource,
+} from '../../src/shared/types.js';
+import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 
 export interface DetectedGameCandidate {
   name: string;
@@ -183,9 +190,16 @@ export function inspectGameDirectory(rawDir: string): Partial<GameProject> {
     ? path.join(gameDir, gameSubfolder, 'Content', 'Paks', '~mods')
     : '';
 
+  const exes = detectGameExecutables(gameDir);
+  const launchExecutablePath = exes.find((c) => c.recommended)?.filePath ?? exes[0]?.filePath;
+  if (!executable && exes[0]) {
+    executable = exes[0].fileName;
+  }
+
   return {
     name: path.basename(gameDir),
     executable,
+    launchExecutablePath,
     engine,
     engineVersion,
     gameDir,
@@ -196,4 +210,132 @@ export function inspectGameDirectory(rawDir: string): Partial<GameProject> {
     patchPathVerified: false,
     platform: 'manual',
   };
+}
+
+const SKIP_EXE_NAMES = /(crashreport|prereq|ueprereq|vcredist|dxsetup|unins|setup|redist|webview2|dotnet|easyanticheat|battleye)/i;
+
+export function detectGameExecutables(rawDir: string): GameExecutableCandidate[] {
+  if (!rawDir || !fs.existsSync(rawDir)) return [];
+  const gameDir = assertExistingDirectory(rawDir);
+  const found: GameExecutableCandidate[] = [];
+
+  const scanDir = (dir: string, depth: number) => {
+    if (depth > 4) return;
+    let items: fs.Dirent[];
+    try {
+      items = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      const fullPath = path.join(dir, item.name);
+      if (item.isDirectory()) {
+        if (item.name === 'Engine' || item.name === '_CommonRedist' || item.name === 'Content') continue;
+        scanDir(fullPath, depth + 1);
+        continue;
+      }
+      if (!item.isFile() || !item.name.toLowerCase().endsWith('.exe')) continue;
+      if (SKIP_EXE_NAMES.test(item.name)) continue;
+
+      const relativePath = path.relative(gameDir, fullPath).replace(/\\/g, '/');
+      const isShipping = /-win64-shipping\.exe$/i.test(item.name);
+      const isTopLevel = !relativePath.includes('/');
+      found.push({
+        filePath: fullPath,
+        fileName: item.name,
+        relativePath,
+        recommended: isShipping || isTopLevel,
+        reason: isShipping
+          ? 'Unreal Engine Win64-Shipping executable'
+          : isTopLevel
+            ? 'Top-level game launcher executable'
+            : 'Discovered binary executable',
+      });
+    }
+  };
+
+  scanDir(gameDir, 0);
+
+  return found.sort((a, b) => {
+    if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+    if (a.relativePath.includes('Win64-Shipping') !== b.relativePath.includes('Win64-Shipping')) {
+      return a.relativePath.includes('Win64-Shipping') ? -1 : 1;
+    }
+    return a.relativePath.length - b.relativePath.length;
+  });
+}
+
+export function launchGameExecutableSafe(params: {
+  executablePath: string;
+  gameDir?: string;
+  patchActive: boolean;
+  antiCheatDetected?: boolean;
+  antiCheatName?: string;
+}): LaunchGameResult {
+  const exePath = path.resolve(params.executablePath);
+  if (!fs.existsSync(exePath)) {
+    return {
+      launched: false,
+      patchActive: params.patchActive,
+      error: `Game executable not found: ${exePath}`,
+    };
+  }
+  if (!fs.statSync(exePath).isFile()) {
+    return {
+      launched: false,
+      patchActive: params.patchActive,
+      error: `Selected path is not a file: ${exePath}`,
+    };
+  }
+  if (!exePath.toLowerCase().endsWith('.exe')) {
+    return {
+      launched: false,
+      patchActive: params.patchActive,
+      error: 'Only Windows .exe game executables can be launched.',
+    };
+  }
+  if (params.gameDir && fs.existsSync(params.gameDir)) {
+    try {
+      assertPathInside(params.gameDir, exePath);
+    } catch {
+      return {
+        launched: false,
+        patchActive: params.patchActive,
+        error: 'Selected executable must reside inside the active game folder.',
+      };
+    }
+  }
+
+  let warning: string | undefined;
+  if (!params.patchActive) {
+    warning = 'No active patch files detected in the game folder — launching base game.';
+  } else if (params.antiCheatDetected) {
+    warning = `${params.antiCheatName || 'Anti-Cheat'} was detected; external unsigned patches may be ignored unless launched offline/unprotected.`;
+  }
+
+  try {
+    const child = spawn(exePath, [], {
+      cwd: path.dirname(exePath),
+      shell: false,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.on('error', () => {
+      // Prevent unhandled async spawn error events from crashing main process
+    });
+    child.unref();
+    return {
+      launched: true,
+      executablePath: exePath,
+      patchActive: params.patchActive,
+      warning,
+    };
+  } catch (err) {
+    return {
+      launched: false,
+      executablePath: exePath,
+      patchActive: params.patchActive,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

@@ -130,6 +130,14 @@ const api: ElectronQartuAPI = {
   showItemInFolder: (targetPath) => ipcRenderer.invoke('shell:showItemInFolder', targetPath) as Promise<boolean>,
   buildPatch: (projectId, entries, format, dryRun) =>
     ipcRenderer.invoke('build:patch', projectId, entries, format, dryRun) as ReturnType<ElectronQartuAPI['buildPatch']>,
+  createTestBuild: (params) =>
+    ipcRenderer.invoke('build:createTest', params) as ReturnType<NonNullable<ElectronQartuAPI['createTestBuild']>>,
+  detectGameExecutables: (gameDir) =>
+    ipcRenderer.invoke('game:detectExecutables', gameDir) as ReturnType<NonNullable<ElectronQartuAPI['detectGameExecutables']>>,
+  selectGameExecutable: (defaultDir) =>
+    ipcRenderer.invoke('game:selectExecutable', defaultDir) as ReturnType<NonNullable<ElectronQartuAPI['selectGameExecutable']>>,
+  launchGameExecutable: (params) =>
+    ipcRenderer.invoke('game:launch', params) as ReturnType<NonNullable<ElectronQartuAPI['launchGameExecutable']>>,
   installPatch: (projectId, buildId) =>
     ipcRenderer.invoke('build:install', projectId, buildId) as ReturnType<ElectronQartuAPI['installPatch']>,
   restoreOriginalGame: (projectId, restorePointId) =>
@@ -163,12 +171,10 @@ const api: ElectronQartuAPI = {
   dbSaveFonts: (projectId, fonts) => ipcRenderer.invoke('db:saveFonts', projectId, fonts) as Promise<boolean>,
   dbGetAudioAssets: (projectId) =>
     ipcRenderer.invoke('db:getAudioAssets', projectId) as ReturnType<ElectronQartuAPI['dbGetAudioAssets']>,
-  dbSaveAudioAssets: (projectId, assets) =>
-    ipcRenderer.invoke('db:saveAudioAssets', projectId, assets) as Promise<boolean>,
+  dbSaveAudioAssets: (projectId, assets) => ipcRenderer.invoke('db:saveAudioAssets', projectId, assets) as Promise<boolean>,
   dbGetSubtitles: (projectId) =>
     ipcRenderer.invoke('db:getSubtitles', projectId) as ReturnType<ElectronQartuAPI['dbGetSubtitles']>,
-  dbSaveSubtitles: (projectId, subtitles) =>
-    ipcRenderer.invoke('db:saveSubtitles', projectId, subtitles) as Promise<boolean>,
+  dbSaveSubtitles: (projectId, subtitles) => ipcRenderer.invoke('db:saveSubtitles', projectId, subtitles) as Promise<boolean>,
   dbGetCheckpoint: (projectId) =>
     ipcRenderer.invoke('db:getCheckpoint', projectId) as ReturnType<ElectronQartuAPI['dbGetCheckpoint']>,
   dbSaveCheckpoint: (projectId, checkpoint) =>
@@ -223,6 +229,28 @@ const api: ElectronQartuAPI = {
     >,
   dbSaveResourceFingerprints: (projectId, fps) =>
     ipcRenderer.invoke('db:saveResourceFingerprints', projectId, fps) as Promise<boolean>,
+  backupsList: (projectId) =>
+    ipcRenderer.invoke('backups:list', projectId) as ReturnType<NonNullable<ElectronQartuAPI['backupsList']>>,
+  backupsCreate: (params) =>
+    ipcRenderer.invoke('backups:create', params) as ReturnType<NonNullable<ElectronQartuAPI['backupsCreate']>>,
+  backupsValidate: (backupId) =>
+    ipcRenderer.invoke('backups:validate', backupId) as ReturnType<NonNullable<ElectronQartuAPI['backupsValidate']>>,
+  backupsRestore: (backupId) =>
+    ipcRenderer.invoke('backups:restore', backupId) as ReturnType<NonNullable<ElectronQartuAPI['backupsRestore']>>,
+  backupsDelete: (backupId) =>
+    ipcRenderer.invoke('backups:delete', backupId) as ReturnType<NonNullable<ElectronQartuAPI['backupsDelete']>>,
+  recoveryList: (projectId) =>
+    ipcRenderer.invoke('recovery:list', projectId) as ReturnType<NonNullable<ElectronQartuAPI['recoveryList']>>,
+  recoverySave: (params) =>
+    ipcRenderer.invoke('recovery:save', params) as ReturnType<NonNullable<ElectronQartuAPI['recoverySave']>>,
+  recoveryRestore: (recoveryId) =>
+    ipcRenderer.invoke('recovery:restore', recoveryId) as ReturnType<NonNullable<ElectronQartuAPI['recoveryRestore']>>,
+  recoveryDelete: (recoveryId) =>
+    ipcRenderer.invoke('recovery:delete', recoveryId) as Promise<boolean>,
+  diagnosticsRunFull: (params) =>
+    ipcRenderer.invoke('diag:runFull', params) as ReturnType<NonNullable<ElectronQartuAPI['diagnosticsRunFull']>>,
+  diagnosticsRunRepair: (params) =>
+    ipcRenderer.invoke('diag:runRepair', params) as ReturnType<NonNullable<ElectronQartuAPI['diagnosticsRunRepair']>>,
   gameCompareUpdate: (params) =>
     ipcRenderer.invoke('game:compareUpdate', params) as ReturnType<NonNullable<ElectronQartuAPI['gameCompareUpdate']>>,
   clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,

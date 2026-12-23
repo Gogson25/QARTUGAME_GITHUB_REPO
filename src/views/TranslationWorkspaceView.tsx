@@ -127,6 +127,7 @@ interface TranslationWorkspaceViewProps {
   ) => void;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   onOpenWizard: () => void;
+  onOpenTestBuild?: () => void;
   onNavigate?: (section: NavSection) => void;
   focusEntryId?: string | null;
   focusFilterErrors?: boolean;
@@ -299,7 +300,9 @@ export function TranslationWorkspaceView({
   onSaveToTm,
   onSaveTmEntries,
   onRecordTmUsageEvents,
+  onUpdateSettings,
   onOpenWizard,
+  onOpenTestBuild,
   onNavigate,
   focusEntryId,
   focusFilterErrors,
@@ -324,8 +327,11 @@ export function TranslationWorkspaceView({
   const [translationMode, setTranslationMode] = useState<TranslationMode>(settings.defaultTranslationMode);
   const [contextTab, setContextTab] = useState<'tm' | 'context' | 'glossary' | 'history' | 'gemini'>('tm');
   const [glossaryPopoverOpen, setGlossaryPopoverOpen] = useState(false);
+  const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
   const [layoutPrefs, setLayoutPrefs] = useState<WorkspaceLayoutPrefs>(() => loadWorkspaceLayout());
   const targetTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorFontSize = Math.max(12, Math.min(20, settings.editorFontSize ?? 14));
+  const hydratedProjectMemoryRef = useRef<string>('');
 
   useEffect(() => {
     try {
@@ -494,10 +500,62 @@ export function TranslationWorkspaceView({
   }, [fileTree, expandedDirs.size]);
 
   useEffect(() => {
+    const pid = project?.id;
+    if (!pid) return;
+    if (hydratedProjectMemoryRef.current === pid) return;
+    hydratedProjectMemoryRef.current = pid;
+    setConfirmClearId(null);
+    try {
+      const raw = localStorage.getItem('qartugame_ws_memory_v1');
+      const all = raw ? (JSON.parse(raw) as Record<string, {
+        fileFilter?: string;
+        statusFilter?: typeof statusFilter;
+        categoryFilter?: string;
+        searchQuery?: string;
+        selectedId?: string;
+        viewLayout?: 'split' | 'table';
+      }>) : {};
+      const mem = all[pid];
+      if (mem) {
+        if (mem.fileFilter) setFileFilter(mem.fileFilter);
+        else setFileFilter('all');
+        if (mem.statusFilter) setStatusFilter(mem.statusFilter);
+        if (mem.categoryFilter) setCategoryFilter(mem.categoryFilter);
+        if (typeof mem.searchQuery === 'string') setSearchQuery(mem.searchQuery);
+        if (mem.viewLayout) setViewLayout(mem.viewLayout);
+        if (mem.selectedId && entries.some((e) => e.id === mem.selectedId)) {
+          setSelectedId(mem.selectedId);
+        }
+        return;
+      }
+    } catch {
+      // ignore memory parse error
+    }
     setFileFilter('all');
-  }, [project?.id]);
+  }, [project?.id, entries]);
 
   useEffect(() => {
+    const pid = project?.id;
+    if (!pid || hydratedProjectMemoryRef.current !== pid) return;
+    try {
+      const raw = localStorage.getItem('qartugame_ws_memory_v1');
+      const all = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      all[pid] = {
+        fileFilter,
+        statusFilter,
+        categoryFilter,
+        searchQuery,
+        selectedId,
+        viewLayout,
+      };
+      localStorage.setItem('qartugame_ws_memory_v1', JSON.stringify(all));
+    } catch {
+      // ignore quota error
+    }
+  }, [project?.id, fileFilter, statusFilter, categoryFilter, searchQuery, selectedId, viewLayout]);
+
+  useEffect(() => {
+    setConfirmClearId(null);
     if (!entries.some((e) => e.id === selectedId)) {
       setSelectedId(entries[0]?.id ?? '');
     }
@@ -2655,13 +2713,51 @@ export function TranslationWorkspaceView({
 
           {/* AREA 2: Center Translation Workbench (Compact Table + Side-by-Side Source & Georgian Editors) */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--qg-canvas)]">
-            {/* Compact Table Header Bar */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-3 py-1.5 text-[11px]">
-              <div className="flex min-w-0 items-center gap-2 text-[var(--qg-text-muted)]">
+            {/* Compact Table Header + Quick Filter Bar */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-3 py-1.5 text-[11px]">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[var(--qg-text-muted)]">
                 <span className="font-mono tabular-nums text-[var(--qg-text-secondary)]">
                   {filteredEntries.length}
                 </span>
                 <span>{isKa ? 'სტრიქონი' : 'strings'}</span>
+                <div className="hidden items-center gap-1 border-l border-[var(--qg-border)] pl-2 sm:flex">
+                  {(
+                    [
+                      { id: 'all', label: isKa ? 'ყველა' : 'All' },
+                      { id: 'untranslated', label: isKa ? 'უთარგმნ.' : 'Untranslated' },
+                      { id: 'needs_review', label: isKa ? 'გადასახ.' : 'Review' },
+                      { id: 'errors', label: isKa ? 'შეცდ.' : 'Errors' },
+                      { id: 'bookmarked', label: isKa ? 'ჩანიშნ.' : 'Saved' },
+                    ] as const
+                  ).map((qf) => (
+                    <button
+                      key={qf.id}
+                      type="button"
+                      onClick={() => setStatusFilter(qf.id)}
+                      className={`rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                        statusFilter === qf.id
+                          ? 'bg-[var(--qg-accent)]/20 font-semibold text-[var(--qg-accent-soft)]'
+                          : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      {qf.label}
+                    </button>
+                  ))}
+                  {(fileFilter !== 'all' || statusFilter !== 'all' || categoryFilter !== 'all' || searchQuery.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFileFilter('all');
+                        setStatusFilter('all');
+                        setCategoryFilter('all');
+                        setSearchQuery('');
+                      }}
+                      className="rounded px-1.5 py-0.5 text-[10px] text-[var(--qg-warning)] hover:bg-[var(--qg-warning)]/10"
+                    >
+                      {isKa ? 'გასუფთ.' : 'Reset'}
+                    </button>
+                  )}
+                </div>
                 {checkedIds.size > 0 && (
                   <button
                     type="button"
@@ -2673,6 +2769,15 @@ export function TranslationWorkspaceView({
                 )}
               </div>
               <div className="flex items-center gap-1.5">
+                {onOpenTestBuild && (
+                  <button
+                    type="button"
+                    onClick={onOpenTestBuild}
+                    className="hidden rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20 md:inline-flex"
+                  >
+                    {isKa ? 'ტესტ ბილდი' : 'Test Build'}
+                  </button>
+                )}
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
@@ -2918,6 +3023,27 @@ export function TranslationWorkspaceView({
                     </div>
 
                     <div className="flex items-center gap-2">
+                      {onUpdateSettings && (
+                        <div className="hidden items-center gap-0.5 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-1 py-0.5 text-[10px] sm:flex">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSettings({ editorFontSize: Math.max(12, editorFontSize - 1) })}
+                            className="px-1 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                            title={isKa ? 'ტექსტის დაპატარავება' : 'Decrease editor font size'}
+                          >
+                            A-
+                          </button>
+                          <span className="font-mono text-[9px] text-[var(--qg-text-muted)]">{editorFontSize}</span>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSettings({ editorFontSize: Math.min(20, editorFontSize + 1) })}
+                            className="px-1 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                            title={isKa ? 'ტექსტის გადიდება' : 'Increase editor font size'}
+                          >
+                            A+
+                          </button>
+                        </div>
+                      )}
                       <select
                         value={activeEntry.speaker ?? ''}
                         onChange={(e) => onUpdateEntry(activeEntry.id, { speaker: e.target.value || undefined })}
@@ -3103,7 +3229,8 @@ export function TranslationWorkspaceView({
                               }),
                             )
                           }
-                          className="min-h-[42px] flex-1 select-text overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-sm leading-relaxed text-[var(--qg-text-secondary)]"
+                          style={{ fontSize: `${editorFontSize}px` }}
+                          className="min-h-[42px] flex-1 select-text overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 leading-relaxed text-[var(--qg-text-secondary)]"
                         >
                           {activeEntry.sourceText}
                         </div>
@@ -3139,6 +3266,39 @@ export function TranslationWorkspaceView({
                             </span>
                             <button
                               type="button"
+                              onClick={() => applyEditedText(activeEntry, activeEntry.sourceText, 'manual')}
+                              title={isKa ? 'ორიგინალის ჩასმა თარგმანში' : 'Copy Source into Translation'}
+                              className="inline-flex items-center gap-1 text-[var(--qg-text-secondary)] hover:text-[var(--qg-accent-soft)]"
+                            >
+                              <ArrowLeftRight className="h-3 w-3" />
+                              <span>{isKa ? 'ორიგინალი →' : 'Copy Src'}</span>
+                            </button>
+                            {activeEntry.translatedText.trim().length > 0 && (
+                              confirmClearId === activeEntry.id ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyEditedText(activeEntry, '', 'manual');
+                                    setConfirmClearId(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300 hover:bg-red-500/30"
+                                >
+                                  <span>{isKa ? 'დაადასტურეთ წაშლა' : 'Confirm Clear'}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmClearId(activeEntry.id)}
+                                  title={isKa ? 'თარგმანის გასუფთავება' : 'Clear Translation'}
+                                  className="inline-flex items-center gap-1 text-[var(--qg-text-muted)] hover:text-red-400"
+                                >
+                                  <XCircle className="h-3 w-3" />
+                                  <span>{isKa ? 'წაშლა' : 'Clear'}</span>
+                                </button>
+                              )
+                            )}
+                            <button
+                              type="button"
                               onClick={() =>
                                 void copyPlainText(
                                   activeEntry.translatedText,
@@ -3167,8 +3327,9 @@ export function TranslationWorkspaceView({
                               }),
                             )
                           }
+                          style={{ fontSize: `${editorFontSize}px` }}
                           placeholder={isKa ? 'ჩაწერეთ ბუნებრივი ქართული თარგმანი…' : 'Enter natural Georgian translation…'}
-                          className="qg-editor-focus min-h-[42px] w-full flex-1 resize-none rounded-lg border border-[var(--qg-border-strong)] bg-[var(--qg-rail)] px-3 py-2 text-sm leading-relaxed text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)]"
+                          className="qg-editor-focus min-h-[42px] w-full flex-1 resize-none rounded-lg border border-[var(--qg-border-strong)] bg-[var(--qg-rail)] px-3 py-2 leading-relaxed text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)]"
                         />
                         <input
                           value={activeEntry.notes}
@@ -3380,10 +3541,14 @@ export function TranslationWorkspaceView({
                     [
                       { id: 'tm', label: 'TM', count: tmMatches.length },
                       { id: 'context', label: isKa ? 'კონტ.' : 'Context', count: 0 },
-                      { id: 'glossary', label: isKa ? 'ლექს.' : 'Glossary', count: 0 },
-                      { id: 'history', label: isKa ? 'ისტ.' : 'History', count: activeEntry.history?.length ?? 0 },
+                      ...(settings.advancedMode || glossary.length > 0
+                        ? [{ id: 'glossary', label: isKa ? 'ლექს.' : 'Glossary', count: 0 }]
+                        : []),
+                      ...(settings.advancedMode || (activeEntry.history?.length ?? 0) > 0
+                        ? [{ id: 'history', label: isKa ? 'ისტ.' : 'History', count: activeEntry.history?.length ?? 0 }]
+                        : []),
                       { id: 'gemini', label: 'Gemini', count: activeEntry.reviewSuggestion?.hasIssue ? 1 : 0 },
-                    ] as const
+                    ] as ReadonlyArray<{ id: typeof contextTab; label: string; count: number }>
                   ).map((tab) => (
                     <button
                       key={tab.id}

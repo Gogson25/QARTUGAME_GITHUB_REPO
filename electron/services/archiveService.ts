@@ -598,16 +598,57 @@ export async function inspectArchive(
   };
 }
 
+const MAX_INDEX_CACHE_ENTRIES = 10;
+const archiveIndexSessionCache = new Map<
+  string,
+  {
+    mtimeMs: number;
+    sizeBytes: number;
+    info: ArchiveInfo;
+    entries: ArchiveEntry[];
+    stdoutTail: string;
+    stderrTail: string;
+  }
+>();
+
 export async function listArchiveEntries(
   archivePath: string,
   toolsDir: string,
   jobId: string,
   onProgress?: (event: ArchiveProgressEvent) => void,
   aesKey?: string,
-  options?: { spawnEnv?: NodeJS.ProcessEnv; oodleState?: OodleConfigState },
+  options?: { spawnEnv?: NodeJS.ProcessEnv; oodleState?: OodleConfigState; bypassCache?: boolean },
 ): Promise<{ info: ArchiveInfo; entries: ArchiveEntry[]; stdoutTail: string; stderrTail: string }> {
   const { resolved, ext } = assertArchiveFile(archivePath);
   const validKey = normalizeAesKey(aesKey);
+  const targetForStat = ext === '.utoc' || ext === '.ucas' ? resolveIoStoreUtocPath(resolved, ext) : resolved;
+  const targetStat = fs.statSync(targetForStat);
+  const cacheKey = `${targetForStat}::${validKey ? 'aes' : 'open'}`;
+
+  if (!options?.bypassCache) {
+    const cached = archiveIndexSessionCache.get(cacheKey);
+    if (
+      cached &&
+      cached.mtimeMs === targetStat.mtimeMs &&
+      cached.sizeBytes === targetStat.size &&
+      cached.entries.length > 0
+    ) {
+      onProgress?.({
+        jobId,
+        operation: 'list',
+        message: `Loaded ${cached.entries.length.toLocaleString()} cached entries.`,
+        entriesFound: cached.entries.length,
+        done: true,
+      });
+      return {
+        info: cached.info,
+        entries: cached.entries,
+        stdoutTail: cached.stdoutTail,
+        stderrTail: cached.stderrTail,
+      };
+    }
+  }
+
   const info = await inspectArchive(resolved, toolsDir, validKey, options);
 
   const isIoStore = ext === '.utoc' || ext === '.ucas';
@@ -710,16 +751,31 @@ export async function listArchiveEntries(
         entriesFound: entries.length,
         done: true,
       });
-      resolve({
-        info: {
-          ...info,
-          entryCount: entries.length,
-          status: 'index_readable',
-          exitCode: code,
-          command,
+      const finalInfo: ArchiveInfo = {
+        ...info,
+        entryCount: entries.length,
+        status: 'index_readable',
+        exitCode: code,
+        command,
+        stdoutTail,
+        stderrTail,
+      };
+      if (entries.length > 0) {
+        if (archiveIndexSessionCache.size >= MAX_INDEX_CACHE_ENTRIES) {
+          const oldestKey = archiveIndexSessionCache.keys().next().value;
+          if (oldestKey) archiveIndexSessionCache.delete(oldestKey);
+        }
+        archiveIndexSessionCache.set(cacheKey, {
+          mtimeMs: targetStat.mtimeMs,
+          sizeBytes: targetStat.size,
+          info: finalInfo,
+          entries,
           stdoutTail,
           stderrTail,
-        },
+        });
+      }
+      resolve({
+        info: finalInfo,
         entries,
         stdoutTail,
         stderrTail,

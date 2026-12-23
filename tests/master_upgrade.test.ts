@@ -411,7 +411,7 @@ test('QartuDatabase v5: exposes driver info, paginated search, entry counts, usa
     assert.equal(db.getResourceFingerprints(project.id)[0]?.sha256, 'abc123');
 
     const info = db.getInfo();
-    assert.equal(info.schemaVersion, 6);
+    assert.equal(info.schemaVersion, 7);
     assert.equal(info.projectCount, 1);
     assert.equal(info.entryCount, 3);
     assert.ok(info.driver === 'sqlite' || info.driver === 'json-atomic');

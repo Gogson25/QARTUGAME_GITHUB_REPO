@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Archive,
   ArrowRight,
+  CheckCircle2,
   Cpu,
   Database,
   FolderKanban,
+  Hammer,
   HelpCircle,
   Home,
   Info,
@@ -14,8 +18,11 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
+  RefreshCw,
   Settings,
   Sparkles,
+  Stethoscope,
   Type,
   X,
 } from 'lucide-react';
@@ -25,6 +32,7 @@ import type {
   BuildHistoryEntry,
   CharacterProfile,
   DiagnosticLogEntry,
+  DiagnosticReportSummary,
   GameFontAsset,
   GameProject,
   GeminiUsageRecord,
@@ -32,25 +40,42 @@ import type {
   HardwareInfo,
   InGameChecklistItem,
   NavSection,
+  ProjectBackupRecord,
+  RecoveryPoint,
   RestorePoint,
+  SaveStateInfo,
   SubtitleCue,
   TmUsageEvent,
   ToolRegistryEntry,
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationStatus,
+  WorkflowStage,
 } from './shared/types';
 import { NAV_LABELS, t } from './shared/i18n';
 import { validateTranslationEntry } from './shared/georgianQuality';
 import { DEFAULT_GEMINI_FALLBACK_ORDER, GEMINI_DEFAULT_MODEL } from './shared/geminiPrompts';
 import { DEFAULT_TM_SETTINGS, mergeOrUpsertTmRecord, normalizeTmRecord } from './shared/tmEngine';
 import { applyThemeToDocument, DEFAULT_THEME_SETTINGS } from './shared/themes';
+import {
+  createBrowserBackup,
+  deleteBrowserBackupSafe,
+  deleteBrowserRecoveryPoint,
+  listBrowserBackups,
+  listBrowserRecoveryPoints,
+  restoreBrowserBackup,
+  restoreBrowserRecoveryPoint,
+  runBrowserSystemDiagnostics,
+  saveBrowserRecoveryPoint,
+  validateBrowserBackup,
+} from './shared/browserReliability';
 import { CANDIDATE_OLLAMA_MODELS, INITIAL_CHECKLIST, INITIAL_TOOL_REGISTRY } from './data/catalog';
 import { QartuLogo } from './components/QartuLogo';
 import { MountainArt } from './components/MountainArt';
 import { CoverImage } from './components/CoverImage';
 import { CircularProgress } from './components/CircularProgress';
 import { ImportWizardModal, type ImportCompletePayload } from './components/ImportWizardModal';
+import { TestBuildModal } from './components/TestBuildModal';
 import { WorkflowGuideBar } from './components/WorkflowGuideBar';
 import { DashboardView } from './views/DashboardView';
 import { SetupCenterView } from './views/SetupCenterView';
@@ -61,12 +86,15 @@ import { TranslationWorkspaceView } from './views/TranslationWorkspaceView';
 import { TranslationMemoryView } from './views/TranslationMemoryView';
 import { ModelsView } from './views/ModelsView';
 import { BuildTestView } from './views/BuildTestView';
+import { BackupsView } from './views/BackupsView';
+import { DiagnosticsView } from './views/DiagnosticsView';
 import { ToolsView } from './views/ToolsView';
 import { SettingsView, type SettingsTab } from './views/SettingsView';
 import { HelpView } from './views/HelpView';
 import { AboutView } from './views/AboutView';
 
 const STORAGE_KEY = 'qartugame_state_v2';
+const LAST_PROJECT_STORAGE_KEY = 'qartugame_last_project_id';
 
 const DEFAULT_SETTINGS: AppSettings = {
   interfaceLang: 'ka',
@@ -94,6 +122,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   restorePointRetention: 5,
   advancedMode: false,
   processingMode: 'balanced',
+  autosaveIntervalSec: 30,
+  editorFontSize: 14,
+  backupSettings: {
+    autoBackupEnabled: true,
+    autoBackupIntervalMinutes: 15,
+    backupBeforeRiskOps: true,
+    maxBackupsPerProject: 10,
+  },
   tmSettings: DEFAULT_TM_SETTINGS,
   theme: DEFAULT_THEME_SETTINGS,
 };
@@ -124,9 +160,11 @@ const NAV_GROUPS: Array<{
   },
   {
     id: 'system',
-    label: { ka: 'ექსპორტი და სისტემა', en: 'Build & System' },
+    label: { ka: 'ბილდი და უსაფრთხოება', en: 'Build & Safety' },
     items: [
       { id: 'build', icon: PackageCheck },
+      { id: 'backups', icon: Archive },
+      { id: 'diagnostics', icon: Stethoscope },
       { id: 'settings', icon: Settings },
     ],
   },
@@ -217,6 +255,11 @@ export default function App() {
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
   const [builds, setBuilds] = useState<BuildHistoryEntry[]>([]);
   const [restorePoints, setRestorePoints] = useState<RestorePoint[]>([]);
+  const [backups, setBackups] = useState<ProjectBackupRecord[]>([]);
+  const [recoveryPoints, setRecoveryPoints] = useState<RecoveryPoint[]>([]);
+  const [diagnosticReport, setDiagnosticReport] = useState<DiagnosticReportSummary | null>(null);
+  const [saveState, setSaveState] = useState<SaveStateInfo>({ status: 'saved', dirtyCount: 0 });
+  const [testBuildOpen, setTestBuildOpen] = useState(false);
   const [checklist, setChecklist] = useState<InGameChecklistItem[]>(INITIAL_CHECKLIST);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [tools, setTools] = useState<ToolRegistryEntry[]>(INITIAL_TOOL_REGISTRY);
@@ -227,6 +270,7 @@ export default function App() {
   const [hasExtractedArchive, setHasExtractedArchive] = useState(false);
   const [pendingArchivePath, setPendingArchivePath] = useState<string | null>(null);
   const entrySaveTimersRef = useRef<Map<string, number>>(new Map());
+  const browserDirtyRef = useRef(0);
 
   useEffect(() => {
     const timers = entrySaveTimersRef.current;
@@ -284,17 +328,25 @@ export default function App() {
         );
         setProjects(hydratedProjects);
         if (hydratedProjects.length > 0) {
-          const first = hydratedProjects[0];
-          setActiveProjectId(first.id);
-          const [pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps] = await Promise.all([
-            api.dbGetEntries(first.id),
-            api.dbGetGlossary(first.id),
-            api.dbGetCharacters(first.id),
-            api.dbGetFonts(first.id),
-            api.dbGetAudioAssets(first.id),
-            api.dbGetSubtitles(first.id),
-            api.dbGetBuilds(first.id),
-            api.dbGetRestorePoints(first.id),
+          let rememberedId = '';
+          try {
+            rememberedId = localStorage.getItem(LAST_PROJECT_STORAGE_KEY) || '';
+          } catch {
+            // ignore
+          }
+          const initialProj = hydratedProjects.find((p) => p.id === rememberedId) ?? hydratedProjects[0];
+          setActiveProjectId(initialProj.id);
+          const [pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps, pBackups, pRecovery] = await Promise.all([
+            api.dbGetEntries(initialProj.id),
+            api.dbGetGlossary(initialProj.id),
+            api.dbGetCharacters(initialProj.id),
+            api.dbGetFonts(initialProj.id),
+            api.dbGetAudioAssets(initialProj.id),
+            api.dbGetSubtitles(initialProj.id),
+            api.dbGetBuilds(initialProj.id),
+            api.dbGetRestorePoints(initialProj.id),
+            api.backupsList ? api.backupsList(initialProj.id) : Promise.resolve([]),
+            api.recoveryList ? api.recoveryList(initialProj.id) : Promise.resolve([]),
           ]);
           setEntries(pEntries);
           setGlossary(pGlossary);
@@ -304,8 +356,13 @@ export default function App() {
           setSubtitles(pSubs);
           setBuilds(pBuilds);
           setRestorePoints(pRps);
+          setBackups(pBackups);
+          setRecoveryPoints(pRecovery);
+          if (pRecovery.length > 0) {
+            setSaveState({ status: 'recovery_available', dirtyCount: 0, lastSavedAt: pRecovery[0].createdAt });
+          }
           if (api.dbGetUsageHistory) {
-            void api.dbGetUsageHistory(first.id).then(setUsageHistory).catch(() => {});
+            void api.dbGetUsageHistory(initialProj.id).then(setUsageHistory).catch(() => {});
           }
         }
       });
@@ -313,6 +370,9 @@ export default function App() {
     }
 
     try {
+      setBackups(listBrowserBackups());
+      const bRec = listBrowserRecoveryPoints();
+      setRecoveryPoints(bRec);
       const saved = localStorage.getItem(STORAGE_KEY);
       if (!saved) return;
       const parsed = JSON.parse(saved) as Partial<{
@@ -334,7 +394,17 @@ export default function App() {
         logs: DiagnosticLogEntry[];
       }>;
       if (Array.isArray(parsed.projects)) setProjects(parsed.projects);
-      if (parsed.activeProjectId) setActiveProjectId(parsed.activeProjectId);
+      let rememberedBrowserId = '';
+      try {
+        rememberedBrowserId = localStorage.getItem(LAST_PROJECT_STORAGE_KEY) || '';
+      } catch {
+        // ignore
+      }
+      if (rememberedBrowserId && Array.isArray(parsed.projects) && parsed.projects.some((p) => p.id === rememberedBrowserId)) {
+        setActiveProjectId(rememberedBrowserId);
+      } else if (parsed.activeProjectId) {
+        setActiveProjectId(parsed.activeProjectId);
+      }
       if (Array.isArray(parsed.entries)) setEntries(parsed.entries);
       if (Array.isArray(parsed.glossary)) setGlossary(parsed.glossary);
       if (Array.isArray(parsed.characters)) setCharacters(parsed.characters);
@@ -352,42 +422,66 @@ export default function App() {
           ...DEFAULT_SETTINGS,
           ...parsed.settings,
           tmSettings: { ...DEFAULT_TM_SETTINGS, ...(parsed.settings.tmSettings ?? {}) },
+          backupSettings: {
+            autoBackupEnabled: true,
+            autoBackupIntervalMinutes: 15,
+            backupBeforeRiskOps: true,
+            maxBackupsPerProject: 10,
+            ...(parsed.settings.backupSettings ?? {}),
+          },
         });
       }
       if (Array.isArray(parsed.logs)) setLogs(parsed.logs);
+      if (bRec.length > 0) {
+        setSaveState({ status: 'recovery_available', dirtyCount: 0, lastSavedAt: bRec[0].createdAt });
+      }
     } catch {
       // Ignore corrupt browser cache and remain clean
     }
   }, [isDesktop]);
 
-  // Persist browser state automatically
+  // Persist browser state automatically with honest async save state tracking
   useEffect(() => {
     if (isDesktop) return;
+    setSaveState((prev) => ({ ...prev, status: 'saving', dirtyCount: browserDirtyRef.current + 1 }));
     const timer = window.setTimeout(() => {
+      const serialized = JSON.stringify({
+        projects,
+        activeProjectId,
+        entries,
+        glossary,
+        characters,
+        tmEntries,
+        tmUsageEvents: tmUsageEvents.slice(0, 2000),
+        usageHistory: usageHistory.slice(0, 500),
+        fonts,
+        audioAssets,
+        subtitles,
+        builds,
+        restorePoints,
+        checklist,
+        settings,
+        logs: logs.slice(0, 100),
+      });
       try {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({
-            projects,
-            activeProjectId,
-            entries,
-            glossary,
-            characters,
-            tmEntries,
-            tmUsageEvents: tmUsageEvents.slice(0, 2000),
-            usageHistory: usageHistory.slice(0, 500),
-            fonts,
-            audioAssets,
-            subtitles,
-            builds,
-            restorePoints,
-            checklist,
-            settings,
-            logs: logs.slice(0, 100),
-          }),
-        );
-      } catch {
-        // Storage quota reached
+        localStorage.setItem(STORAGE_KEY, serialized);
+        browserDirtyRef.current = 0;
+        setSaveState({ status: 'saved', dirtyCount: 0, lastSavedAt: new Date().toISOString() });
+      } catch (err) {
+        try {
+          // Reclaim recovery cache if legacy blobs consumed localStorage quota, then retry primary save
+          localStorage.removeItem('qartugame_browser_recovery_v1');
+          localStorage.setItem(STORAGE_KEY, serialized);
+          browserDirtyRef.current = 0;
+          setRecoveryPoints([]);
+          setSaveState({ status: 'saved', dirtyCount: 0, lastSavedAt: new Date().toISOString() });
+        } catch (retryErr) {
+          setSaveState({
+            status: 'error',
+            dirtyCount: browserDirtyRef.current + 1,
+            error: retryErr instanceof Error ? retryErr.message : err instanceof Error ? err.message : 'Browser storage write failed.',
+          });
+        }
       }
     }, settings.autoSaveDebounceMs);
     return () => window.clearTimeout(timer);
@@ -460,6 +554,11 @@ export default function App() {
 
   const handleSelectProject = (id: string) => {
     setActiveProjectId(id);
+    try {
+      localStorage.setItem(LAST_PROJECT_STORAGE_KEY, id);
+    } catch {
+      // ignore
+    }
     if (isDesktop && window.qartuAPI) {
       const api = window.qartuAPI;
       void Promise.all([
@@ -471,7 +570,9 @@ export default function App() {
         api.dbGetSubtitles(id),
         api.dbGetBuilds(id),
         api.dbGetRestorePoints(id),
-      ]).then(([pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps]) => {
+        api.backupsList ? api.backupsList(id) : Promise.resolve([]),
+        api.recoveryList ? api.recoveryList(id) : Promise.resolve([]),
+      ]).then(([pEntries, pGlossary, pChars, pFonts, pAudio, pSubs, pBuilds, pRps, pBackups, pRecovery]) => {
         setEntries((prev) => [...prev.filter((e) => e.projectId !== id), ...pEntries]);
         setGlossary((prev) => [...prev.filter((g) => g.projectId !== id), ...pGlossary]);
         setCharacters((prev) => [...prev.filter((c) => c.projectId !== id), ...pChars]);
@@ -480,11 +581,17 @@ export default function App() {
         setSubtitles(pSubs);
         setBuilds((prev) => [...prev.filter((b) => b.projectId !== id), ...pBuilds]);
         setRestorePoints((prev) => [...prev.filter((r) => r.projectId !== id), ...pRps]);
+        setBackups(pBackups);
+        setRecoveryPoints(pRecovery);
       });
+    } else {
+      setBackups(listBrowserBackups(id));
+      setRecoveryPoints(listBrowserRecoveryPoints(id));
     }
   };
 
   const handleUpdateEntry = (id: string, patch: Partial<TranslationEntry>, recordHistory = false) => {
+    setSaveState((prev) => ({ ...prev, status: 'unsaved', dirtyCount: prev.dirtyCount + 1 }));
     setEntries((prev) => {
       let updatedTarget: TranslationEntry | null = null;
       const next = prev.map((e) => {
@@ -523,7 +630,31 @@ export default function App() {
         const delayMs = Math.max(120, settings.autoSaveDebounceMs || 300);
         const timerId = window.setTimeout(() => {
           entrySaveTimersRef.current.delete(entryToSave.id);
-          void window.qartuAPI?.dbUpsertEntry(entryToSave.projectId, entryToSave);
+          setSaveState((s) => ({ ...s, status: 'saving' }));
+          void window.qartuAPI
+            ?.dbUpsertEntry(entryToSave.projectId, entryToSave)
+            .then((ok) => {
+              if (ok) {
+                setSaveState({
+                  status: entrySaveTimersRef.current.size > 0 ? 'unsaved' : 'saved',
+                  dirtyCount: entrySaveTimersRef.current.size,
+                  lastSavedAt: new Date().toISOString(),
+                });
+              } else {
+                setSaveState((s) => ({
+                  status: 'error',
+                  dirtyCount: Math.max(1, s.dirtyCount),
+                  error: 'Database returned save failure.',
+                }));
+              }
+            })
+            .catch((err) => {
+              setSaveState((s) => ({
+                status: 'error',
+                dirtyCount: Math.max(1, s.dirtyCount),
+                error: err instanceof Error ? err.message : 'Save failed.',
+              }));
+            });
         }, delayMs);
         entrySaveTimersRef.current.set(entryToSave.id, timerId);
       }
@@ -544,6 +675,7 @@ export default function App() {
     }>,
   ) => {
     const map = new Map(updates.map((u) => [u.id, u]));
+    setSaveState((prev) => ({ ...prev, status: 'saving', dirtyCount: prev.dirtyCount + updates.length }));
     setEntries((prev) => {
       const changedByProject = new Map<string, TranslationEntry[]>();
       const next = prev.map((e) => {
@@ -582,10 +714,39 @@ export default function App() {
         return merged;
       });
       if (isDesktop && window.qartuAPI) {
+        const promises: Promise<boolean>[] = [];
         for (const [pid, rows] of changedByProject.entries()) {
           if (rows.length > 0) {
-            void window.qartuAPI.dbUpsertEntriesBatch(pid, rows);
+            promises.push(window.qartuAPI.dbUpsertEntriesBatch(pid, rows));
           }
+        }
+        if (promises.length > 0) {
+          void Promise.all(promises)
+            .then((results) => {
+              const allOk = results.every(Boolean);
+              if (allOk) {
+                setSaveState({
+                  status: 'saved',
+                  dirtyCount: 0,
+                  lastSavedAt: new Date().toISOString(),
+                });
+              } else {
+                setSaveState({
+                  status: 'error',
+                  dirtyCount: updates.length,
+                  error: 'Batch database write failed.',
+                });
+              }
+            })
+            .catch((err) => {
+              setSaveState({
+                status: 'error',
+                dirtyCount: updates.length,
+                error: err instanceof Error ? err.message : 'Batch save failed.',
+              });
+            });
+        } else {
+          setSaveState({ status: 'saved', dirtyCount: 0, lastSavedAt: new Date().toISOString() });
         }
       }
       return next;
@@ -1019,16 +1180,52 @@ export default function App() {
     }
   };
 
-  const handleRecordBuild = (build: BuildHistoryEntry, rp?: RestorePoint) => {
+  const handleUpdateProject = (projectId: string, patch: Partial<GameProject>) => {
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        const next: GameProject = { ...p, ...patch, lastModified: new Date().toISOString() };
+        if (isDesktop && window.qartuAPI) {
+          void window.qartuAPI.dbSaveProject(next);
+        }
+        return next;
+      }),
+    );
+  };
+
+  const handleRecordBuild = (
+    build: BuildHistoryEntry,
+    rp?: RestorePoint,
+    backup?: ProjectBackupRecord | null,
+  ) => {
     setBuilds((prev) => [build, ...prev.filter((b) => b.id !== build.id)]);
+    if (backup) {
+      setBackups((prev) => [backup, ...prev.filter((b) => b.id !== backup.id)]);
+    }
     if (rp) {
       setRestorePoints((prev) => [rp, ...prev]);
       setProjects((prev) =>
-        prev.map((p) => (p.id === build.projectId ? { ...p, status: 'installed' } : p)),
+        prev.map((p) =>
+          p.id === build.projectId
+            ? {
+                ...p,
+                status: 'installed',
+                lastTestBuildId: build.isTestBuild ? build.id : p.lastTestBuildId,
+              }
+            : p,
+        ),
       );
     } else if (!build.dryRun) {
       setProjects((prev) =>
-        prev.map((p) => (p.id === build.projectId ? { ...p, status: 'built' } : p)),
+        prev.map((p) =>
+          p.id === build.projectId
+            ? {
+                ...p,
+                status: build.isTestBuild ? p.status : 'built',
+                lastTestBuildId: build.isTestBuild ? build.id : p.lastTestBuildId,
+              }
+            : p,
+        ),
       );
     }
   };
@@ -1044,8 +1241,252 @@ export default function App() {
     }
   };
 
+  /* ---- Backups, Crash Recovery & Diagnostics Handlers ---- */
+  const currentWorkflowStage: WorkflowStage = useMemo(() => {
+    if (section === 'games') return 'scan';
+    if (section === 'resources' || section === 'archives') {
+      return resourceTab === 'fonts' ? 'review' : 'extract';
+    }
+    if (section === 'fonts') return 'review';
+    if (section === 'build') return 'build';
+    return 'translate';
+  }, [section, resourceTab]);
+
+  const handleCreateBackup = async (projectId: string) => {
+    if (isDesktop && window.qartuAPI?.backupsCreate) {
+      const res = await window.qartuAPI.backupsCreate({ projectId, trigger: 'manual' });
+      const refreshed = await window.qartuAPI.backupsList?.(projectId);
+      if (refreshed) setBackups(refreshed);
+      return res;
+    }
+    const targetProj = projectsWithStats.find((p) => p.id === projectId);
+    if (!targetProj) throw new Error('Project not found');
+    const res = await createBrowserBackup({
+      project: targetProj,
+      entries: entries.filter((e) => e.projectId === projectId),
+      glossary: glossary.filter((g) => g.projectId === projectId),
+      characters: characters.filter((c) => c.projectId === projectId),
+      fonts: fonts.filter((f) => f.projectId === projectId),
+      trigger: 'manual',
+      maxRetention: settings.backupSettings?.maxBackupsPerProject ?? 10,
+    });
+    setBackups(listBrowserBackups(projectId));
+    return res;
+  };
+
+  const handleValidateBackup = async (backupId: string) => {
+    if (isDesktop && window.qartuAPI?.backupsValidate) {
+      return window.qartuAPI.backupsValidate(backupId);
+    }
+    return validateBrowserBackup(backupId);
+  };
+
+  const handleRestoreBackup = async (backupId: string) => {
+    if (isDesktop && window.qartuAPI?.backupsRestore && activeProject) {
+      const res = await window.qartuAPI.backupsRestore(backupId);
+      if (res.ok) {
+        const api = window.qartuAPI;
+        const [pEntries, pGlossary, pChars, pFonts, pBackups] = await Promise.all([
+          api.dbGetEntries(activeProject.id),
+          api.dbGetGlossary(activeProject.id),
+          api.dbGetCharacters(activeProject.id),
+          api.dbGetFonts(activeProject.id),
+          api.backupsList ? api.backupsList(activeProject.id) : Promise.resolve([]),
+        ]);
+        setEntries((prev) => [...prev.filter((e) => e.projectId !== activeProject.id), ...pEntries]);
+        setGlossary((prev) => [...prev.filter((g) => g.projectId !== activeProject.id), ...pGlossary]);
+        setCharacters((prev) => [...prev.filter((c) => c.projectId !== activeProject.id), ...pChars]);
+        setFonts((prev) => [...prev.filter((f) => f.projectId !== activeProject.id), ...pFonts]);
+        setBackups(pBackups);
+        setSaveState({ status: 'saved', dirtyCount: 0, lastSavedAt: new Date().toISOString() });
+      }
+      return res;
+    }
+
+    const res = await restoreBrowserBackup({
+      backupId,
+      currentProject: activeProject,
+      currentEntries: activeEntries,
+      currentGlossary: activeGlossary,
+      currentCharacters: activeCharacters,
+      currentFonts: activeFonts,
+    });
+    if (res.ok && res.restored) {
+      const r = res.restored;
+      setProjects((prev) => prev.map((p) => (p.id === r.project.id ? r.project : p)));
+      setEntries((prev) => [...prev.filter((e) => e.projectId !== r.project.id), ...r.entries]);
+      setGlossary((prev) => [...prev.filter((g) => g.projectId !== r.project.id), ...r.glossary]);
+      setCharacters((prev) => [...prev.filter((c) => c.projectId !== r.project.id), ...r.characters]);
+      setFonts((prev) => [...prev.filter((f) => f.projectId !== r.project.id), ...r.fonts]);
+      setBackups(listBrowserBackups(r.project.id));
+    }
+    return { ok: res.ok, error: res.error };
+  };
+
+  const handleDeleteBackup = async (backupId: string) => {
+    if (isDesktop && window.qartuAPI?.backupsDelete) {
+      const res = await window.qartuAPI.backupsDelete(backupId);
+      if (res.deleted && activeProject && window.qartuAPI.backupsList) {
+        const refreshed = await window.qartuAPI.backupsList(activeProject.id);
+        setBackups(refreshed);
+      }
+      return res;
+    }
+    const res = deleteBrowserBackupSafe(backupId);
+    if (res.deleted) setBackups(listBrowserBackups(activeProject?.id));
+    return res;
+  };
+
+  const handleSaveRecoveryNow = async (projectId: string) => {
+    if (isDesktop && window.qartuAPI?.recoverySave) {
+      const pt = await window.qartuAPI.recoverySave({
+        projectId,
+        trigger: 'manual',
+        workflowStage: currentWorkflowStage,
+        dirtyCount: saveState.dirtyCount,
+        summary: `Manual snapshot (${currentWorkflowStage})`,
+      });
+      if (window.qartuAPI.recoveryList) {
+        setRecoveryPoints(await window.qartuAPI.recoveryList(projectId));
+      }
+      return pt;
+    }
+    const proj = projectsWithStats.find((p) => p.id === projectId);
+    if (!proj) return null;
+    const pt = saveBrowserRecoveryPoint({
+      project: proj,
+      entries: entries.filter((e) => e.projectId === projectId),
+      trigger: 'manual',
+      workflowStage: currentWorkflowStage,
+      dirtyCount: saveState.dirtyCount,
+    });
+    setRecoveryPoints(listBrowserRecoveryPoints(projectId));
+    return pt;
+  };
+
+  const handleRestoreRecovery = async (recoveryId: string) => {
+    if (isDesktop && window.qartuAPI?.recoveryRestore && activeProject) {
+      const res = await window.qartuAPI.recoveryRestore(recoveryId);
+      if (res.ok) {
+        const pEntries = await window.qartuAPI.dbGetEntries(activeProject.id);
+        setEntries((prev) => [...prev.filter((e) => e.projectId !== activeProject.id), ...pEntries]);
+        setSaveState({ status: 'saved', dirtyCount: 0, lastSavedAt: new Date().toISOString() });
+      }
+      return res;
+    }
+    const projEntries = entries.filter((e) => activeProject ? e.projectId === activeProject.id : true);
+    const res = restoreBrowserRecoveryPoint(recoveryId, projEntries);
+    if (res.ok && res.entries && res.point) {
+      const pid = res.point.projectId;
+      const baseForPid = entries.filter((e) => e.projectId === pid);
+      const merged =
+        baseForPid.length > 0 && res.entries.length === projEntries.length && pid !== activeProject?.id
+          ? restoreBrowserRecoveryPoint(recoveryId, baseForPid).entries ?? res.entries
+          : res.entries;
+      setEntries((prev) => [...prev.filter((e) => e.projectId !== pid), ...merged]);
+      setSaveState({ status: 'saved', dirtyCount: 0, lastSavedAt: new Date().toISOString() });
+    }
+    return { ok: res.ok, error: res.error };
+  };
+
+  const handleDeleteRecovery = async (recoveryId: string) => {
+    if (isDesktop && window.qartuAPI?.recoveryDelete) {
+      await window.qartuAPI.recoveryDelete(recoveryId);
+      if (activeProject && window.qartuAPI.recoveryList) {
+        setRecoveryPoints(await window.qartuAPI.recoveryList(activeProject.id));
+      }
+      return;
+    }
+    deleteBrowserRecoveryPoint(recoveryId);
+    setRecoveryPoints(listBrowserRecoveryPoints(activeProject?.id));
+  };
+
+  const handleRunDiagnostics = async (testLiveGemini: boolean): Promise<DiagnosticReportSummary> => {
+    const rep =
+      isDesktop && window.qartuAPI?.diagnosticsRunFull
+        ? await window.qartuAPI.diagnosticsRunFull({ projectId: activeProject?.id, testLiveGemini })
+        : await runBrowserSystemDiagnostics({
+            project: activeProject,
+            entries: activeEntries,
+            fonts: activeFonts,
+            backups: backups.filter((b) => !activeProject || b.projectId === activeProject.id),
+            recoveryPoints: recoveryPoints.filter((r) => !activeProject || r.projectId === activeProject.id),
+            geminiModelId: settings.geminiModelId,
+            testLiveGemini,
+          });
+    setDiagnosticReport(rep);
+    return rep;
+  };
+
+  const handleRunDiagnosticRepair = async (
+    actionId: string,
+  ): Promise<{ ok: boolean; messageKa: string; messageEn: string }> => {
+    if (isDesktop && window.qartuAPI?.diagnosticsRunRepair) {
+      const res = await window.qartuAPI.diagnosticsRunRepair({ actionId, projectId: activeProject?.id });
+      if (activeProject && res.ok) {
+        const [pBackups, pRec] = await Promise.all([
+          window.qartuAPI.backupsList ? window.qartuAPI.backupsList(activeProject.id) : Promise.resolve(backups),
+          window.qartuAPI.recoveryList ? window.qartuAPI.recoveryList(activeProject.id) : Promise.resolve(recoveryPoints),
+        ]);
+        setBackups(pBackups);
+        setRecoveryPoints(pRec);
+      }
+      return res;
+    }
+    if (actionId === 'create_backup' && activeProject) {
+      const res = await handleCreateBackup(activeProject.id);
+      return {
+        ok: true,
+        messageKa: res.deduplicated ? 'იდენტური ასლი უკვე არსებობს.' : 'სარეზერვო ასლი შეიქმნა.',
+        messageEn: res.deduplicated ? 'Identical backup already exists.' : 'Verified backup created.',
+      };
+    }
+    return {
+      ok: false,
+      messageKa: 'ეს შეკეთება ხელმისაწვდომია Windows დესკტოპ ვერსიაში.',
+      messageEn: 'This repair action is available in the Windows Desktop app.',
+    };
+  };
+
+  // Auto-recovery timer during active work
+  useEffect(() => {
+    if (!activeProject || activeEntries.length === 0) return;
+    const intervalSec = Math.max(15, settings.autosaveIntervalSec ?? 30);
+    const id = window.setInterval(() => {
+      if (isDesktop && window.qartuAPI?.recoverySave) {
+        void window.qartuAPI
+          .recoverySave({
+            projectId: activeProject.id,
+            trigger: 'autosave',
+            workflowStage: currentWorkflowStage,
+            dirtyCount: saveState.dirtyCount,
+            summary: `Autosave (${activeEntries.filter((e) => e.translatedText.trim()).length}/${activeEntries.length})`,
+          })
+          .then((pt) => {
+            if (pt) {
+              setRecoveryPoints((prev) => [pt, ...prev.filter((r) => r.id !== pt.id)].slice(0, 8));
+            }
+          })
+          .catch(() => {});
+      } else {
+        const pt = saveBrowserRecoveryPoint({
+          project: activeProject,
+          entries: activeEntries,
+          trigger: 'autosave',
+          workflowStage: currentWorkflowStage,
+          dirtyCount: saveState.dirtyCount,
+        });
+        if (pt) {
+          setRecoveryPoints((prev) => [pt, ...prev.filter((r) => r.id !== pt.id)].slice(0, 8));
+        }
+      }
+    }, intervalSec * 1000);
+    return () => window.clearInterval(id);
+  }, [activeProject, activeEntries, currentWorkflowStage, isDesktop, saveState.dirtyCount, settings.autosaveIntervalSec]);
+
   const handleClearBrowserData = () => {
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
     setProjects([]);
     setActiveProjectId('');
     setEntries([]);
@@ -1059,6 +1500,8 @@ export default function App() {
     setSubtitles([]);
     setBuilds([]);
     setRestorePoints([]);
+    setBackups([]);
+    setRecoveryPoints([]);
     setLogs([]);
   };
 
@@ -1372,14 +1815,64 @@ export default function App() {
             </div>
           </div>
 
-          <div className="relative z-10 flex shrink-0 items-center gap-2.5">
+          <div className="relative z-10 flex shrink-0 items-center gap-2">
+            {/* Honest Async Autosave Indicator */}
+            <button
+              type="button"
+              onClick={() => setSection('backups')}
+              title={
+                saveState.error ||
+                (lang === 'ka' ? 'ავტოშენახვის და აღდგენის სტატუსი' : 'Autosave & Recovery Status')
+              }
+              className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors sm:inline-flex ${
+                saveState.status === 'error'
+                  ? 'border-[var(--qg-error)]/50 bg-[var(--qg-error)]/12 text-[var(--qg-error)]'
+                  : saveState.status === 'saving'
+                    ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                    : saveState.status === 'unsaved' || saveState.status === 'recovery_available'
+                      ? 'border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/12 text-[var(--qg-warning)]'
+                      : 'border-[var(--qg-border)] bg-[var(--qg-surface)]/85 text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)]/40'
+              }`}
+            >
+              {saveState.status === 'saving' ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : saveState.status === 'error' || saveState.status === 'unsaved' || saveState.status === 'recovery_available' ? (
+                <AlertTriangle className="h-3 w-3" />
+              ) : (
+                <CheckCircle2 className="h-3 w-3 text-[var(--qg-success)]" />
+              )}
+              <span>
+                {saveState.status === 'saving'
+                  ? lang === 'ka' ? 'ინახება…' : 'Saving…'
+                  : saveState.status === 'unsaved'
+                    ? lang === 'ka' ? 'შეუნახავი' : `Unsaved (${saveState.dirtyCount})`
+                    : saveState.status === 'recovery_available'
+                      ? lang === 'ka' ? 'აღდგენა ხელმისაწვ.' : 'Recovery Ready'
+                      : saveState.status === 'error'
+                        ? lang === 'ka' ? 'შენახვის შეცდ.' : 'Save Failed'
+                        : lang === 'ka' ? 'შენახულია' : 'Saved'}
+              </span>
+            </button>
+
+            {activeProject && (
+              <button
+                type="button"
+                onClick={() => setTestBuildOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/22"
+                title={lang === 'ka' ? 'ტესტ ბილდის შექმნა ნებისმიერ ეტაპზე' : 'Create Test Build at any stage'}
+              >
+                <Hammer className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">{t('createTestBuild', lang)}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 setSettingsTab('ai');
                 setSectionRaw('settings');
               }}
-              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] md:inline-flex"
+              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] lg:inline-flex"
               title={lang === 'ka' ? 'Gemini პარამეტრები' : 'Gemini Settings'}
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
@@ -1389,7 +1882,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSection('tm')}
-              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] sm:inline-flex"
+              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] xl:inline-flex"
               title={lang === 'ka' ? 'თარგმანის მეხსიერების გახსნა' : 'Open Translation Memory'}
             >
               <Database className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
@@ -1456,16 +1949,28 @@ export default function App() {
               </div>
             </div>
 
-            {section !== 'translation' && (
-              <button
-                type="button"
-                onClick={() => setSection('translation')}
-                className="qg-btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium whitespace-nowrap"
-              >
-                <span>{lang === 'ka' ? 'თარგმანის გაგრძელება' : 'Continue Translation'}</span>
-                <ArrowRight className="h-3 w-3 text-[var(--qg-accent)]" />
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => setTestBuildOpen(true)}
+                  className="qg-btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
+                >
+                  <Play className="h-3 w-3 text-emerald-400" />
+                  <span>{lang === 'ka' ? 'ტესტი / გაშვება' : 'Test & Launch'}</span>
+                </button>
+              )}
+              {section !== 'translation' && (
+                <button
+                  type="button"
+                  onClick={() => setSection('translation')}
+                  className="qg-btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium whitespace-nowrap"
+                >
+                  <span>{lang === 'ka' ? 'თარგმანის გაგრძელება' : 'Continue Translation'}</span>
+                  <ArrowRight className="h-3 w-3 text-[var(--qg-accent)]" />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1475,7 +1980,7 @@ export default function App() {
           </div>
         )}
 
-        {!settings.advancedMode && ['games', 'resources', 'archives', 'translation', 'fonts', 'build'].includes(section) && (
+        {['games', 'resources', 'archives', 'translation', 'fonts', 'build', 'tm'].includes(section) && (
           <WorkflowGuideBar
             lang={lang}
             currentSection={section}
@@ -1483,8 +1988,10 @@ export default function App() {
             entries={activeEntries}
             fonts={activeFonts}
             hasExtractedArchive={hasExtractedArchive}
+            advancedMode={settings.advancedMode}
             onNavigate={setSection}
-            onSwitchToAdvanced={() => setSettings((s) => ({ ...s, advancedMode: true }))}
+            onOpenTestBuild={() => setTestBuildOpen(true)}
+            onToggleMode={() => updateSettings({ advancedMode: !settings.advancedMode })}
           />
         )}
 
@@ -1497,10 +2004,18 @@ export default function App() {
               activeProjectId={activeProject?.id ?? ''}
               tmEntries={tmEntries}
               geminiModelId={settings.geminiModelId}
+              backups={backups}
+              recoveryPoints={recoveryPoints}
+              diagnosticReport={diagnosticReport}
               onSelectProject={handleSelectProject}
               onUpdateProjectCover={handleUpdateProjectCover}
               onNavigate={setSection}
               onOpenWizard={() => setWizardOpen(true)}
+              onOpenTestBuild={() => setTestBuildOpen(true)}
+              onRunDiagnostics={() => {
+                setSection('diagnostics');
+                void handleRunDiagnostics(false);
+              }}
             />
           )}
           {section === 'tm' && (
@@ -1588,6 +2103,7 @@ export default function App() {
               onRecordTmUsageEvents={handleRecordTmUsageEvents}
               onUpdateSettings={updateSettings}
               onOpenWizard={() => setWizardOpen(true)}
+              onOpenTestBuild={() => setTestBuildOpen(true)}
               onNavigate={setSection}
               focusEntryId={focusEntryId}
               focusFilterErrors={focusFilterErrors}
@@ -1611,6 +2127,8 @@ export default function App() {
               requireInstallConfirmation={settings.requireInstallConfirmation}
               onRecordBuild={handleRecordBuild}
               onRestoreOriginal={handleRestoreOriginal}
+              onUpdateProject={handleUpdateProject}
+              onOpenTestBuild={() => setTestBuildOpen(true)}
               onToggleChecklist={(id) =>
                 setChecklist((prev) => prev.map((c) => (c.id === id ? { ...c, checked: !c.checked } : c)))
               }
@@ -1626,6 +2144,36 @@ export default function App() {
                 setSection('translation');
               }}
               onNavigateToFonts={() => setSection('fonts')}
+            />
+          )}
+          {section === 'backups' && (
+            <BackupsView
+              lang={lang}
+              isDesktop={isDesktop}
+              project={activeProject}
+              settings={settings}
+              backups={backups.filter((b) => !activeProject || b.projectId === activeProject.id)}
+              recoveryPoints={recoveryPoints.filter((r) => !activeProject || r.projectId === activeProject.id)}
+              onCreateBackup={handleCreateBackup}
+              onValidateBackup={handleValidateBackup}
+              onRestoreBackup={handleRestoreBackup}
+              onDeleteBackup={handleDeleteBackup}
+              onSaveRecoveryNow={handleSaveRecoveryNow}
+              onRestoreRecovery={handleRestoreRecovery}
+              onDeleteRecovery={handleDeleteRecovery}
+              onUpdateSettings={updateSettings}
+            />
+          )}
+          {section === 'diagnostics' && (
+            <DiagnosticsView
+              lang={lang}
+              isDesktop={isDesktop}
+              project={activeProject}
+              entries={activeEntries}
+              fonts={activeFonts}
+              report={diagnosticReport}
+              onRunDiagnostics={handleRunDiagnostics}
+              onRunRepair={handleRunDiagnosticRepair}
             />
           )}
           {section === 'settings' && (
@@ -1692,6 +2240,21 @@ export default function App() {
           setPendingArchivePath(archivePath);
           setSection('archives');
         }}
+      />
+
+      <TestBuildModal
+        open={testBuildOpen}
+        lang={lang}
+        isDesktop={isDesktop}
+        project={activeProject}
+        entries={activeEntries}
+        builds={activeBuilds}
+        restorePoints={restorePoints}
+        workflowStage={currentWorkflowStage}
+        onClose={() => setTestBuildOpen(false)}
+        onRecordBuild={handleRecordBuild}
+        onRestoreOriginal={handleRestoreOriginal}
+        onUpdateProject={handleUpdateProject}
       />
     </div>
   );

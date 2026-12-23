@@ -14,6 +14,8 @@ import type {
   GeminiUsageRecord,
   GlossaryTerm,
   KnowledgeBaseEntry,
+  ProjectBackupRecord,
+  RecoveryPoint,
   ResourceFingerprint,
   RestorePoint,
   SubtitleCue,
@@ -26,7 +28,7 @@ import type {
 } from '../../src/shared/types.js';
 import { normalizeTmRecord } from '../../src/shared/tmEngine.js';
 
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 7;
 
 const DEFAULT_KNOWLEDGE_BASE: KnowledgeBaseEntry[] = [
   {
@@ -222,6 +224,21 @@ export const SQLITE_MIGRATIONS = [
     data_json TEXT NOT NULL
   );`,
   `CREATE INDEX IF NOT EXISTS idx_tm_usage_project ON tm_usage_events(project_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS recovery_points (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    data_json TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_recovery_project_created ON recovery_points(project_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS project_backups (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    data_json TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_backups_project_created ON project_backups(project_id, created_at DESC);`,
 ];
 
 interface JsonStoreShape {
@@ -241,6 +258,8 @@ interface JsonStoreShape {
   tmUsageEvents?: TmUsageEvent[];
   builds: Record<string, BuildHistoryEntry>;
   restorePoints: Record<string, RestorePoint>;
+  recoveryPoints?: RecoveryPoint[];
+  projectBackups?: ProjectBackupRecord[];
   logs: DiagnosticLogEntry[];
   settings?: Record<string, unknown>;
 }
@@ -256,6 +275,7 @@ interface SqliteInstance {
   exec: (sql: string) => void;
   prepare: (sql: string) => SqliteStatement;
   transaction: <T extends (...args: unknown[]) => unknown>(fn: T) => T;
+  close?: () => void;
 }
 
 /**
@@ -325,6 +345,8 @@ export class QartuDatabase {
           tmUsageEvents: [],
           builds: {},
           restorePoints: {},
+          recoveryPoints: [],
+          projectBackups: [],
           logs: [],
           settings: {},
         });
@@ -334,6 +356,49 @@ export class QartuDatabase {
         }
       }
       return { driver: 'json-atomic', driverError: reason };
+    }
+  }
+
+  getDataDir(): string {
+    return this.dataDir;
+  }
+
+  runIntegrityCheck(): { ok: boolean; driver: 'sqlite' | 'json-atomic'; details: string } {
+    if (this.sqliteDb) {
+      try {
+        const res = this.sqliteDb.prepare('PRAGMA integrity_check').get() as Record<string, unknown> | undefined;
+        const value = res ? String(Object.values(res)[0] ?? '') : '';
+        const ok = value.toLowerCase() === 'ok';
+        return {
+          ok,
+          driver: 'sqlite',
+          details: ok ? 'PRAGMA integrity_check returned ok' : `PRAGMA integrity_check returned: ${value || 'unknown'}`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          driver: 'sqlite',
+          details: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    try {
+      if (!fs.existsSync(this.jsonPath)) {
+        return { ok: false, driver: 'json-atomic', details: `JSON database store missing at ${this.jsonPath}` };
+      }
+      const raw = fs.readFileSync(this.jsonPath, 'utf-8');
+      JSON.parse(raw);
+      return {
+        ok: true,
+        driver: 'json-atomic',
+        details: `Atomic JSON store parsed cleanly (${Math.round(Buffer.byteLength(raw) / 1024)} KB)${this.driverError ? ` · SQLite fallback: ${this.driverError}` : ''}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        driver: 'json-atomic',
+        details: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
@@ -385,6 +450,8 @@ export class QartuDatabase {
         tmUsageEvents: raw.tmUsageEvents ?? [],
         builds: raw.builds ?? {},
         restorePoints: raw.restorePoints ?? {},
+        recoveryPoints: raw.recoveryPoints ?? [],
+        projectBackups: raw.projectBackups ?? [],
         logs: raw.logs ?? [],
         settings: raw.settings ?? {},
       };
@@ -406,6 +473,8 @@ export class QartuDatabase {
         tmUsageEvents: [],
         builds: {},
         restorePoints: {},
+        recoveryPoints: [],
+        projectBackups: [],
         logs: [],
         settings: {},
       };
@@ -1339,6 +1408,98 @@ export class QartuDatabase {
     this.writeJsonAtomic(store);
   }
 
+  /* ---- Recovery Points & Project Backups ---- */
+
+  getRecoveryPoints(projectId?: string): RecoveryPoint[] {
+    if (this.sqliteDb) {
+      const rows = projectId
+        ? (this.sqliteDb
+            .prepare('SELECT data_json FROM recovery_points WHERE project_id = ? ORDER BY created_at DESC LIMIT 50')
+            .all(projectId) as Array<{ data_json: string }>)
+        : (this.sqliteDb
+            .prepare('SELECT data_json FROM recovery_points ORDER BY created_at DESC LIMIT 100')
+            .all() as Array<{ data_json: string }>);
+      return rows.map((r) => JSON.parse(r.data_json) as RecoveryPoint);
+    }
+    const list = this.readJson().recoveryPoints ?? [];
+    return (projectId ? list.filter((r) => r.projectId === projectId) : list)
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  saveRecoveryPoint(point: RecoveryPoint): void {
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO recovery_points (id, project_id, created_at, data_json)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json`,
+        )
+        .run(point.id, point.projectId, point.createdAt, JSON.stringify(point));
+      return;
+    }
+    const store = this.readJson();
+    const list = (store.recoveryPoints ?? []).filter((r) => r.id !== point.id);
+    list.unshift(point);
+    store.recoveryPoints = list.slice(0, 60);
+    this.writeJsonAtomic(store);
+  }
+
+  deleteRecoveryPoint(id: string): void {
+    if (this.sqliteDb) {
+      this.sqliteDb.prepare('DELETE FROM recovery_points WHERE id = ?').run(id);
+      return;
+    }
+    const store = this.readJson();
+    store.recoveryPoints = (store.recoveryPoints ?? []).filter((r) => r.id !== id);
+    this.writeJsonAtomic(store);
+  }
+
+  getProjectBackups(projectId?: string): ProjectBackupRecord[] {
+    if (this.sqliteDb) {
+      const rows = projectId
+        ? (this.sqliteDb
+            .prepare('SELECT data_json FROM project_backups WHERE project_id = ? ORDER BY created_at DESC')
+            .all(projectId) as Array<{ data_json: string }>)
+        : (this.sqliteDb
+            .prepare('SELECT data_json FROM project_backups ORDER BY created_at DESC')
+            .all() as Array<{ data_json: string }>);
+      return rows.map((r) => JSON.parse(r.data_json) as ProjectBackupRecord);
+    }
+    const list = this.readJson().projectBackups ?? [];
+    return (projectId ? list.filter((b) => b.projectId === projectId) : list)
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  saveProjectBackup(record: ProjectBackupRecord): void {
+    if (this.sqliteDb) {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO project_backups (id, project_id, content_hash, created_at, data_json)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json`,
+        )
+        .run(record.id, record.projectId, record.contentHash, record.createdAt, JSON.stringify(record));
+      return;
+    }
+    const store = this.readJson();
+    const list = (store.projectBackups ?? []).filter((b) => b.id !== record.id);
+    list.unshift(record);
+    store.projectBackups = list;
+    this.writeJsonAtomic(store);
+  }
+
+  deleteProjectBackup(id: string): void {
+    if (this.sqliteDb) {
+      this.sqliteDb.prepare('DELETE FROM project_backups WHERE id = ?').run(id);
+      return;
+    }
+    const store = this.readJson();
+    store.projectBackups = (store.projectBackups ?? []).filter((b) => b.id !== id);
+    this.writeJsonAtomic(store);
+  }
+
   createDatabaseBackup(): string | null {
     const backupDir = path.join(this.dataDir, 'backups');
     fs.mkdirSync(backupDir, { recursive: true });
@@ -1348,5 +1509,16 @@ export class QartuDatabase {
     const dest = path.join(backupDir, `qartugame-backup-${stamp}${path.extname(source)}`);
     fs.copyFileSync(source, dest);
     return dest;
+  }
+
+  close(): void {
+    if (this.sqliteDb) {
+      try {
+        this.sqliteDb.close?.();
+      } catch {
+        // Ignore close errors during shutdown
+      }
+      this.sqliteDb = null;
+    }
   }
 }

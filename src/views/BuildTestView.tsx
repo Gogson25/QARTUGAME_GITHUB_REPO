@@ -1,12 +1,25 @@
-import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FolderPlus, PackageCheck, RotateCcw, ShieldAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FolderOpen,
+  FolderPlus,
+  Hammer,
+  PackageCheck,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+} from 'lucide-react';
 import type {
   AudioAsset,
   BuildHistoryEntry,
+  GameExecutableCandidate,
   GameFontAsset,
   GameProject,
   InGameChecklistItem,
   InterfaceLang,
+  ProjectBackupRecord,
   RestorePoint,
   TranslationEntry,
 } from '../shared/types';
@@ -24,8 +37,14 @@ interface BuildTestViewProps {
   restorePoints: RestorePoint[];
   checklist: InGameChecklistItem[];
   requireInstallConfirmation: boolean;
-  onRecordBuild: (build: BuildHistoryEntry, restorePoint?: RestorePoint) => void;
+  onRecordBuild: (
+    build: BuildHistoryEntry,
+    restorePoint?: RestorePoint,
+    backup?: ProjectBackupRecord | null,
+  ) => void;
   onRestoreOriginal: (restorePointId: string) => void;
+  onUpdateProject?: (projectId: string, patch: Partial<GameProject>) => void;
+  onOpenTestBuild?: () => void;
   onToggleChecklist: (id: string) => void;
   onOpenWizard: () => void;
   onJumpToEntry: (entryId: string) => void;
@@ -60,6 +79,8 @@ export function BuildTestView({
   requireInstallConfirmation,
   onRecordBuild,
   onRestoreOriginal,
+  onUpdateProject,
+  onOpenTestBuild,
   onToggleChecklist,
   onOpenWizard,
   onJumpToEntry,
@@ -70,7 +91,26 @@ export function BuildTestView({
   const [format, setFormat] = useState<BuildFormat>('locres');
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [launching, setLaunching] = useState(false);
   const [confirmInstallBuildId, setConfirmInstallBuildId] = useState<string | null>(null);
+  const [executables, setExecutables] = useState<GameExecutableCandidate[]>([]);
+  const [selectedExe, setSelectedExe] = useState<string>('');
+
+  useEffect(() => {
+    if (!project) return;
+    setSelectedExe(project.launchExecutablePath || '');
+    if (isDesktop && window.qartuAPI?.detectGameExecutables && project.gameDir) {
+      void window.qartuAPI
+        .detectGameExecutables(project.gameDir)
+        .then((list) => {
+          setExecutables(list);
+          if (!project.launchExecutablePath && list[0]) {
+            setSelectedExe(list[0].filePath);
+          }
+        })
+        .catch(() => setExecutables([]));
+    }
+  }, [project, isDesktop]);
 
   if (!project) {
     return (
@@ -278,14 +318,65 @@ export function BuildTestView({
     onRestoreOriginal(activeRestore.id);
   };
 
+  const handleBrowseExe = async () => {
+    if (!isDesktop || !window.qartuAPI?.selectGameExecutable || !project) return;
+    const chosen = await window.qartuAPI.selectGameExecutable(project.gameDir);
+    if (chosen) {
+      setSelectedExe(chosen);
+      onUpdateProject?.(project.id, { launchExecutablePath: chosen });
+    }
+  };
+
+  const handleLaunchGame = async () => {
+    if (!isDesktop || !window.qartuAPI?.launchGameExecutable || !project) return;
+    setLaunching(true);
+    setBuildMsg(null);
+    try {
+      const res = await window.qartuAPI.launchGameExecutable({
+        projectId: project.id,
+        executablePath: selectedExe || undefined,
+      });
+      if (res.launched) {
+        if (res.executablePath) {
+          onUpdateProject?.(project.id, { launchExecutablePath: res.executablePath });
+        }
+        setBuildMsg(
+          res.patchActive
+            ? isKa
+              ? `თამაში გაეშვა (${res.executablePath}) · ქართული პაჩი დადასტურებულია.`
+              : `Game launched (${res.executablePath}) · Active Georgian patch verified.`
+            : isKa
+              ? `თამაში გაეშვა (${res.executablePath}) · გაითვალისწინეთ: პაჩი ჯერ არ არის დაყენებული თამაშის საქაღალდეში.`
+              : `Game launched (${res.executablePath}) · Note: no active patch detected in game directory yet.`,
+        );
+      } else {
+        setBuildMsg(res.error ?? (isKa ? 'თამაშის გაშვება ვერ მოხერხდა.' : 'Could not launch game executable.'));
+      }
+    } finally {
+      setLaunching(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
-      <div>
-        <h1 className="text-2xl font-bold text-white">{isKa ? 'პაჩის აგება და დაყენება' : 'Build & Install'}</h1>
-        <p className="mt-1 text-xs text-slate-400">
-          {project.name} · {project.engine} {project.engineVersion}
-          {project.patchInstallPath ? ` · ${project.patchInstallPath}` : ''}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-white">{isKa ? 'პაჩის აგება, ტესტი და გაშვება' : 'Build, Test & Game Launch'}</h1>
+          <p className="mt-1 text-xs text-slate-400">
+            {project.name} · {project.engine} {project.engineVersion}
+            {project.patchInstallPath ? ` · ${project.patchInstallPath}` : ''}
+          </p>
+        </div>
+        {onOpenTestBuild && (
+          <button
+            type="button"
+            onClick={onOpenTestBuild}
+            className="inline-flex items-center gap-2 rounded-lg border border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/15 px-4 py-2 text-xs font-semibold text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/25"
+          >
+            <Hammer className="h-4 w-4" />
+            <span>{isKa ? 'ტესტ ბილდის შექმნა (ნებისმიერ ეტაპზე)' : 'Create Test Build (Any Stage)'}</span>
+          </button>
+        )}
       </div>
 
       {/* Coverage Strip */}
@@ -505,6 +596,77 @@ export function BuildTestView({
         </div>
       )}
 
+      {/* Game Launcher & Restore Original Game */}
+      <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white">
+              {isKa ? 'თამაშის გაშვება და ტესტირება' : 'Game Executable & In-Game Testing'}
+            </h2>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {activeRestore
+                ? isKa
+                  ? 'აქტიური ქართული პაჩი დაყენებულია თამაშის საქაღალდეში.'
+                  : 'Active Georgian patch installed with SHA-256 restore point.'
+                : isKa
+                  ? 'თამაში გაეშვება უსაფრთხოდ (shell: false) პაჩის სტატუსის შემოწმებით.'
+                  : 'Launches the game executable safely while checking active patch deployment.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {isDesktop ? (
+              <>
+                {executables.length > 0 ? (
+                  <select
+                    value={selectedExe}
+                    onChange={(e) => {
+                      setSelectedExe(e.target.value);
+                      onUpdateProject?.(project.id, { launchExecutablePath: e.target.value });
+                    }}
+                    className="max-w-[260px] rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-2 text-xs text-white"
+                  >
+                    {executables.map((exe) => (
+                      <option key={exe.filePath} value={exe.filePath}>
+                        {exe.recommended ? `★ ${exe.relativePath}` : exe.relativePath}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={selectedExe}
+                    onChange={(e) => setSelectedExe(e.target.value)}
+                    placeholder={isKa ? 'აირჩიეთ .exe ფაილი…' : 'Select game .exe…'}
+                    className="w-56 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-2 text-xs text-white"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseExe()}
+                  className="rounded-lg border border-[var(--qg-border)] px-3 py-2 text-xs text-slate-200 hover:bg-[var(--qg-surface)]"
+                >
+                  {isKa ? 'არჩევა (.exe)' : 'Browse .exe'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLaunchGame()}
+                  disabled={launching || project.antiCheatDetected}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-[#0b1312] hover:bg-emerald-400 disabled:opacity-40"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>{launching ? (isKa ? 'ეშვება…' : 'Launching…') : isKa ? 'თამაშის გაშვება' : 'Launch Game'}</span>
+                </button>
+              </>
+            ) : (
+              <span className="text-[11px] text-slate-400">
+                {isKa
+                  ? 'თამაშის .exe გაშვება ხელმისაწვდომია Windows დესკტოპ ვერსიაში.'
+                  : 'Game .exe launching is available in the Windows Desktop build.'}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Checklist + History */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
@@ -537,28 +699,67 @@ export function BuildTestView({
               {builds.map((b) => (
                 <div key={b.id} className="space-y-1.5 py-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 font-mono text-white">
+                    <span className="flex flex-wrap items-center gap-1.5 font-mono text-white">
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                      v{b.version} · {b.outputFormat.toUpperCase()} {b.dryRun ? '(Dry Run)' : ''}
+                      {b.isTestBuild && (
+                        <span className="rounded bg-[var(--qg-accent)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--qg-accent-soft)]">
+                          TEST #{b.testBuildNumber ?? '?'}
+                        </span>
+                      )}
+                      <span>
+                        v{b.version} · {b.outputFormat.toUpperCase()} {b.dryRun ? '(Dry Run)' : ''}
+                      </span>
+                      {b.installedToGame && (
+                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                          {isKa ? 'დაყენებული' : 'Installed'}
+                        </span>
+                      )}
                     </span>
                     <span className="text-[11px] text-slate-500">{(b.sizeBytes / 1024).toFixed(1)} KB</span>
                   </div>
                   <div className="truncate font-mono text-[11px] text-slate-400">{b.outputPath}</div>
-                  {isDesktop &&
-                    !b.dryRun &&
-                    !project.antiCheatDetected &&
-                    (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && b.outputFormat === 'pak')) && (
-                    <button
-                      onClick={() =>
-                        requireInstallConfirmation
-                          ? setConfirmInstallBuildId(b.id)
-                          : void handleInstallBuild(b.id)
-                      }
-                      className="rounded bg-[var(--qg-surface)] px-2.5 py-1 text-[11px] text-[var(--qg-accent)] hover:bg-[var(--qg-elevated)]"
-                    >
-                      {isKa ? 'თამაშში დაყენება' : 'Install into Game'}
-                    </button>
+                  {b.isTestBuild && (
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                      <span>
+                        {isKa ? 'ჩართული:' : 'Included:'} {b.includedCount ?? 0}
+                      </span>
+                      <span>
+                        {isKa ? 'შენარჩუნ. ორიგ.:' : 'Original fallback:'} {b.untranslatedPreservedCount ?? 0}
+                      </span>
+                      {(b.errorSkippedCount ?? 0) > 0 && (
+                        <span className="text-amber-300">
+                          {isKa ? 'გამოტოვ. შეცდ.:' : 'Errors skipped:'} {b.errorSkippedCount}
+                        </span>
+                      )}
+                    </div>
                   )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isDesktop &&
+                      !b.dryRun &&
+                      !project.antiCheatDetected &&
+                      (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && b.outputFormat === 'pak')) && (
+                      <button
+                        onClick={() =>
+                          requireInstallConfirmation
+                            ? setConfirmInstallBuildId(b.id)
+                            : void handleInstallBuild(b.id)
+                        }
+                        className="rounded bg-[var(--qg-surface)] px-2.5 py-1 text-[11px] text-[var(--qg-accent)] hover:bg-[var(--qg-elevated)]"
+                      >
+                        {isKa ? 'თამაშში დაყენება' : 'Install into Game'}
+                      </button>
+                    )}
+                    {isDesktop && !b.dryRun && (
+                      <button
+                        type="button"
+                        onClick={() => void window.qartuAPI?.showItemInFolder(b.outputDir || b.outputPath)}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] px-2 py-1 text-[11px] text-slate-300 hover:bg-[var(--qg-surface)]"
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        <span>{isKa ? 'საქაღალდე' : 'Open Folder'}</span>
+                      </button>
+                    )}
+                  </div>
                   {b.warnings.map((w, i) => (
                     <div key={i} className="text-[11px] text-amber-300">{w}</div>
                   ))}

@@ -1,4 +1,12 @@
-import type { InterfaceLang, ProjectStatus, TranslationMode, TranslationProfileId, TranslationStatus } from './types';
+import type {
+  InterfaceLang,
+  ProjectStatus,
+  SaveStateStatus,
+  TranslationMode,
+  TranslationProfileId,
+  TranslationStatus,
+  WorkflowStage,
+} from './types';
 
 export const STATUS_LABELS: Record<TranslationStatus, { ka: string; en: string }> = {
   untranslated: { ka: 'უთარგმნელი', en: 'Not Translated' },
@@ -31,6 +39,22 @@ export const PROJECT_STATUS_LABELS: Record<ProjectStatus, { ka: string; en: stri
   tested_in_game: { ka: 'თამაშში შემოწმებული', en: 'Tested in Game' },
 };
 
+export const WORKFLOW_STAGE_LABELS: Record<WorkflowStage, { code: string; ka: string; en: string }> = {
+  scan: { code: 'SCAN', ka: 'სკანირება', en: 'Scan' },
+  extract: { code: 'EXTRACT', ka: 'ამოღება', en: 'Extract' },
+  translate: { code: 'TRANSLATE', ka: 'თარგმნა', en: 'Translate' },
+  review: { code: 'REVIEW', ka: 'გადამოწმება', en: 'Review' },
+  build: { code: 'BUILD', ka: 'აგება', en: 'Build' },
+};
+
+export const SAVE_STATE_LABELS: Record<SaveStateStatus, { ka: string; en: string }> = {
+  saved: { ka: 'შენახულია', en: 'Saved' },
+  saving: { ka: 'ინახება…', en: 'Saving…' },
+  unsaved: { ka: 'შეუნახავი ცვლილებები', en: 'Unsaved changes' },
+  recovery_available: { ka: 'აღდგენის წერტილი ხელმისაწვდომია', en: 'Recovery available' },
+  error: { ka: 'შენახვის შეცდომა', en: 'Save failed' },
+};
+
 export const PROFILE_LABELS: Record<TranslationProfileId, { ka: string; en: string }> = {
   natural_ka: { ka: 'ბუნებრივი ქართული', en: 'Natural Georgian' },
   cinematic: { ka: 'კინემატოგრაფიული', en: 'Cinematic' },
@@ -54,10 +78,12 @@ export const NAV_LABELS: Record<string, { ka: string; en: string }> = {
   archives: { ka: 'არქივები (.pak / .utoc)', en: 'Archive Explorer' },
   translation: { ka: 'თარგმნის სტუდია', en: 'Localization Studio' },
   tm: { ka: 'თარგმანის მეხსიერება', en: 'Translation Memory' },
-  models: { ka: 'AI მოდელები', en: 'Models' },
-  fonts: { ka: 'ფონტები', en: 'Font Manager' },
+  models: { ka: 'AI მოდელები', en: 'AI Models' },
+  fonts: { ka: 'ფონტები', en: 'Fonts' },
   audio: { ka: 'აუდიო და სუბტიტრები', en: 'Audio & Subtitles' },
   build: { ka: 'აგება და ტესტი', en: 'Build & Test' },
+  backups: { ka: 'სარეზერვო ასლები', en: 'Backups' },
+  diagnostics: { ka: 'დიაგნოსტიკა', en: 'Diagnostics' },
   tools: { ka: 'ინსტრუმენტები', en: 'Dependencies' },
   settings: { ka: 'პარამეტრები', en: 'Settings' },
   help: { ka: 'დახმარება', en: 'Help' },
@@ -85,6 +111,7 @@ export const UI_TEXT = {
     en: 'Remove patch & restore original',
   },
   buildAndInstall: { ka: 'აგება და დაყენება', en: 'Build & Install' },
+  createTestBuild: { ka: 'ტესტ ბილდის შექმნა', en: 'Create Test Build' },
   zeroCostLocal: {
     ka: 'Google Gemini · ბუნებრივი ქართული · პროექტები ინახება ლოკალურად',
     en: 'Google Gemini · Natural Georgian · Projects stay local',

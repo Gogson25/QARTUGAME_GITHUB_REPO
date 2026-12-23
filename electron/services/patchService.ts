@@ -1,8 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { BuildHistoryEntry, RestorePoint, TranslationEntry } from '../../src/shared/types.js';
+import type { BuildHistoryEntry, RestorePoint, TestBuildConfig, TranslationEntry } from '../../src/shared/types.js';
 import { writeLocresCompactV1 } from '../../src/shared/parsers/locresParser.js';
+import {
+  compilePatchPayloadBytes,
+  prepareTestBuildEntries,
+  validateCompiledBuildOutput,
+} from '../../src/shared/testBuildEngine.js';
 import { assertPathInside } from './pathGuard.js';
 import { packArchive } from './archiveService.js';
 
@@ -77,49 +82,10 @@ export function buildRealPatchToDisk(params: {
   const textCoveragePct =
     params.entries.length > 0 ? Math.round((translatedCount / params.entries.length) * 100) : 0;
 
-  let fileName = `Game_${params.targetLang}.locres`;
-  let outputBuffer: Buffer;
-
-  if (params.format === 'locres') {
-    const bin = writeLocresCompactV1(
-      params.entries.map((e) => ({
-        namespace: e.namespace || 'Default',
-        key: e.sourceKey,
-        sourceStringHash: e.sourceHash ?? 0,
-        value: e.translatedText.trim() || e.sourceText,
-      })),
-    );
-    outputBuffer = Buffer.from(bin);
-    fileName = 'Game.locres';
-  } else if (params.format === 'po') {
-    const lines = [
-      'msgid ""',
-      'msgstr ""',
-      `"Language: ${params.targetLang}\\n"`,
-      '"Content-Type: text/plain; charset=UTF-8\\n"',
-      '',
-    ];
-    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
-    for (const e of params.entries) {
-      lines.push(`msgctxt "${esc(`${e.namespace}::${e.sourceKey}`)}"`);
-      lines.push(`msgid "${esc(e.sourceText)}"`);
-      lines.push(`msgstr "${esc(e.translatedText || e.sourceText)}"`);
-      lines.push('');
-    }
-    outputBuffer = Buffer.from(lines.join('\n'), 'utf-8');
-    fileName = `Game_${params.targetLang}.po`;
-  } else if (params.format === 'csv') {
-    const escCsv = (s: string) => `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
-    const rows = ['namespace,sourceKey,sourceText,translatedText'];
-    for (const e of params.entries) {
-      rows.push([e.namespace, e.sourceKey, e.sourceText, e.translatedText].map(escCsv).join(','));
-    }
-    outputBuffer = Buffer.from(`\uFEFF${rows.join('\n')}`, 'utf-8');
-    fileName = `Game_${params.targetLang}.csv`;
-  } else {
-    outputBuffer = Buffer.from(JSON.stringify(params.entries, null, 2), 'utf-8');
-    fileName = `Game_${params.targetLang}.json`;
-  }
+  const { fileName, bytes } = compilePatchPayloadBytes(params.entries, params.format, params.targetLang);
+  const outputBuffer = Buffer.from(bytes);
+  const validation = validateCompiledBuildOutput(params.format, outputBuffer, params.entries.length);
+  warnings.push(...validation.warnings);
 
   const outFile = path.join(outDir, fileName);
 
@@ -133,6 +99,7 @@ export function buildRealPatchToDisk(params: {
       fileName,
       sizeBytes: outputBuffer.byteLength,
       sha256: crypto.createHash('sha256').update(outputBuffer).digest('hex'),
+      validationPassed: validation.valid,
       createdAt: new Date().toISOString(),
     };
     fs.writeFileSync(path.join(outDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -146,15 +113,191 @@ export function buildRealPatchToDisk(params: {
     version: '1.0.0',
     builtAt: new Date().toISOString(),
     outputPath: outFile,
+    outputDir: outDir,
     sizeBytes: outputBuffer.byteLength,
     dryRun: params.dryRun,
     textCoveragePct,
     fontCoveragePct: null,
     audioCoveragePct: null,
-    status: warnings.length > 0 ? 'warning' : 'success',
+    status: !validation.valid ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
     filesCreated: [fileName],
     warnings,
     outputFormat: params.format,
+    isTestBuild: false,
+    validationPassed: validation.valid,
+  };
+}
+
+/**
+ * Compiles a real isolated Test Build at ANY workflow stage (even 5% translated),
+ * cleanly preserving untranslated & errored strings using their original sourceText.
+ */
+export async function createTestBuildToDisk(params: {
+  projectId: string;
+  projectName: string;
+  testBuildsRoot: string;
+  toolsDir: string;
+  entries: TranslationEntry[];
+  config: TestBuildConfig;
+  targetLang: string;
+  existingBuildsCount: number;
+  spawnEnv?: NodeJS.ProcessEnv;
+}): Promise<BuildHistoryEntry> {
+  const testBuildNumber = params.existingBuildsCount + 1;
+  const buildId = `test_bld_${testBuildNumber}_${Date.now()}`;
+  const outDir = path.join(params.testBuildsRoot, params.projectId, `build_${testBuildNumber}_${Date.now()}`);
+
+  const plan = prepareTestBuildEntries(params.entries, params.config);
+  const warnings = [...plan.warnings];
+
+  if (params.config.format === 'pak') {
+    const safeName = (params.projectName || 'Game').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const pakFileName = `zzz_QartuGame_TEST_${testBuildNumber}_${safeName}_${params.targetLang}_P.pak`;
+    const pakOutPath = path.join(outDir, pakFileName);
+
+    const locresBin = Buffer.from(
+      writeLocresCompactV1(
+        plan.compiledEntries.map((e) => ({
+          namespace: e.namespace || 'Default',
+          key: e.sourceKey,
+          sourceStringHash: e.sourceHash ?? 0,
+          value: e.translatedText.trim() || e.sourceText,
+        })),
+      ),
+    );
+
+    const locresValidation = validateCompiledBuildOutput('locres', locresBin, plan.compiledEntries.length);
+    warnings.push(...locresValidation.warnings);
+
+    const stageRoot = path.join(outDir, 'stage');
+    const locresStagePath = path.join(
+      stageRoot,
+      'Content',
+      'Localization',
+      'Game',
+      params.targetLang,
+      'Game.locres',
+    );
+    fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
+    fs.writeFileSync(locresStagePath, locresBin);
+
+    const packRes = await packArchive({
+      inputDir: stageRoot,
+      outputPakPath: pakOutPath,
+      toolsDir: params.toolsDir,
+      mountPoint: '../../../',
+      jobId: `test_pack_${buildId}`,
+      spawnEnv: params.spawnEnv,
+    });
+
+    if (!packRes.ok) {
+      throw new Error(
+        packRes.error ||
+          'RePak could not pack the Test Build .pak archive. Install RePak or choose loose .locres format.',
+      );
+    }
+
+    const pakSize = fs.statSync(pakOutPath).size;
+    const manifest = {
+      buildId,
+      isTestBuild: true,
+      testBuildNumber,
+      workflowStage: params.config.workflowStage ?? 'translate',
+      projectId: params.projectId,
+      format: 'pak',
+      fileName: pakFileName,
+      sizeBytes: pakSize,
+      sha256: sha256File(pakOutPath),
+      includedCount: plan.includedCount,
+      excludedCount: plan.excludedCount,
+      untranslatedPreservedCount: plan.untranslatedPreservedCount,
+      errorSkippedCount: plan.errorSkippedCount,
+      validationPassed: locresValidation.valid && pakSize > 0,
+      createdAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(outDir, 'test-build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+
+    return {
+      id: buildId,
+      projectId: params.projectId,
+      version: `test-${testBuildNumber}`,
+      builtAt: manifest.createdAt,
+      outputPath: pakOutPath,
+      outputDir: outDir,
+      sizeBytes: pakSize,
+      dryRun: false,
+      textCoveragePct: plan.textCoveragePct,
+      fontCoveragePct: null,
+      audioCoveragePct: null,
+      status: !manifest.validationPassed ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
+      filesCreated: [pakFileName],
+      warnings,
+      outputFormat: 'pak',
+      isTestBuild: true,
+      testBuildNumber,
+      workflowStage: params.config.workflowStage ?? 'translate',
+      includedCount: plan.includedCount,
+      excludedCount: plan.excludedCount,
+      untranslatedPreservedCount: plan.untranslatedPreservedCount,
+      errorSkippedCount: plan.errorSkippedCount,
+      validationPassed: manifest.validationPassed,
+    };
+  }
+
+  const fmt = params.config.format;
+  const { fileName, bytes } = compilePatchPayloadBytes(plan.compiledEntries, fmt, params.targetLang);
+  const outputBuffer = Buffer.from(bytes);
+  const validation = validateCompiledBuildOutput(fmt, outputBuffer, plan.compiledEntries.length);
+  warnings.push(...validation.warnings);
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const outFile = path.join(outDir, fileName);
+  fs.writeFileSync(outFile, outputBuffer);
+
+  const createdAt = new Date().toISOString();
+  const manifest = {
+    buildId,
+    isTestBuild: true,
+    testBuildNumber,
+    workflowStage: params.config.workflowStage ?? 'translate',
+    projectId: params.projectId,
+    format: fmt,
+    fileName,
+    sizeBytes: outputBuffer.byteLength,
+    sha256: crypto.createHash('sha256').update(outputBuffer).digest('hex'),
+    includedCount: plan.includedCount,
+    excludedCount: plan.excludedCount,
+    untranslatedPreservedCount: plan.untranslatedPreservedCount,
+    errorSkippedCount: plan.errorSkippedCount,
+    validationPassed: validation.valid,
+    createdAt,
+  };
+  fs.writeFileSync(path.join(outDir, 'test-build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+
+  return {
+    id: buildId,
+    projectId: params.projectId,
+    version: `test-${testBuildNumber}`,
+    builtAt: createdAt,
+    outputPath: outFile,
+    outputDir: outDir,
+    sizeBytes: outputBuffer.byteLength,
+    dryRun: false,
+    textCoveragePct: plan.textCoveragePct,
+    fontCoveragePct: null,
+    audioCoveragePct: null,
+    status: !validation.valid ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
+    filesCreated: [fileName],
+    warnings,
+    outputFormat: fmt,
+    isTestBuild: true,
+    testBuildNumber,
+    workflowStage: params.config.workflowStage ?? 'translate',
+    includedCount: plan.includedCount,
+    excludedCount: plan.excludedCount,
+    untranslatedPreservedCount: plan.untranslatedPreservedCount,
+    errorSkippedCount: plan.errorSkippedCount,
+    validationPassed: validation.valid,
   };
 }
 
@@ -199,6 +342,7 @@ export async function buildPakPatchToDisk(params: {
       version: '1.0.0',
       builtAt: new Date().toISOString(),
       outputPath: pakOutPath,
+      outputDir: outDir,
       sizeBytes: locresBin.byteLength,
       dryRun: true,
       textCoveragePct,
@@ -208,6 +352,8 @@ export async function buildPakPatchToDisk(params: {
       filesCreated: [pakFileName],
       warnings: ['Dry Run mode: .locres compiled in memory; RePak archive creation skipped.'],
       outputFormat: 'pak',
+      isTestBuild: false,
+      validationPassed: true,
     };
   }
 
@@ -251,6 +397,7 @@ export async function buildPakPatchToDisk(params: {
     version: '1.0.0',
     builtAt: new Date().toISOString(),
     outputPath: pakOutPath,
+    outputDir: outDir,
     sizeBytes: pakSize,
     dryRun: false,
     textCoveragePct,
@@ -260,6 +407,8 @@ export async function buildPakPatchToDisk(params: {
     filesCreated: [pakFileName],
     warnings: [],
     outputFormat: 'pak',
+    isTestBuild: false,
+    validationPassed: pakSize > 0,
   };
 }
 
@@ -335,6 +484,23 @@ export function installBuiltFileIntoGame(params: {
   fs.mkdirSync(path.dirname(absDest), { recursive: true });
   fs.copyFileSync(builtFile, absDest);
   return rp;
+}
+
+export function verifyActiveRestorePointInstalled(gameDir: string, restorePoints: RestorePoint[]): boolean {
+  if (!gameDir || !fs.existsSync(gameDir)) return false;
+  const active = restorePoints.filter((rp) => rp.active);
+  for (const rp of active) {
+    const files = [...rp.addedFiles, ...rp.replacedFiles];
+    for (const rel of files) {
+      try {
+        const abs = assertPathInside(gameDir, path.join(gameDir, rel));
+        if (fs.existsSync(abs)) return true;
+      } catch {
+        // Ignore invalid relative path
+      }
+    }
+  }
+  return false;
 }
 
 export function executeVerifiedRestore(params: {

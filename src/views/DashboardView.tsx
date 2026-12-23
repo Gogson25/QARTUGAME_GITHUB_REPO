@@ -1,16 +1,29 @@
 import { useEffect, useState } from 'react';
 import {
+  Archive,
   ArrowRight,
+  CheckCircle2,
   Database,
   Download,
   FolderOpen,
   FolderPlus,
+  Hammer,
+  History,
   Image as ImageIcon,
   ShieldCheck,
   Sparkles,
+  Stethoscope,
   Zap,
 } from 'lucide-react';
-import type { GameProject, InterfaceLang, NavSection, TranslationMemoryEntry } from '../shared/types';
+import type {
+  DiagnosticReportSummary,
+  GameProject,
+  InterfaceLang,
+  NavSection,
+  ProjectBackupRecord,
+  RecoveryPoint,
+  TranslationMemoryEntry,
+} from '../shared/types';
 import { PROJECT_STATUS_LABELS, t } from '../shared/i18n';
 import { CoverImage } from '../components/CoverImage';
 import { MountainArt } from '../components/MountainArt';
@@ -24,10 +37,15 @@ interface DashboardViewProps {
   activeProjectId: string;
   tmEntries?: TranslationMemoryEntry[];
   geminiModelId?: string;
+  backups?: ProjectBackupRecord[];
+  recoveryPoints?: RecoveryPoint[];
+  diagnosticReport?: DiagnosticReportSummary | null;
   onSelectProject: (id: string) => void;
   onUpdateProjectCover: (projectId: string, coverUrl: string, steamAppId?: string) => void;
   onNavigate: (section: NavSection) => void;
   onOpenWizard: () => void;
+  onOpenTestBuild?: () => void;
+  onRunDiagnostics?: () => void;
 }
 
 function formatMb(bytes?: number): string {
@@ -42,10 +60,15 @@ export function DashboardView({
   activeProjectId,
   tmEntries = [],
   geminiModelId,
+  backups = [],
+  recoveryPoints = [],
+  diagnosticReport = null,
   onSelectProject,
   onUpdateProjectCover,
   onNavigate,
   onOpenWizard,
+  onOpenTestBuild,
+  onRunDiagnostics,
 }: DashboardViewProps) {
   const isKa = lang === 'ka';
   const [release, setRelease] = useState<WindowsReleaseInfo | null>(null);
@@ -180,12 +203,32 @@ export function DashboardView({
               </button>
 
               {projects.length > 0 && (
+                <>
+                  <button
+                    onClick={() => onNavigate('translation')}
+                    className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
+                  >
+                    <span>{isKa ? 'თარგმანის გახსნა' : 'Open Translation'}</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                  {onOpenTestBuild && (
+                    <button
+                      onClick={onOpenTestBuild}
+                      className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg border-[var(--qg-accent)]/40 px-4 py-2.5 text-sm font-medium text-[var(--qg-accent-soft)] whitespace-nowrap shrink-0"
+                    >
+                      <Hammer className="h-4 w-4" />
+                      <span>{t('createTestBuild', lang)}</span>
+                    </button>
+                  )}
+                </>
+              )}
+              {onRunDiagnostics && (
                 <button
-                  onClick={() => onNavigate('translation')}
+                  onClick={onRunDiagnostics}
                   className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
                 >
-                  <span>{isKa ? 'თარგმანის გახსნა' : 'Open Translation'}</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <Stethoscope className="h-4 w-4 text-[var(--qg-accent)]" />
+                  <span>{isKa ? 'სისტემის დიაგნოსტიკა' : 'Run Diagnostics'}</span>
                 </button>
               )}
             </div>
@@ -259,6 +302,89 @@ export function DashboardView({
             {fontsNeedingFix}
           </div>
         </div>
+      </section>
+
+      {/* Crash Recovery Alert + System Reliability Strip */}
+      {recoveryPoints.length > 0 && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <div className="flex items-center gap-2.5">
+            <History className="h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <span className="font-semibold">
+                {isKa ? 'ხელმისაწვდომია ავარიული აღდგენის წერტილი:' : 'Session Recovery Snapshot Available:'}
+              </span>{' '}
+              <span className="text-amber-200/90">
+                {recoveryPoints[0].projectName} · {recoveryPoints[0].translatedCount}/{recoveryPoints[0].totalEntries}{' '}
+                {isKa ? 'სტრიქონი' : 'strings'} ({new Date(recoveryPoints[0].createdAt).toLocaleTimeString()})
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('backups')}
+            className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+          >
+            {isKa ? 'აღდგენის ცენტრის გახსნა →' : 'Open Recovery Center →'}
+          </button>
+        </section>
+      )}
+
+      <section className="grid gap-3.5 md:grid-cols-2">
+        <button
+          type="button"
+          onClick={() => onNavigate('backups')}
+          className="qg-card-interactive flex items-center justify-between gap-3 rounded-xl p-4 text-left"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--qg-accent)]/25 bg-[var(--qg-accent)]/10">
+              <Archive className="h-5 w-5 text-[var(--qg-accent)]" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold text-white">
+                {isKa ? 'სარეზერვო ასლები და აღდგენა' : 'Project Backups & Recovery'}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {isKa
+                  ? `${backups.length} დადასტურებული ასლი · ${recoveryPoints.length} აღდგენის წერტილი`
+                  : `${backups.length} verified backup(s) · ${recoveryPoints.length} recovery point(s)`}
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => (onRunDiagnostics ? onRunDiagnostics() : onNavigate('diagnostics'))}
+          className="qg-card-interactive flex items-center justify-between gap-3 rounded-xl p-4 text-left"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10">
+              <Stethoscope className="h-5 w-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <span>{isKa ? 'ერთ-კლიკიანი დიაგნოსტიკა' : 'One-Click System Diagnostics'}</span>
+                {diagnosticReport && (
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-400">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {diagnosticReport.passedCount}/{diagnosticReport.totalChecks}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {diagnosticReport
+                  ? isKa
+                    ? `${diagnosticReport.passedCount} გავლილი · ${diagnosticReport.warningCount} გაფრთხილება · ${diagnosticReport.failedCount} შეცდომა`
+                    : `${diagnosticReport.passedCount} passed · ${diagnosticReport.warningCount} warning · ${diagnosticReport.failedCount} failed`
+                  : isKa
+                    ? 'ბაზის, დისკის, ხელსაწყოების, ფონტების და AI-ს შემოწმება'
+                    : 'Inspect DB, disk permissions, tools, fonts, and Gemini readiness'}
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 text-slate-400" />
+        </button>
       </section>
 
       {/* Projects or Clean Empty State */}

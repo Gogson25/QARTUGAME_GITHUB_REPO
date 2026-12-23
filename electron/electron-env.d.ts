@@ -90,7 +90,7 @@ declare module 'electron' {
     exposeInMainWorld(apiKey: string, api: unknown): void;
   };
   export const dialog: {
-    showOpenDialog(options: { properties?: string[]; filters?: Array<{ name: string; extensions: string[] }> }): Promise<{ canceled: boolean; filePaths: string[] }>;
+    showOpenDialog(options: { defaultPath?: string; properties?: string[]; filters?: Array<{ name: string; extensions: string[] }> }): Promise<{ canceled: boolean; filePaths: string[] }>;
     showSaveDialog(options: { defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<{ canceled: boolean; filePath?: string }>;
   };
   export const shell: {
