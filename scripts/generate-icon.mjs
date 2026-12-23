@@ -170,4 +170,24 @@ fs.mkdirSync(path.dirname(outPath), { recursive: true });
 const images = SIZES.map((size) => ({ size, png: encodePng(size, renderIconRgba(size)) }));
 const ico = buildIco(images);
 fs.writeFileSync(outPath, ico);
-console.log(`Generated ${outPath} (${ico.length} bytes, sizes: ${SIZES.join(', ')}px)`);
+
+const svgOutPath = path.resolve('build', 'icon.svg');
+const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0f17"/>
+      <stop offset="100%" stop-color="#17152e"/>
+    </linearGradient>
+    <linearGradient id="q" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="url(#bg)" stroke="url(#q)" stroke-opacity="0.45" stroke-width="6"/>
+  <circle cx="123" cy="120" r="62" fill="none" stroke="url(#q)" stroke-width="26"/>
+  <line x1="142" y1="143" x2="190" y2="190" stroke="url(#q)" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="123" cy="120" r="19" fill="#f1f5f9"/>
+</svg>
+`;
+fs.writeFileSync(svgOutPath, iconSvg, 'utf-8');
+console.log(`Generated ${outPath} (${ico.length} bytes, sizes: ${SIZES.join(', ')}px) and ${svgOutPath}`);

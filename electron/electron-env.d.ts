@@ -17,7 +17,26 @@ declare module 'electron' {
     };
   }
   export interface MenuItemConstructorOptions {
-    role?: string;
+    role?:
+      | 'undo'
+      | 'redo'
+      | 'cut'
+      | 'copy'
+      | 'paste'
+      | 'pasteAndMatchStyle'
+      | 'delete'
+      | 'selectAll'
+      | 'reload'
+      | 'forceReload'
+      | 'toggleDevTools'
+      | 'resetZoom'
+      | 'zoomIn'
+      | 'zoomOut'
+      | 'togglefullscreen'
+      | 'minimize'
+      | 'close'
+      | 'quit'
+      | 'about';
     type?: 'normal' | 'separator' | 'submenu' | 'checkbox' | 'radio';
     label?: string;
     enabled?: boolean;

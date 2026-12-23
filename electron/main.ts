@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, shell } from 'electron';
+import type { MenuItemConstructorOptions } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -156,12 +157,7 @@ function createWindow() {
       }
       const { editFlags } = params;
       const hasText = String(clipboard.readText()).trim().length > 0;
-      const menuTemplate: Array<{
-        role?: string;
-        type?: 'separator';
-        label?: string;
-        enabled?: boolean;
-      }> = [
+      const menuTemplate: MenuItemConstructorOptions[] = [
         { role: 'undo', label: 'დაბრუნება (Undo)', enabled: editFlags.canUndo },
         { role: 'redo', label: 'გამეორება (Redo)', enabled: editFlags.canRedo },
         { type: 'separator' },
