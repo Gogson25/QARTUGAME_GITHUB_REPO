@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.ts';
 
 import {
   parseIniLocalizationDetailed,
@@ -421,7 +422,7 @@ test('QartuDatabase v5: exposes driver info, paginated search, entry counts, usa
     assert.ok(backupPath && fs.existsSync(backupPath));
   } finally {
     db?.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(tmpDir);
   }
 });
 
@@ -887,7 +888,7 @@ test('QartuDatabase v6: TM pagination, upsert, delete, and usage events persist'
     assert.equal(db.getTmPage({ offset: 0, limit: 10 }).total, 0);
   } finally {
     db?.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(tmpDir);
   }
 });
 

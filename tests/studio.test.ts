@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.ts';
 
 import {
   classifyGeminiError,
@@ -306,7 +307,7 @@ test('selective auto-extraction: prioritizes localization/fonts, tags unstructur
     assert.equal(audioAssets[1].system, 'Wwise');
     assert.equal(audioAssets[1].status, 'reimport_unsupported');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRemoveTempDir(tmpDir);
   }
 });
 
@@ -435,7 +436,7 @@ test('QartuDatabase: incremental upserts, fonts/audio/subtitles/checkpoints/artw
     assert.equal(db.getArtworkCache(project.id), null);
   } finally {
     db?.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(tmpDir);
   }
 });
 
@@ -485,6 +486,6 @@ test('artworkService & credentials: SSRF host allowlist, title normalization, DP
       path.join('MyGame', 'Content', 'Localization', 'Game', 'ka'),
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRemoveTempDir(tmpDir);
   }
 });

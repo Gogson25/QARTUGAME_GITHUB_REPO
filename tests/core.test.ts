@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.ts';
 
 import { parseLocres, writeLocresCompactV1 } from '../src/shared/parsers/locresParser.ts';
 import { inspectFontBinary } from '../src/shared/parsers/fontInspector.ts';
@@ -511,7 +512,7 @@ test('database & patchService: persists data, builds real .locres, backs up, ins
     assert.equal(db.getProjects().length, 0);
   } finally {
     db?.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(tmpRoot);
   }
 });
 
@@ -577,7 +578,7 @@ test('dependencyManager: allowlists official GitHub HTTPS URLs, blocks Oodle/zip
     assert.equal(failRes.ok, false);
     assert.ok(failRes.error?.includes('code 2'));
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    safeRemoveTempDir(tmpRoot);
   }
 });
 
@@ -644,7 +645,7 @@ test('archiveService: parses RePak/Retoc outputs, blocks traversal, checks disk 
     fs.writeFileSync(badPath, 'hello');
     await assert.rejects(() => inspectArchive(badPath, path.join(tmpRoot, 'empty-tools')));
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    safeRemoveTempDir(tmpRoot);
   }
 });
 
@@ -692,7 +693,7 @@ test('locToolService: reports missing tools honestly instead of faking success',
     assert.equal(ffmpegRes.ok, false);
     assert.ok(ffmpegRes.error?.includes('FFmpeg'));
   } finally {
-    fs.rmSync(emptyToolsDir, { recursive: true, force: true });
+    safeRemoveTempDir(emptyToolsDir);
   }
 });
 

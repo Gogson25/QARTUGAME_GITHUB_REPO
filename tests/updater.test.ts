@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.js';
 import { QartuDatabase } from '../electron/services/database.js';
 import {
   buildPortableReplacementScript,
@@ -311,7 +312,7 @@ test('edition detection, hardened portable PowerShell replacement script, and st
     const marker = JSON.parse(fs.readFileSync(handshakePath, 'utf-8')) as { version: string };
     assert.equal(marker.version, '1.0.2');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRemoveTempDir(dir);
   }
 });
 
@@ -443,7 +444,7 @@ test('QartuUpdaterService accurately differentiates 404 errors, empty releases, 
     assert.ok(states.length >= 6);
   } finally {
     db.close();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(dir);
   }
 });
 
@@ -549,6 +550,6 @@ test('QartuUpdaterService portable download enforces mandatory SHA-256 verificat
     assert.equal(service.getState().portableUpdateReadyPath, okRes.filePath);
   } finally {
     db.close();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(dir);
   }
 });

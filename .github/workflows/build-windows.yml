@@ -43,10 +43,10 @@ jobs:
           if (!(Test-Path package-lock.json)) { throw "Missing package-lock.json for reproducible builds." }
 
           $pkg = Get-Content -Raw package.json | ConvertFrom-Json
-          $lock = Get-Content -Raw package-lock.json | ConvertFrom-Json
+          $lock = Get-Content -Raw package-lock.json | ConvertFrom-Json -AsHashTable
           $pkgVer = [string]$pkg.version
-          $lockVer = [string]$lock.version
-          $lockRootVer = if ($lock.packages -and $lock.packages."") { [string]$lock.packages."".version } else { $lockVer }
+          $lockVer = [string]$lock['version']
+          $lockRootVer = if ($lock['packages'] -and $lock['packages'].ContainsKey('')) { [string]$lock['packages']['']['version'] } else { $lockVer }
 
           if ($pkgVer -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
             throw "package.json version '$pkgVer' is not a valid semantic version."
@@ -142,7 +142,8 @@ jobs:
             }
 
             $existingReleases = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/releases?per_page=100" -Headers $headers -Method Get
-            foreach ($rel in $existingReleases) {
+            foreach ($rel in @($existingReleases)) {
+              if (-not $rel) { continue }
               if ($rel.tag_name -eq $tag) {
                 throw "Duplicate release tag '$tag' already exists in $publicRepo. Bump version before releasing."
               }
@@ -151,12 +152,19 @@ jobs:
               }
             }
 
+            $tagAlreadyExists = $false
             try {
               $null = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/git/ref/tags/$tag" -Headers $headers -Method Get
-              throw "Git tag '$tag' already exists in $publicRepo. Bump version before releasing."
+              $tagAlreadyExists = $true
             } catch {
-              $statusCode = $_.Exception.Response.StatusCode.value__
+              $statusCode = $null
+              if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                $statusCode = [int]$_.Exception.Response.StatusCode
+              }
               if ($statusCode -ne 404) { throw }
+            }
+            if ($tagAlreadyExists) {
+              throw "Git tag '$tag' already exists in $publicRepo. Bump version before releasing."
             }
           }
 
@@ -227,7 +235,7 @@ jobs:
           }
 
           # Verify latest.yml metadata matches expected SemVer and QartuGame-Setup.exe
-          $latestYml = Get-Content -Raw -LiteralPath "release/latest.yml"
+          $latestYml = (Get-Content -Raw -LiteralPath "release/latest.yml") -replace "`r`n", "`n"
           $escapedVer = [regex]::Escape($expectedVer)
           if ($latestYml -notmatch "(?m)^version:\s*['""]?$escapedVer['""]?\s*$") {
             throw "latest.yml version does not match expected version '$expectedVer'. Contents:`n$latestYml"

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.js';
 import {
   classifyArchiveError,
   parseRepakInfoOutput,
@@ -121,7 +122,7 @@ test('detectOodleLibraries finds multi-version game & UE Oodle DLLs read-only an
     // Ensure original game file was never modified
     assert.deepEqual(fs.readFileSync(dll9Path), dll9Buf);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    safeRemoveTempDir(tmpRoot);
   }
 });
 
@@ -202,7 +203,7 @@ test('configureOodleDll rejects incompatible DLLs, stages valid x64 safely in to
   } finally {
     db?.close();
     dbReloaded?.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(tmpRoot);
   }
 });
 

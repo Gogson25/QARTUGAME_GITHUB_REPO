@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.ts';
 
 import type { GameProject, TranslationEntry } from '../src/shared/types.ts';
 import {
@@ -267,7 +268,7 @@ test('patchService: createTestBuildToDisk writes isolated numbered test builds a
     assert.equal(b2.includedCount, 1);
     assert.ok(fs.existsSync(b2.outputPath));
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    safeRemoveTempDir(root);
   }
 });
 
@@ -315,7 +316,7 @@ test('gameDetector: detects Win64-Shipping preferred executable & blocks path tr
     assert.equal(blockedMissing.launched, false);
     assert.match(blockedMissing.error || '', /not found/i);
   } finally {
-    fs.rmSync(gameDir, { recursive: true, force: true });
+    safeRemoveTempDir(gameDir);
     if (fs.existsSync(outsideExe)) fs.unlinkSync(outsideExe);
   }
 });
@@ -404,7 +405,7 @@ test('database + backupService: deduplication, sole backup protection, pre-resto
     );
   } finally {
     db.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    safeRemoveTempDir(dataDir);
   }
 });
 
@@ -463,7 +464,7 @@ test('diagnosticsService: runs full health checks and safe repair actions accura
     assert.equal(bkpCheckAfter?.status, 'passed');
   } finally {
     db.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    safeRemoveTempDir(dataDir);
   }
 });
 

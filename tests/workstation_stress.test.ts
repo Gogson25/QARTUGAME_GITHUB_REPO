@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { safeRemoveTempDir } from './helpers/cleanup.ts';
 
 import type { TranslationEntry } from '../src/shared/types.ts';
 import { writeLocresOptimizedV3, verifyLocresRoundTrip } from '../src/shared/parsers/locresParser.ts';
@@ -238,7 +239,7 @@ test('5. inspectGameLocalizationIniHints reads real Unreal INI culture directive
     });
     assert.ok(diag.iniConfigHints.some((h) => h.includes('GameUserSettings.ini: Culture=ru')));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRemoveTempDir(tmpDir);
   }
 });
 
@@ -333,6 +334,6 @@ test('6. better-sqlite3 packaging configuration and atomic database restart reco
   } finally {
     db1?.close();
     db2?.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    safeRemoveTempDir(tmpDir);
   }
 });
