@@ -184,16 +184,26 @@ jobs:
         run: dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
 
       - name: Install dependencies (reproducible via package-lock.json)
-        run: npm ci --no-audit --no-fund
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+          node -e "for (const pkg of ['@typescript/typescript-win32-x64/package.json','@rolldown/binding-win32-x64-msvc/package.json','@esbuild/win32-x64/package.json','@tailwindcss/oxide-win32-x64-msvc/package.json','lightningcss-win32-x64-msvc/package.json']) { require.resolve(pkg); }"
+          if ($LASTEXITCODE -ne 0) { throw "Missing required win32-x64 native bindings after npm ci" }
 
       - name: Run type checks, lint & automated tests
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          npm run generate:icon
-          npm run lint
-          npx tsc -p tsconfig.electron.json --noEmit
-          npm test
+          function Invoke-Checked([string]$Label, [scriptblock]$Cmd) {
+            & $Cmd
+            if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }
+          }
+          Invoke-Checked "generate:icon" { npm run generate:icon }
+          Invoke-Checked "lint" { npm run lint }
+          Invoke-Checked "tsc electron" { npx tsc -p tsconfig.electron.json --noEmit }
+          Invoke-Checked "npm test" { npm test }
 
       - name: Build icon, renderer, Electron bundle & Windows executables
         run: npm run package:win
