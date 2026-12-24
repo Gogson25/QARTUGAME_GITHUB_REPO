@@ -27,10 +27,10 @@ import type {
 } from '../shared/types';
 import {
   computeFontCoveragePct,
+  detectAllSourceCultures,
   detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
-  resolveActiveSourceCulture,
 } from '../shared/localizationDiagnostics';
 import {
   compilePatchPayloadBytes,
@@ -92,7 +92,7 @@ export function TestBuildModal({
 }: TestBuildModalProps) {
   const isKa = lang === 'ka';
   const [format, setFormat] = useState<TestBuildConfig['format']>('locres');
-  const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_existing');
+  const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_all');
   const [overrideCulture, setOverrideCulture] = useState<string>('en');
   const [includeAiDrafts, setIncludeAiDrafts] = useState(true);
   const [includeNeedsReview, setIncludeNeedsReview] = useState(true);
@@ -109,8 +109,8 @@ export function TestBuildModal({
     if (isDesktop && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))) {
       setFormat('pak');
     }
-    const detected = resolveActiveSourceCulture(entries, project.targetLanguage || 'ka', 'en');
-    setOverrideCulture(detected);
+    const detectedAll = detectAllSourceCultures(entries, project.targetLanguage || 'ka', 'en');
+    setOverrideCulture(detectedAll.join(', '));
     setSelectedExe(project.launchExecutablePath || '');
     setStatusMsg(null);
     setErrorMsg(null);
@@ -399,7 +399,12 @@ export function TestBuildModal({
           {fonts.length > 0 && (() => {
             const targets = detectLocalizationTargetsFromEntries(entries, undefined, overrideCulture || 'en');
             const primary = targets.find((t) => !t.isEngineResource) ?? targets[0];
-            const previewCult = cultureStrategy === 'new_culture' ? project.targetLanguage || 'ka' : overrideCulture || 'en';
+            const previewCult =
+              cultureStrategy === 'new_culture'
+                ? project.targetLanguage || 'ka'
+                : (overrideCulture || 'en').includes(',')
+                  ? `{${(overrideCulture || 'en').replace(/\s+/g, '')}}`
+                  : (overrideCulture || 'en').trim();
             const previewPath = `${primary?.projectRoot || 'Game'}/Content/Localization/${primary?.targetName || 'Game'}/${previewCult}/${primary?.fileName || 'Game.locres'}`;
             return (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2 text-[11px] text-[var(--qg-text-secondary)]">
@@ -430,7 +435,7 @@ export function TestBuildModal({
                   className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2 text-xs text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
                 >
                   {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
-                  <option value="locres">Unreal Binary .locres (Compact v1)</option>
+                  <option value="locres">Unreal Binary .locres (UE5 v3 CityHash64)</option>
                   <option value="po">Gettext .po</option>
                   <option value="csv">Spreadsheet .csv</option>
                   <option value="json">Structured .json</option>
@@ -446,11 +451,14 @@ export function TestBuildModal({
                   onChange={(e) => setCultureStrategy(e.target.value as CultureActivationStrategy)}
                   className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2 text-xs text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
                 >
+                  <option value="override_all">
+                    {isKa ? `ყველა (${overrideCulture || 'en'}) — რეკომ.` : `Override All (${overrideCulture || 'en'}) — Rec.`}
+                  </option>
                   <option value="override_existing">
-                    {isKa ? `ჩანაცვლება (${overrideCulture || 'en'}) — რეკომ.` : `Override (${overrideCulture || 'en'}) — Rec.`}
+                    {isKa ? `ერთი (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})` : `Single (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})`}
                   </option>
                   <option value="both">
-                    {isKa ? `ორივე (${overrideCulture || 'en'} + ${project.targetLanguage || 'ka'})` : `Both (${overrideCulture || 'en'} + ${project.targetLanguage || 'ka'})`}
+                    {isKa ? `ჩანაცვ. + ${project.targetLanguage || 'ka'}` : `Override + ${project.targetLanguage || 'ka'}`}
                   </option>
                   <option value="new_culture">
                     {isKa ? `ახალი კულტურა (${project.targetLanguage || 'ka'})` : `New Culture (${project.targetLanguage || 'ka'})`}
@@ -459,15 +467,15 @@ export function TestBuildModal({
               </div>
 
               {cultureStrategy !== 'new_culture' && (
-                <div className="w-24">
+                <div className="w-32">
                   <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
-                    {isKa ? 'კულტურა' : 'Culture'}
+                    {isKa ? 'კულტურები' : 'Cultures'}
                   </label>
                   <input
                     type="text"
                     value={overrideCulture}
-                    onChange={(e) => setOverrideCulture(e.target.value.trim())}
-                    placeholder="en"
+                    onChange={(e) => setOverrideCulture(e.target.value)}
+                    placeholder="en, ru"
                     className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 py-2 font-mono text-xs text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
                   />
                 </div>

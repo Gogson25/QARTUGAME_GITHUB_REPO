@@ -349,7 +349,7 @@ test('2. Independent Localization Activation vs Font Rendering diagnostics separ
     pakPath: 'D:/Games/Test/Paks/~mods/Test_999_ka_P.pak',
   });
   assert.equal(locHealthy.status, 'validated');
-  assert.equal(locHealthy.cultureActivationStrategy, 'override_existing');
+  assert.equal(locHealthy.cultureActivationStrategy, 'override_all');
   assert.equal(locHealthy.expectedLocresPath, 'Game/Content/Localization/Game/en/Game.locres');
 
   const locNewCulture = diagnoseLocalizationActivation({

@@ -1,0 +1,75 @@
+﻿=== REPORT ===
+REPAK: C:\Users\Gogson25\AppData\Local\QartuGame\tools\repak\repak.exe
+
+=== BASE PAKS ===
+
+Name                          Length
+----                          ------
+IHaveNoChange-Windows.pak 2698161779
+
+
+
+=== ~MODS FILES ===
+
+FullName                                                                                              Length
+--------                                                                                              ------
+C:\Games\I Have No Change\IHaveNoChange\Content\Paks\~mods\zzz_Tranzio_I_Have_No_Change_ka_98_P.pak 12878497
+
+
+
+
+=== PAK: C:\Games\I Have No Change\IHaveNoChange\Content\Paks\~mods\zzz_Tranzio_I_Have_No_Change_ka_98_P.pak ===
+--- INFO ---
+mount point: ../../../
+version: V11
+version major: Fnv64BugFix
+encrypted index: false
+encrytion guid: Some(00000000000000000000000000000000)
+compression: None
+path hash seed: Some(00000000)
+36 file entries
+--- LIST ---
+Engine/Content/EngineFonts/Faces/DroidSansFallback.ufont
+Engine/Content/EngineFonts/Faces/DroidSansMono.ufont
+Engine/Content/EngineFonts/Faces/RobotoBoldItalic.ufont
+Engine/Content/EngineFonts/Faces/RobotoItalic.ufont
+Engine/Content/EngineFonts/Faces/RobotoLight.ufont
+Engine/Content/EngineFonts/Faces/RobotoRegular.ufont
+Engine/Content/Slate/Fonts/DroidSansFallback.ttf
+Engine/Content/Slate/Fonts/DroidSansMono.ttf
+Engine/Content/Slate/Fonts/NotoNaskhArabicUI-Regular.ttf
+Engine/Content/Slate/Fonts/NotoSansThai-Regular.ttf
+Engine/Content/Slate/Fonts/Roboto-Black.ttf
+Engine/Content/Slate/Fonts/Roboto-BlackItalic.ttf
+Engine/Content/Slate/Fonts/Roboto-Bold.ttf
+Engine/Content/Slate/Fonts/Roboto-BoldCondensed.ttf
+Engine/Content/Slate/Fonts/Roboto-BoldCondensedItalic.ttf
+Engine/Content/Slate/Fonts/Roboto-BoldItalic.ttf
+Engine/Content/Slate/Fonts/Roboto-Italic.ttf
+Engine/Content/Slate/Fonts/Roboto-Light.ttf
+Engine/Content/Slate/Fonts/Roboto-Medium.ttf
+Engine/Content/Slate/Fonts/Roboto-Regular.ttf
+Engine/Content/Slate/Old/Tiles/Roboto-Bold.ttf
+IHaveNoChange/Content/2_Gameplay/VoiceLinesSystem/DT_AudioLines.uasset
+IHaveNoChange/Content/2_Gameplay/VoiceLinesSystem/DT_AudioLines.uexp
+IHaveNoChange/Content/5_UI/Bahnschrift.ufont
+IHaveNoChange/Content/5_UI/PTSans-Bold.ufont
+IHaveNoChange/Content/5_UI/PTSans-BoldItalic.ufont
+IHaveNoChange/Content/5_UI/PTSans-Regular.ufont
+IHaveNoChange/Content/5_UI/Qahiri-Regular.ufont
+IHaveNoChange/Content/5_UI/Wadik.ufont
+IHaveNoChange/Content/5_UI/helvetica_bold.ufont
+IHaveNoChange/Content/5_UI/helvetica_light.ufont
+IHaveNoChange/Content/5_UI/helvetica_oblique.ufont
+IHaveNoChange/Content/5_UI/helvetica_regular.ufont
+IHaveNoChange/Content/5_UI/ofont_ru_Times_New_Roman.ufont
+IHaveNoChange/Content/Localization/Game/en/Game.locres
+IHaveNoChange/Content/Localization/Game/ru/Game.locres
+
+--- EXTRACTED FILE: \IHaveNoChange\Content\Localization\Game\en\Game.locres (119369 bytes) ---
+LOCRES VERSION BYTE (offset 16): 3
+HEADER HEX: 0E 14 74 75 67 4A 03 FC 4A 15 90 9D C3 37 7F 1B 03 08 C3 00 00 00 00 00 00 FA 03 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 FA 03 00 00 95 29 14 B9 21 00 00 00 41 46 41 31 32 31 35 34 34 46 41 36 45 30 43 36 36 31 39 31 33 43 41 43 32 37 32 38 41 42 39 37 00 D5 CF BD 63 00 00 00 00 C1 6A 1A 64 21 00 00 00 44 38 32 43 41 38 38 45 34 38 32 36 37 35 45 30 33 36 30 33 38 46 41 46 38
+
+--- EXTRACTED FILE: \IHaveNoChange\Content\Localization\Game\ru\Game.locres (118055 bytes) ---
+LOCRES VERSION BYTE (offset 16): 3
+HEADER HEX: 0E 14 74 75 67 4A 03 FC 4A 15 90 9D C3 37 7F 1B 03 03 BF 00 00 00 00 00 00 E5 03 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 E5 03 00 00 95 29 14 B9 21 00 00 00 41 46 41 31 32 31 35 34 34 46 41 36 45 30 43 36 36 31 39 31 33 43 41 43 32 37 32 38 41 42 39 37 00 D5 CF BD 63 00 00 00 00 C1 6A 1A 64 21 00 00 00 44 38 32 43 41 38 38 45 34 38 32 36 37 35 45 30 33 36 30 33 38 46 41 46 38

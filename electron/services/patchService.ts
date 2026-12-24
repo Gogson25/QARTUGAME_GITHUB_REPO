@@ -12,7 +12,7 @@ import type {
   TranslationEntry,
   UserFontItem,
 } from '../../src/shared/types.js';
-import { writeLocresCompactV1 } from '../../src/shared/parsers/locresParser.js';
+import { writeLocresOptimizedV3 } from '../../src/shared/parsers/locresParser.js';
 import {
   compilePatchPayloadBytes,
   prepareTestBuildEntries,
@@ -20,10 +20,12 @@ import {
 } from '../../src/shared/testBuildEngine.js';
 import {
   computeFontCoveragePct,
+  detectAllSourceCultures,
   detectLocalizationTargetsFromEntries,
   determineProjectRootPrefix,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
+  parseCultureList,
   resolveActiveSourceCulture,
 } from '../../src/shared/localizationDiagnostics.js';
 import { inspectPakFooter } from './aesKeyService.js';
@@ -107,19 +109,98 @@ interface StagedLocresSummary {
   warnings: string[];
 }
 
+/**
+ * Discovers sibling localization culture directories (e.g. en, ru, de) inside a project's
+ * extracted archives or loose game localization folder so override_all replaces every shipped
+ * culture cleanly (preventing Russian/English Windows locales from loading untranslated text).
+ */
+export function discoverSiblingLocalizationCultures(params: {
+  dataDir?: string;
+  projectId?: string;
+  gameDir?: string;
+  projectRoot?: string;
+  targetName: string;
+  targetLang?: string;
+}): string[] {
+  const found = new Set<string>();
+  const targetBase = (params.targetLang || 'ka').trim().toLowerCase().split('-')[0];
+  const cultureRe = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/;
+
+  const scanLocTargetDir = (locTargetDir: string) => {
+    if (!fs.existsSync(locTargetDir)) return;
+    try {
+      for (const entry of fs.readdirSync(locTargetDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const name = entry.name.trim();
+        if (!cultureRe.test(name)) continue;
+        if (name.toLowerCase().split('-')[0] === targetBase) continue;
+        const hasLocres = fs
+          .readdirSync(path.join(locTargetDir, name))
+          .some((f) => f.toLowerCase().endsWith('.locres'));
+        if (hasLocres) found.add(name);
+      }
+    } catch {
+      // Ignore unreadable folders
+    }
+  };
+
+  if (params.gameDir && params.projectRoot) {
+    scanLocTargetDir(path.join(params.gameDir, params.projectRoot, 'Content', 'Localization', params.targetName));
+  }
+  if (params.gameDir) {
+    scanLocTargetDir(path.join(params.gameDir, 'Content', 'Localization', params.targetName));
+  }
+
+  if (params.dataDir && params.projectId) {
+    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+    if (fs.existsSync(extractRoot)) {
+      const walk = (dir: string, depth: number) => {
+        if (depth > 6) return;
+        try {
+          for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (!d.isDirectory()) continue;
+            const full = path.join(dir, d.name);
+            if (d.name.toLowerCase() === params.targetName.toLowerCase()) {
+              const parentName = path.basename(dir).toLowerCase();
+              if (parentName === 'localization') {
+                scanLocTargetDir(full);
+                continue;
+              }
+            }
+            walk(full, depth + 1);
+          }
+        } catch {
+          // Ignore unreadable dirs
+        }
+      };
+      walk(extractRoot, 0);
+    }
+  }
+
+  return Array.from(found).sort((a, b) => {
+    const aEn = a.toLowerCase() === 'en' || a.toLowerCase().startsWith('en-');
+    const bEn = b.toLowerCase() === 'en' || b.toLowerCase().startsWith('en-');
+    if (aEn && !bEn) return -1;
+    if (!aEn && bEn) return 1;
+    return a.localeCompare(b);
+  });
+}
+
 function stageLocalizationTargetsToDir(params: {
   stageRoot: string;
   entries: TranslationEntry[];
   project?: GameProject | null;
   fonts: GameFontAsset[];
   gameDir?: string;
+  dataDir?: string;
+  projectId?: string;
   targetLang: string;
   strategy: CultureActivationStrategy;
   overrideCulture: string;
 }): StagedLocresSummary {
   const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
   const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, params.fonts);
-  const fallbackCulture = resolveActiveSourceCulture(params.entries, params.targetLang, params.overrideCulture || 'en');
+  const fallbackCulture = resolveActiveSourceCulture(params.entries, params.targetLang, 'en');
   const targets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, fallbackCulture);
 
   const nonEngineTarget = targets.find((t) => !t.isEngineResource);
@@ -135,6 +216,8 @@ function stageLocalizationTargetsToDir(params: {
   let wroteAny = false;
 
   const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+  const userCultures = parseCultureList(params.overrideCulture, fallbackCulture || 'en');
+  const entryCultures = detectAllSourceCultures(params.entries, params.targetLang, 'en');
 
   for (const target of targets) {
     // Skip untouched Engine localization resources so we do not bloat override PAKs needlessly
@@ -145,7 +228,7 @@ function stageLocalizationTargetsToDir(params: {
 
     const effectiveRoot = target.isEngineResource ? 'Engine' : resolvedProjectRoot;
     const locresBin = Buffer.from(
-      writeLocresCompactV1(
+      writeLocresOptimizedV3(
         target.entries.map((e) => ({
           namespace: e.namespace ?? '',
           key: e.sourceKey,
@@ -161,17 +244,35 @@ function stageLocalizationTargetsToDir(params: {
     warnings.push(...validation.warnings);
 
     // Determine exact cultures to emit
-    const overrideCult = (params.overrideCulture || target.sourceCulture || 'en').trim() || 'en';
     const culturesToWrite: string[] = [];
-    if (params.strategy === 'override_existing') {
-      culturesToWrite.push(overrideCult);
-    } else if (params.strategy === 'both') {
-      culturesToWrite.push(overrideCult);
-      if (params.targetLang && params.targetLang.toLowerCase() !== overrideCult.toLowerCase()) {
-        culturesToWrite.push(params.targetLang);
+    const addUnique = (c: string) => {
+      const clean = c.trim();
+      if (!clean) return;
+      if (!culturesToWrite.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+        culturesToWrite.push(clean);
       }
+    };
+
+    if (params.strategy === 'override_all') {
+      for (const c of userCultures) addUnique(c);
+      for (const c of entryCultures) addUnique(c);
+      const siblingCultures = discoverSiblingLocalizationCultures({
+        dataDir: params.dataDir,
+        projectId: params.projectId,
+        gameDir: params.gameDir,
+        projectRoot: effectiveRoot,
+        targetName: target.targetName,
+        targetLang: params.targetLang,
+      });
+      for (const c of siblingCultures) addUnique(c);
+      if (culturesToWrite.length === 0) addUnique(target.sourceCulture || 'en');
+    } else if (params.strategy === 'override_existing') {
+      addUnique(userCultures[0] || target.sourceCulture || 'en');
+    } else if (params.strategy === 'both') {
+      for (const c of userCultures) addUnique(c);
+      addUnique(params.targetLang);
     } else {
-      culturesToWrite.push(params.targetLang || 'ka');
+      addUnique(params.targetLang || 'ka');
     }
 
     for (const cult of culturesToWrite) {
@@ -196,9 +297,8 @@ function stageLocalizationTargetsToDir(params: {
 
   // Fallback safeguard if entries array was completely empty
   if (!wroteAny) {
-    const emptyBin = Buffer.from(writeLocresCompactV1([]));
-    const overrideCult = (params.overrideCulture || 'en').trim() || 'en';
-    const cult = params.strategy === 'new_culture' ? params.targetLang || 'ka' : overrideCult;
+    const emptyBin = Buffer.from(writeLocresOptimizedV3([]));
+    const cult = params.strategy === 'new_culture' ? params.targetLang || 'ka' : userCultures[0] || 'en';
     const relPosix = path.posix.join(resolvedProjectRoot, 'Content', 'Localization', 'Game', cult, 'Game.locres');
     const absOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relPosix));
     fs.mkdirSync(path.dirname(absOut), { recursive: true });
@@ -289,9 +389,9 @@ export function buildRealPatchToDisk(params: {
   const fonts = params.fonts ?? [];
   const userFonts = params.userFonts ?? [];
   const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
-  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_existing';
-  const detectedSourceCulture = resolveActiveSourceCulture(params.entries, params.targetLang, 'en');
-  const overrideCult = (params.overrideCulture || detectedSourceCulture || 'en').trim() || 'en';
+  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_all';
+  const detectedSourceCultures = detectAllSourceCultures(params.entries, params.targetLang, 'en');
+  const overrideCult = (params.overrideCulture || detectedSourceCultures.join(', ') || 'en').trim() || 'en';
   const diskRoot = detectUnrealProjectRootFromGameDir(params.project?.gameDir);
   const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, fonts);
   const targets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, overrideCult);
@@ -407,9 +507,9 @@ export async function createTestBuildToDisk(params: {
     const pakFileName = `zzz_QartuGame_TEST_${paddedNum}_${safeName}_${params.targetLang}_P.pak`;
     const pakOutPath = path.join(outDir, pakFileName);
 
-    const strategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_existing';
-    const detectedSourceCulture = resolveActiveSourceCulture(plan.compiledEntries, params.targetLang, 'en');
-    const overrideCult = (params.config.overrideCulture || detectedSourceCulture || 'en').trim() || 'en';
+    const strategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_all';
+    const detectedSourceCultures = detectAllSourceCultures(plan.compiledEntries, params.targetLang, 'en');
+    const overrideCult = (params.config.overrideCulture || detectedSourceCultures.join(', ') || 'en').trim() || 'en';
     const stageRoot = path.join(outDir, 'stage');
 
     const stagedLoc = stageLocalizationTargetsToDir({
@@ -418,6 +518,8 @@ export async function createTestBuildToDisk(params: {
       project: params.project,
       fonts,
       gameDir: params.gameDir,
+      dataDir: params.dataDir,
+      projectId: params.projectId,
       targetLang: params.targetLang,
       strategy,
       overrideCulture: overrideCult,
@@ -549,9 +651,9 @@ export async function createTestBuildToDisk(params: {
     warnings.push('Assigned font replacements are packaged inside .pak Test Builds; loose localization files only test text.');
   }
 
-  const looseStrategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_existing';
-  const looseDetectedCulture = resolveActiveSourceCulture(plan.compiledEntries, params.targetLang, 'en');
-  const looseOverrideCult = (params.config.overrideCulture || looseDetectedCulture || 'en').trim() || 'en';
+  const looseStrategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_all';
+  const looseDetectedCultures = detectAllSourceCultures(plan.compiledEntries, params.targetLang, 'en');
+  const looseOverrideCult = (params.config.overrideCulture || looseDetectedCultures.join(', ') || 'en').trim() || 'en';
   const looseDiskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
   const looseFallbackRoot = looseDiskRoot || determineProjectRootPrefix(params.project, fonts);
   const looseTargets = detectLocalizationTargetsFromEntries(plan.compiledEntries, looseFallbackRoot, looseOverrideCult);
@@ -672,9 +774,9 @@ export async function buildPakPatchToDisk(params: {
   const userFonts = params.db ? params.db.getUserFonts(params.projectId) : [];
   const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
 
-  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_existing';
-  const detectedSourceCulture = resolveActiveSourceCulture(params.entries, params.targetLang, 'en');
-  const overrideCult = (params.overrideCulture || detectedSourceCulture || 'en').trim() || 'en';
+  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_all';
+  const detectedSourceCultures = detectAllSourceCultures(params.entries, params.targetLang, 'en');
+  const overrideCult = (params.overrideCulture || detectedSourceCultures.join(', ') || 'en').trim() || 'en';
   const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
   const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, fonts);
   const detectedTargets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, overrideCult);
@@ -685,7 +787,7 @@ export async function buildPakPatchToDisk(params: {
 
   if (params.dryRun) {
     const locresBin = Buffer.from(
-      writeLocresCompactV1(
+      writeLocresOptimizedV3(
         params.entries.map((e) => ({
           namespace: e.namespace ?? '',
           key: e.sourceKey,
@@ -746,6 +848,8 @@ export async function buildPakPatchToDisk(params: {
     project: params.project,
     fonts,
     gameDir: params.gameDir,
+    dataDir: params.dataDir,
+    projectId: params.projectId,
     targetLang: params.targetLang,
     strategy,
     overrideCulture: overrideCult,

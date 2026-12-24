@@ -594,7 +594,7 @@ export interface FontBuildManifestEntry {
   warning?: string;
 }
 
-export type CultureActivationStrategy = 'override_existing' | 'both' | 'new_culture';
+export type CultureActivationStrategy = 'override_all' | 'override_existing' | 'both' | 'new_culture';
 
 export interface LocalizationActivationReport {
   status: 'validated' | 'warning' | 'not_loaded' | 'unsupported' | 'failed';

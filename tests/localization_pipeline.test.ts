@@ -4,15 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  detectAllSourceCultures,
   detectLocalizationTargetsFromEntries,
   diagnoseLocalizationActivation,
   resolveActiveSourceCulture,
 } from '../src/shared/localizationDiagnostics.js';
-import { parseLocres, ueStrCrc32, ueStringHash32, writeLocresCompactV1 } from '../src/shared/parsers/locresParser.js';
+import { ueCityHash64Utf16Uint32 } from '../src/shared/parsers/cityHash64.js';
+import {
+  parseLocres,
+  ueStrCrc32,
+  ueStringHash32,
+  writeLocresCompactV1,
+  writeLocresOptimizedV3,
+} from '../src/shared/parsers/locresParser.js';
 import { compilePatchPayloadBytes } from '../src/shared/testBuildEngine.js';
 import type { BuildHistoryEntry, TranslationEntry } from '../src/shared/types.js';
 import {
   detectUnrealProjectRootFromGameDir,
+  discoverSiblingLocalizationCultures,
   executeVerifiedRestore,
   installBuiltFileIntoGame,
   resolveGameLocalizationInstallPath,
@@ -140,7 +149,7 @@ test('4. detectLocalizationTargetsFromEntries extracts real project root, target
   assert.equal(resolveActiveSourceCulture(entries, 'ka', 'en'), 'en');
 });
 
-test('5. diagnoseLocalizationActivation defaults to override_existing and supports both/new_culture', () => {
+test('5. diagnoseLocalizationActivation defaults to override_all and supports override_existing/both/new_culture', () => {
   const def = diagnoseLocalizationActivation({
     targetCulture: 'ka',
     locresBytesWritten: 512,
@@ -151,7 +160,7 @@ test('5. diagnoseLocalizationActivation defaults to override_existing and suppor
     projectRootPrefix: 'IHaveNoChange',
     localizationTargetName: 'UI',
   });
-  assert.equal(def.cultureActivationStrategy, 'override_existing');
+  assert.equal(def.cultureActivationStrategy, 'override_all');
   assert.equal(def.overrideCulture, 'en');
   assert.equal(def.expectedLocresPath, 'IHaveNoChange/Content/Localization/UI/en/UI.locres');
   assert.equal(def.status, 'validated');
@@ -239,6 +248,84 @@ test('6. Disk Unreal root detection + stale QartuGame _P.pak replacement + SHA-2
     assert.equal(restored.filesRestored, 1);
     assert.equal(fs.readFileSync(oldQartuPak, 'utf-8'), 'OLD_BUILD_1');
     assert.equal(fs.existsSync(path.join(modsDir, path.basename(newPakPath))), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('7. UE5 .locres v3 matches real working Tranzio CityHash64 hash, root namespace bytes, and refCount', () => {
+  // Exact hash verified from IHaveNoChange/Content/Localization/Game/en/Game.locres
+  assert.equal(ueCityHash64Utf16Uint32(''), 0);
+  assert.equal(ueCityHash64Utf16Uint32('AFA121544FA6E0C661913CAC2728AB97'), 0xb9142995);
+
+  const bin = writeLocresOptimizedV3([
+    {
+      namespace: '',
+      key: 'AFA121544FA6E0C661913CAC2728AB97',
+      sourceStringHash: 0x63bdcfd5,
+      sourceText: 'Continue',
+      value: 'გაგრძელება',
+    },
+    {
+      namespace: '',
+      key: 'DUPE_VALUE_KEY',
+      sourceStringHash: 0,
+      sourceText: 'Continue',
+      value: 'გაგრძელება',
+    },
+  ]);
+
+  // Version byte at offset 16 must be 3 (Optimized_CityHash64_UTF16)
+  assert.equal(bin[16], 3);
+  const view = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
+  assert.equal(view.getUint32(25, true), 2); // EntriesCount
+  assert.equal(view.getUint32(29, true), 1); // NamespaceCount
+  assert.equal(view.getUint32(33, true), 0); // Root namespace StrHash == 0
+  assert.equal(view.getInt32(37, true), 1); // FString len 1 ("\0")
+  assert.equal(bin[41], 0);
+  assert.equal(view.getUint32(42, true), 2); // KeyCount
+  // First key hash bytes must equal 95 29 14 B9
+  assert.deepEqual(Array.from(bin.slice(46, 50)), [0x95, 0x29, 0x14, 0xb9]);
+
+  // Verify round-trip parse and refCount === 2 in string table
+  const reparsed = parseLocres(bin);
+  assert.equal(reparsed.version, 3);
+  assert.equal(reparsed.entries.length, 2);
+  assert.equal(reparsed.entries[0].namespace, '');
+  assert.equal(reparsed.entries[0].value, 'გაგრძელება');
+  const strTableOffset = Number(view.getBigInt64(17, true));
+  assert.equal(view.getInt32(strTableOffset, true), 1); // 1 unique string
+  // refCount sits in last 4 bytes of file
+  assert.equal(view.getInt32(bin.byteLength - 4, true), 2);
+});
+
+test('8. discoverSiblingLocalizationCultures finds en + ru cultures inside extracted archive folder', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-sibling-cult-'));
+  try {
+    const enDir = path.join(tmpRoot, 'extracted', 'proj_1', 'arch_0', 'IHaveNoChange', 'Content', 'Localization', 'Game', 'en');
+    const ruDir = path.join(tmpRoot, 'extracted', 'proj_1', 'arch_0', 'IHaveNoChange', 'Content', 'Localization', 'Game', 'ru');
+    const kaDir = path.join(tmpRoot, 'extracted', 'proj_1', 'arch_0', 'IHaveNoChange', 'Content', 'Localization', 'Game', 'ka');
+    fs.mkdirSync(enDir, { recursive: true });
+    fs.mkdirSync(ruDir, { recursive: true });
+    fs.mkdirSync(kaDir, { recursive: true });
+    fs.writeFileSync(path.join(enDir, 'Game.locres'), 'x');
+    fs.writeFileSync(path.join(ruDir, 'Game.locres'), 'x');
+    fs.writeFileSync(path.join(kaDir, 'Game.locres'), 'x');
+
+    const discovered = discoverSiblingLocalizationCultures({
+      dataDir: tmpRoot,
+      projectId: 'proj_1',
+      targetName: 'Game',
+      targetLang: 'ka',
+    });
+    assert.deepEqual(discovered, ['en', 'ru']);
+
+    const entryCultures = detectAllSourceCultures([
+      makeEntry({ id: '1', sourceCulture: 'ru', filePath: 'IHaveNoChange/Content/Localization/Game/ru/Game.locres' }),
+      makeEntry({ id: '2', sourceCulture: 'en', filePath: 'IHaveNoChange/Content/Localization/Game/en/Game.locres' }),
+      makeEntry({ id: '3', sourceCulture: 'ka', filePath: 'IHaveNoChange/Content/Localization/Game/ka/Game.locres' }),
+    ]);
+    assert.deepEqual(entryCultures, ['en', 'ru']);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

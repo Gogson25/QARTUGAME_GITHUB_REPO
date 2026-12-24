@@ -692,7 +692,7 @@ function registerIpcHandlers() {
     dryRun: boolean;
     options?: {
       deployToGame?: boolean;
-      cultureActivationStrategy?: 'override_existing' | 'both' | 'new_culture';
+      cultureActivationStrategy?: 'override_all' | 'override_existing' | 'both' | 'new_culture';
       overrideCulture?: string;
     };
   }): Promise<BuildHistoryEntry> => {
@@ -773,7 +773,7 @@ function registerIpcHandlers() {
         options && typeof options === 'object'
           ? (options as {
               deployToGame?: boolean;
-              cultureActivationStrategy?: 'override_existing' | 'both' | 'new_culture';
+              cultureActivationStrategy?: 'override_all' | 'override_existing' | 'both' | 'new_culture';
               overrideCulture?: string;
             })
           : undefined;
@@ -799,7 +799,7 @@ function registerIpcHandlers() {
       entries: TranslationEntry[];
       format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
       options?: {
-        cultureActivationStrategy?: 'override_existing' | 'both' | 'new_culture';
+        cultureActivationStrategy?: 'override_all' | 'override_existing' | 'both' | 'new_culture';
         overrideCulture?: string;
       };
     };
@@ -834,7 +834,7 @@ function registerIpcHandlers() {
       const activeCulture =
         diag?.cultureActivationStrategy === 'new_culture'
           ? project.targetLanguage || 'ka'
-          : diag?.overrideCulture || project.targetLanguage || 'ka';
+          : (diag?.overrideCulture || project.targetLanguage || 'ka').split(/[,;\s]+/)[0] || 'en';
       const targetSubdir = resolveGameLocalizationInstallPath(
         project.gameDir,
         validFormat === 'pak' ? undefined : project.patchInstallPath,
@@ -938,7 +938,7 @@ function registerIpcHandlers() {
         const activeCulture =
           diag?.cultureActivationStrategy === 'new_culture'
             ? project.targetLanguage || 'ka'
-            : diag?.overrideCulture || project.targetLanguage || 'ka';
+            : (diag?.overrideCulture || project.targetLanguage || 'ka').split(/[,;\s]+/)[0] || 'en';
         const targetSubdir = resolveGameLocalizationInstallPath(
           project.gameDir,
           build.outputFormat === 'pak' ? undefined : project.patchInstallPath,

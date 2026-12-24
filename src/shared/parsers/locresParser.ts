@@ -8,6 +8,7 @@
  *
  * Magic GUID: 0E 14 74 75  67 4A 03 FC  4A 15 90 9D  C3 37 7F 1B
  */
+import { ueCityHash64Utf16Uint32 } from './cityHash64.js';
 
 export const LOCRES_MAGIC = new Uint8Array([
   0x0e, 0x14, 0x74, 0x75,
@@ -340,7 +341,7 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
  */
 const GEORGIAN_CHAR_RE = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
 
-export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
+function deduplicateLocresEntries(entries: LocresEntry[]): LocresEntry[] {
   // Deduplicate by (namespace, key), preferring entries with Georgian/translated text
   const deduped = new Map<string, LocresEntry>();
   for (const e of entries) {
@@ -370,8 +371,19 @@ export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
       });
     }
   }
+  return Array.from(deduped.values());
+}
 
-  const finalEntries = Array.from(deduped.values());
+function resolveLocresSourceHash(item: LocresEntry): number {
+  if (item.sourceStringHash !== 0) return item.sourceStringHash >>> 0;
+  if (item.sourceText !== undefined && item.sourceText.length > 0) {
+    return ueStrCrc32(item.sourceText);
+  }
+  return 0;
+}
+
+export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
+  const finalEntries = deduplicateLocresEntries(entries);
   const stringToIndex = new Map<string, number>();
   const uniqueStrings: string[] = [];
 
@@ -396,15 +408,7 @@ export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
     body.writeUInt32(list.length);
     for (const item of list) {
       body.writeFString(item.key);
-      // Preserve exact original SourceStringHash whenever known.
-      // Otherwise compute UE FCrc::StrCrc32 over the original source text (never FNV-1a of key if sourceText is known).
-      const resolvedHash =
-        item.sourceStringHash !== 0
-          ? item.sourceStringHash >>> 0
-          : item.sourceText !== undefined && item.sourceText.length > 0
-            ? ueStrCrc32(item.sourceText)
-            : 0;
-      body.writeUInt32(resolvedHash);
+      body.writeUInt32(resolveLocresSourceHash(item));
       body.writeInt32(stringToIndex.get(item.value) ?? 0);
     }
   }
@@ -422,6 +426,77 @@ export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
   out.writeInt32(uniqueStrings.length);
   for (const s of uniqueStrings) {
     out.writeFString(s);
+  }
+
+  return out.toUint8Array();
+}
+
+/**
+ * Serializes entries into Unreal Engine .locres version 3 (Optimized_CityHash64_UTF16).
+ * Matches modern UE4.26+ and UE5 compiled localization binaries byte-for-byte:
+ *  - CityHash64 v1.1 UTF-16LE folded to uint32 for namespace and key hashes
+ *  - Empty root namespace "" encoded with hash 0 and length-1 NUL FString (01 00 00 00 00)
+ *  - Per-string refCount int32 in the localized string array
+ *  - UTF-16LE FString encoding automatically used for Georgian / non-ASCII glyphs
+ */
+export function writeLocresOptimizedV3(entries: LocresEntry[]): Uint8Array {
+  const finalEntries = deduplicateLocresEntries(entries);
+  const stringToIndex = new Map<string, number>();
+  const uniqueStrings: { text: string; refCount: number }[] = [];
+
+  for (const e of finalEntries) {
+    const existingIdx = stringToIndex.get(e.value);
+    if (existingIdx !== undefined) {
+      uniqueStrings[existingIdx].refCount += 1;
+    } else {
+      stringToIndex.set(e.value, uniqueStrings.length);
+      uniqueStrings.push({ text: e.value, refCount: 1 });
+    }
+  }
+
+  const byNamespace = new Map<string, LocresEntry[]>();
+  for (const e of finalEntries) {
+    const list = byNamespace.get(e.namespace) ?? [];
+    list.push(e);
+    byNamespace.set(e.namespace, list);
+  }
+
+  const body = new BinaryWriter();
+  body.writeUInt32(finalEntries.length); // Total EntriesCount (v2+)
+  body.writeUInt32(byNamespace.size);
+
+  for (const [ns, list] of byNamespace.entries()) {
+    body.writeUInt32(ueCityHash64Utf16Uint32(ns));
+    if (ns.length === 0) {
+      // Exact match to UE5 v3 compiled root namespace: FString length 1 ("\0")
+      body.writeInt32(1);
+      body.writeUInt8(0);
+    } else {
+      body.writeFString(ns);
+    }
+    body.writeUInt32(list.length);
+    for (const item of list) {
+      body.writeUInt32(ueCityHash64Utf16Uint32(item.key));
+      body.writeFString(item.key);
+      body.writeUInt32(resolveLocresSourceHash(item));
+      body.writeInt32(stringToIndex.get(item.value) ?? 0);
+    }
+  }
+
+  const headerSize = 16 + 1 + 8; // magic + version + int64 offset
+  const bodyBytes = body.toUint8Array();
+  const stringTableOffset = BigInt(headerSize + bodyBytes.byteLength);
+
+  const out = new BinaryWriter();
+  out.writeBytes(LOCRES_MAGIC);
+  out.writeUInt8(3); // Optimized_CityHash64_UTF16 (v3)
+  out.writeBigInt64(stringTableOffset);
+  out.writeBytes(bodyBytes);
+
+  out.writeInt32(uniqueStrings.length);
+  for (const s of uniqueStrings) {
+    out.writeFString(s.text);
+    out.writeInt32(s.refCount);
   }
 
   return out.toUint8Array();

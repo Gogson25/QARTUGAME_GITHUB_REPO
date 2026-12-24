@@ -281,6 +281,59 @@ export function detectLocalizationTargetsFromEntries(
 }
 
 /**
+ * Parses a comma/semicolon/whitespace-separated culture list (e.g. "en, ru") into clean unique tokens.
+ */
+export function parseCultureList(raw: string | undefined, fallback = 'en'): string[] {
+  const cleaned = (raw || '')
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/.test(s));
+  const unique = Array.from(new Set(cleaned));
+  return unique.length > 0 ? unique : [fallback];
+}
+
+/**
+ * Discovers all distinct source cultures present across extracted localization entries
+ * (excluding the target language), ordered with English first.
+ */
+export function detectAllSourceCultures(
+  entries: TranslationEntry[],
+  targetLang = 'ka',
+  fallback = 'en',
+): string[] {
+  const seen = new Map<string, string>();
+  const targetBase = targetLang.trim().toLowerCase().split('-')[0];
+  for (const e of entries) {
+    const candidates = [e.sourceCulture, e.sourceLang];
+    for (const c of candidates) {
+      const raw = (c || '').trim();
+      if (!raw || raw.toLowerCase() === 'unknown') continue;
+      const base = raw.toLowerCase().split('-')[0];
+      if (base === targetBase) continue;
+      if (!seen.has(raw.toLowerCase())) seen.set(raw.toLowerCase(), raw);
+    }
+    const cleanPath = (e.filePath || '').replace(/\\/g, '/');
+    if (cleanPath.toLowerCase().endsWith('.locres')) {
+      const det = detectLocalizationCulture(cleanPath);
+      if (det.culture && det.culture !== 'unknown') {
+        const base = det.culture.toLowerCase().split('-')[0];
+        if (base !== targetBase && !seen.has(det.culture.toLowerCase())) {
+          seen.set(det.culture.toLowerCase(), det.culture);
+        }
+      }
+    }
+  }
+  if (seen.size === 0) return [fallback];
+  return Array.from(seen.values()).sort((a, b) => {
+    const aEn = a.toLowerCase() === 'en' || a.toLowerCase().startsWith('en-');
+    const bEn = b.toLowerCase() === 'en' || b.toLowerCase().startsWith('en-');
+    if (aEn && !bEn) return -1;
+    if (!aEn && bEn) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+/**
  * Picks the best source culture to override (prefers 'en' / extracted source culture, never targetLang).
  */
 export function resolveActiveSourceCulture(
@@ -288,23 +341,8 @@ export function resolveActiveSourceCulture(
   targetLang = 'ka',
   fallback = 'en',
 ): string {
-  const counts = new Map<string, number>();
-  const targetBase = targetLang.trim().toLowerCase().split('-')[0];
-  for (const e of entries) {
-    const raw = (e.sourceCulture || e.sourceLang || '').trim();
-    if (!raw || raw.toLowerCase() === 'unknown') continue;
-    if (raw.toLowerCase().split('-')[0] === targetBase) continue;
-    counts.set(raw, (counts.get(raw) ?? 0) + 1);
-  }
-  if (counts.size === 0) return fallback;
-  const sorted = Array.from(counts.entries()).sort((a, b) => {
-    const aIsEn = a[0].toLowerCase() === 'en' || a[0].toLowerCase().startsWith('en-');
-    const bIsEn = b[0].toLowerCase() === 'en' || b[0].toLowerCase().startsWith('en-');
-    if (aIsEn && !bIsEn) return -1;
-    if (!aIsEn && bIsEn) return 1;
-    return b[1] - a[1];
-  });
-  return sorted[0][0];
+  const all = detectAllSourceCultures(entries, targetLang, fallback);
+  return all[0] || fallback;
 }
 
 export function diagnoseLocalizationActivation(params: {
@@ -324,8 +362,10 @@ export function diagnoseLocalizationActivation(params: {
   overrideCulture?: string;
 }): LocalizationActivationReport {
   const targetCulture = (params.targetCulture || 'ka').trim() || 'ka';
-  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_existing';
-  const overrideCult = (params.overrideCulture || 'en').trim() || 'en';
+  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_all';
+  const overrideCults = parseCultureList(params.overrideCulture, 'en');
+  const overrideCult = overrideCults[0];
+  const overrideDisplay = strategy === 'override_all' ? overrideCults.join(', ') : overrideCult;
   const targetName = (params.localizationTargetName || 'Game').trim() || 'Game';
   const activeCultureForPath =
     strategy === 'new_culture' ? targetCulture : overrideCult;
@@ -357,8 +397,8 @@ export function diagnoseLocalizationActivation(params: {
     issuesEn.push('No Georgian translations were included in this build — the game will still display original text.');
   }
   if (strategy === 'new_culture') {
-    issuesKa.push(`გამოყენებულია ახალი კულტურის (${targetCulture}) რეჟიმი — თუ თამაში ავტომატურად ${overrideCult}-ს ტვირთავს, ქართული ტექსტი არ გამოჩნდება. რეკომენდებულია "აქტიური ენის ჩანაცვლება (${overrideCult})".`);
-    issuesEn.push(`Using new culture (${targetCulture}) mode — if the game launches in "${overrideCult}", Georgian text will not load. Prefer "Override active culture (${overrideCult})".`);
+    issuesKa.push(`გამოყენებულია ახალი კულტურის (${targetCulture}) რეჟიმი — თუ თამაში ავტომატურად ${overrideCult}-ს ტვირთავს, ქართული ტექსტი არ გამოჩნდება. რეკომენდებულია "ყველა კულტურის ჩანაცვლება (${overrideDisplay})".`);
+    issuesEn.push(`Using new culture (${targetCulture}) mode — if the game launches in "${overrideCult}", Georgian text will not load. Prefer "Override all game cultures (${overrideDisplay})".`);
   }
   if (!pakPatchPrioritySuffix) {
     issuesKa.push('PAK ფაილს არ აქვს _P.pak სუფიქსი — Unreal Engine-მა შეიძლება ბაზის არქივი უპირატესად ჩატვირთოს.');
@@ -393,7 +433,7 @@ export function diagnoseLocalizationActivation(params: {
     culturePathValid,
     projectRootPrefix: projectRoot,
     cultureActivationStrategy: strategy,
-    overrideCulture: strategy !== 'new_culture' ? overrideCult : undefined,
+    overrideCulture: strategy !== 'new_culture' ? overrideDisplay : undefined,
     iniConfigHints,
     issuesKa,
     issuesEn,

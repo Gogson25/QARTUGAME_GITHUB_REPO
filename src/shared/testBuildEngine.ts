@@ -1,5 +1,5 @@
 import type { TestBuildConfig, TranslationEntry } from './types.js';
-import { parseLocres, writeLocresCompactV1 } from './parsers/locresParser.js';
+import { parseLocres, writeLocresOptimizedV3 } from './parsers/locresParser.js';
 
 export interface TestBuildPlan {
   totalEntries: number;
@@ -161,7 +161,7 @@ export function compilePatchPayloadBytes(
   targetLang = 'ka',
 ): { fileName: string; bytes: Uint8Array } {
   if (format === 'locres') {
-    const bin = writeLocresCompactV1(
+    const bin = writeLocresOptimizedV3(
       entries.map((e) => ({
         namespace: e.namespace ?? '',
         key: e.sourceKey,
