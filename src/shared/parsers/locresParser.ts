@@ -501,3 +501,122 @@ export function writeLocresOptimizedV3(entries: LocresEntry[]): Uint8Array {
 
   return out.toUint8Array();
 }
+
+export interface LocresRoundTripResult {
+  ok: boolean;
+  version: number;
+  reopenedCount: number;
+  expectedCount: number;
+  missingKeys: string[];
+  mismatchedValues: string[];
+  error?: string;
+}
+
+/**
+ * Reopens a compiled .locres binary with parseLocres and verifies every expected (namespace, key)
+ * pair and Georgian value survived serialization intact without dropping duplicate-value keys.
+ */
+export function verifyLocresRoundTrip(
+  bytes: Uint8Array,
+  expectedEntries: LocresEntry[],
+): LocresRoundTripResult {
+  const dedupedExpected = deduplicateLocresEntries(expectedEntries);
+  try {
+    const reopened = parseLocres(bytes);
+    const byId = new Map<string, LocresEntry>();
+    for (const item of reopened.entries) {
+      byId.set(`${item.namespace}\u0000${item.key}`, item);
+    }
+
+    const missingKeys: string[] = [];
+    const mismatchedValues: string[] = [];
+    for (const exp of dedupedExpected) {
+      const id = `${exp.namespace}\u0000${exp.key}`;
+      const actual = byId.get(id);
+      if (!actual) {
+        if (missingKeys.length < 25) missingKeys.push(`${exp.namespace}::${exp.key}`);
+      } else if (actual.value !== exp.value) {
+        if (mismatchedValues.length < 25) mismatchedValues.push(`${exp.namespace}::${exp.key}`);
+      }
+    }
+
+    const ok = missingKeys.length === 0 && mismatchedValues.length === 0;
+    return {
+      ok,
+      version: reopened.version,
+      reopenedCount: reopened.entries.length,
+      expectedCount: dedupedExpected.length,
+      missingKeys,
+      mismatchedValues,
+      error: ok
+        ? undefined
+        : missingKeys.length > 0
+          ? `Round-trip check failed: ${missingKeys.length} key(s) missing after reopening .locres.`
+          : `Round-trip check failed: ${mismatchedValues.length} value(s) changed after reopening .locres.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      version: -1,
+      reopenedCount: 0,
+      expectedCount: dedupedExpected.length,
+      missingKeys: [],
+      mismatchedValues: [],
+      error: err instanceof Error ? err.message : 'Unable to reopen compiled .locres binary.',
+    };
+  }
+}
+
+/**
+ * Uses a culture's original game .locres as the structural source: preserves all original
+ * namespaces, keys, sourceStringHash values, and unrelated entries while overlaying matching
+ * translations by exact (namespace, key) identity (never merging distinct keys with same text).
+ */
+export function mergeTranslationsIntoSourceLocres(
+  sourceBytes: Uint8Array,
+  translations: LocresEntry[],
+): { entries: LocresEntry[]; matchedCount: number; preservedOriginalCount: number; sourceVersion: number } {
+  const sourceFile = parseLocres(sourceBytes);
+  const trById = new Map<string, LocresEntry>();
+  for (const t of translations) {
+    const ns = t.namespace === 'Default' ? '' : (t.namespace ?? '');
+    const id = `${ns}\u0000${t.key}`;
+    const prev = trById.get(id);
+    if (!prev || (GEORGIAN_CHAR_RE.test(t.value) && !GEORGIAN_CHAR_RE.test(prev.value))) {
+      trById.set(id, { ...t, namespace: ns });
+    }
+  }
+
+  let matchedCount = 0;
+  let preservedOriginalCount = 0;
+  const merged: LocresEntry[] = sourceFile.entries.map((orig) => {
+    const ns = orig.namespace ?? '';
+    const id = `${ns}\u0000${orig.key}`;
+    const tr = trById.get(id);
+    if (tr && tr.value.trim().length > 0 && tr.value !== orig.value) {
+      matchedCount += 1;
+      return {
+        namespace: ns,
+        key: orig.key,
+        sourceStringHash: orig.sourceStringHash || tr.sourceStringHash || 0,
+        sourceText: orig.sourceText ?? tr.sourceText ?? orig.value,
+        value: tr.value,
+      };
+    }
+    preservedOriginalCount += 1;
+    return {
+      namespace: ns,
+      key: orig.key,
+      sourceStringHash: orig.sourceStringHash || 0,
+      sourceText: orig.sourceText ?? orig.value,
+      value: orig.value,
+    };
+  });
+
+  return {
+    entries: merged,
+    matchedCount,
+    preservedOriginalCount,
+    sourceVersion: sourceFile.version,
+  };
+}

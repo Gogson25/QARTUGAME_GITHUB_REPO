@@ -4,16 +4,22 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  DEFAULT_UNREAL_MODS_DIR,
   detectAllSourceCultures,
   detectLocalizationTargetsFromEntries,
   diagnoseLocalizationActivation,
+  inferUnrealRootFromModsPath,
+  previewLocalizationOutputPaths,
   resolveActiveSourceCulture,
+  resolveTargetUeModsDir,
 } from '../src/shared/localizationDiagnostics.js';
 import { ueCityHash64Utf16Uint32 } from '../src/shared/parsers/cityHash64.js';
 import {
+  mergeTranslationsIntoSourceLocres,
   parseLocres,
   ueStrCrc32,
   ueStringHash32,
+  verifyLocresRoundTrip,
   writeLocresCompactV1,
   writeLocresOptimizedV3,
 } from '../src/shared/parsers/locresParser.js';
@@ -23,6 +29,7 @@ import {
   detectUnrealProjectRootFromGameDir,
   discoverSiblingLocalizationCultures,
   executeVerifiedRestore,
+  installBuiltArtifactsIntoModsFolder,
   installBuiltFileIntoGame,
   resolveGameLocalizationInstallPath,
 } from '../electron/services/patchService.js';
@@ -330,3 +337,244 @@ test('8. discoverSiblingLocalizationCultures finds en + ru cultures inside extra
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('9. resolveTargetUeModsDir and inferUnrealRootFromModsPath target exact I Have No Change ~mods path', () => {
+  assert.equal(DEFAULT_UNREAL_MODS_DIR, 'C:\\Games\\I Have No Change\\IHaveNoChange\\Content\\Paks\\~mods');
+  assert.equal(resolveTargetUeModsDir(null), DEFAULT_UNREAL_MODS_DIR);
+
+  const inferred = inferUnrealRootFromModsPath(DEFAULT_UNREAL_MODS_DIR);
+  assert.ok(inferred);
+  assert.equal(inferred.gameRootDir, 'C:\\Games\\I Have No Change');
+  assert.equal(inferred.projectSubfolder, 'IHaveNoChange');
+  assert.equal(inferred.modsDir, DEFAULT_UNREAL_MODS_DIR);
+
+  const inferredFromPaks = inferUnrealRootFromModsPath('C:\\Games\\I Have No Change\\IHaveNoChange\\Content\\Paks');
+  assert.ok(inferredFromPaks);
+  assert.equal(inferredFromPaks.modsDir, DEFAULT_UNREAL_MODS_DIR);
+});
+
+test('10. installBuiltArtifactsIntoModsFolder copies .pak, .utoc, and .ucas directly to ~mods and cleans stale QartuGame files', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-mods-direct-'));
+  try {
+    const gameRoot = path.join(tmpRoot, 'I Have No Change');
+    const modsDir = path.join(gameRoot, 'IHaveNoChange', 'Content', 'Paks', '~mods');
+    const basePakDir = path.join(gameRoot, 'IHaveNoChange', 'Content', 'Paks');
+    const buildDir = path.join(tmpRoot, 'builds', 'b1');
+    const backupsDir = path.join(tmpRoot, 'backups');
+    fs.mkdirSync(basePakDir, { recursive: true });
+    fs.mkdirSync(buildDir, { recursive: true });
+    fs.mkdirSync(backupsDir, { recursive: true });
+
+    // Base pak must remain untouched; ~mods does not exist yet
+    fs.writeFileSync(path.join(basePakDir, 'IHaveNoChange-Windows.pak'), 'BASE');
+
+    // Prepare .pak + companion .utoc + .ucas artifacts
+    const pakFile = path.join(buildDir, 'zzz_QartuGame_TEST_0002_I_Have_No_Change_ka_P.pak');
+    const utocFile = path.join(buildDir, 'zzz_QartuGame_TEST_0002_I_Have_No_Change_ka_P.utoc');
+    const ucasFile = path.join(buildDir, 'zzz_QartuGame_TEST_0002_I_Have_No_Change_ka_P.ucas');
+    fs.writeFileSync(pakFile, 'PAK_DATA_123');
+    fs.writeFileSync(utocFile, 'UTOC_DATA_456');
+    fs.writeFileSync(ucasFile, 'UCAS_DATA_789');
+
+    // First deploy creates ~mods and copies all 3 artifacts
+    const build1: BuildHistoryEntry = {
+      id: 'b1',
+      projectId: 'p1',
+      version: 'test-2',
+      builtAt: new Date().toISOString(),
+      outputPath: pakFile,
+      outputDir: buildDir,
+      sizeBytes: 39,
+      dryRun: false,
+      textCoveragePct: 50,
+      fontCoveragePct: 100,
+      audioCoveragePct: null,
+      status: 'success',
+      filesCreated: [path.basename(pakFile)],
+      warnings: [],
+      outputFormat: 'pak',
+    };
+    const res1 = installBuiltArtifactsIntoModsFolder({
+      projectId: 'p1',
+      build: build1,
+      targetModsDir: modsDir,
+      backupsRoot: backupsDir,
+      gameVersion: 'UE5',
+    });
+    assert.equal(res1.installedModsDir, path.resolve(modsDir));
+    assert.equal(res1.effectiveGameDir, path.resolve(gameRoot));
+    assert.equal(res1.installedFiles.length, 3);
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(pakFile)), 'utf-8'), 'PAK_DATA_123');
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(utocFile)), 'utf-8'), 'UTOC_DATA_456');
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(ucasFile)), 'utf-8'), 'UCAS_DATA_789');
+
+    // Add a third-party mod that must NEVER be touched
+    fs.writeFileSync(path.join(modsDir, 'zzz_Tranzio_keep_P.pak'), 'KEEP_ME');
+
+    // Second deploy replaces stale QartuGame .pak/.utoc/.ucas while preserving base + third-party mods
+    const buildDir2 = path.join(tmpRoot, 'builds', 'b2');
+    fs.mkdirSync(buildDir2, { recursive: true });
+    const pak2 = path.join(buildDir2, 'zzz_QartuGame_TEST_0003_I_Have_No_Change_ka_P.pak');
+    const utoc2 = path.join(buildDir2, 'zzz_QartuGame_TEST_0003_I_Have_No_Change_ka_P.utoc');
+    fs.writeFileSync(pak2, 'PAK_V2');
+    fs.writeFileSync(utoc2, 'UTOC_V2');
+    const build2: BuildHistoryEntry = {
+      ...build1,
+      id: 'b2',
+      outputPath: pak2,
+      outputDir: buildDir2,
+      filesCreated: [path.basename(pak2), path.basename(utoc2)],
+    };
+    const res2 = installBuiltArtifactsIntoModsFolder({
+      projectId: 'p1',
+      build: build2,
+      targetModsDir: modsDir,
+      backupsRoot: backupsDir,
+      gameVersion: 'UE5',
+    });
+
+    assert.equal(fs.existsSync(path.join(modsDir, path.basename(pakFile))), false);
+    assert.equal(fs.existsSync(path.join(modsDir, path.basename(utocFile))), false);
+    assert.equal(fs.existsSync(path.join(modsDir, path.basename(ucasFile))), false);
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(pak2)), 'utf-8'), 'PAK_V2');
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(utoc2)), 'utf-8'), 'UTOC_V2');
+    assert.equal(fs.readFileSync(path.join(modsDir, 'zzz_Tranzio_keep_P.pak'), 'utf-8'), 'KEEP_ME');
+    assert.equal(fs.readFileSync(path.join(basePakDir, 'IHaveNoChange-Windows.pak'), 'utf-8'), 'BASE');
+
+    // Verified SHA-256 restore removes build2 and restores build1's .pak/.utoc/.ucas
+    const restored = executeVerifiedRestore({
+      gameDir: res2.effectiveGameDir,
+      backupsRoot: backupsDir,
+      restorePoint: res2.restorePoint,
+    });
+    assert.equal(restored.filesRemoved, 2);
+    assert.equal(restored.filesRestored, 3);
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(pakFile)), 'utf-8'), 'PAK_DATA_123');
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(utocFile)), 'utf-8'), 'UTOC_DATA_456');
+    assert.equal(fs.readFileSync(path.join(modsDir, path.basename(ucasFile)), 'utf-8'), 'UCAS_DATA_789');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('11. mergeTranslationsIntoSourceLocres preserves unrelated keys, duplicate text with distinct keys, and per-culture hashes', () => {
+  const originalEn = writeLocresOptimizedV3([
+    { namespace: '', key: 'BTN_PLAY', sourceStringHash: 0x11111111, sourceText: 'Start', value: 'Start' },
+    { namespace: '', key: 'BTN_RESUME', sourceStringHash: 0x22222222, sourceText: 'Start', value: 'Start' },
+    { namespace: 'System', key: 'UNRELATED_KEY', sourceStringHash: 0x33333333, sourceText: 'Keep me', value: 'Keep me' },
+  ]);
+
+  const merged = mergeTranslationsIntoSourceLocres(originalEn, [
+    { namespace: '', key: 'BTN_PLAY', sourceStringHash: 0, value: 'დაწყება', sourceText: 'Start' },
+    { namespace: '', key: 'BTN_RESUME', sourceStringHash: 0, value: 'გაგრძელება', sourceText: 'Start' },
+  ]);
+
+  assert.equal(merged.matchedCount, 2);
+  assert.equal(merged.preservedOriginalCount, 1);
+
+  const mergedBytes = writeLocresOptimizedV3(merged.entries);
+  const parsed = parseLocres(mergedBytes);
+  assert.equal(parsed.entries.length, 3);
+  assert.equal(parsed.entries.find((e) => e.key === 'BTN_PLAY')?.value, 'დაწყება');
+  assert.equal(parsed.entries.find((e) => e.key === 'BTN_PLAY')?.sourceStringHash, 0x11111111);
+  assert.equal(parsed.entries.find((e) => e.key === 'BTN_RESUME')?.value, 'გაგრძელება');
+  assert.equal(parsed.entries.find((e) => e.key === 'BTN_RESUME')?.sourceStringHash, 0x22222222);
+  assert.equal(parsed.entries.find((e) => e.key === 'UNRELATED_KEY')?.value, 'Keep me');
+  assert.equal(parsed.entries.find((e) => e.key === 'UNRELATED_KEY')?.sourceStringHash, 0x33333333);
+});
+
+test('12. verifyLocresRoundTrip passes on valid v3 output and catches altered or missing keys', () => {
+  const bytes = writeLocresOptimizedV3([
+    { namespace: '', key: 'A', sourceStringHash: 0, sourceText: 'Play', value: 'თამაში' },
+    { namespace: 'Menu', key: 'B', sourceStringHash: 0, sourceText: 'Settings', value: 'პარამეტრები' },
+  ]);
+
+  const okRes = verifyLocresRoundTrip(bytes, [
+    { namespace: '', key: 'A', sourceStringHash: 0, value: 'თამაში' },
+    { namespace: 'Menu', key: 'B', sourceStringHash: 0, value: 'პარამეტრები' },
+  ]);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.reopenedCount, 2);
+  assert.equal(okRes.missingKeys.length, 0);
+  assert.equal(okRes.mismatchedValues.length, 0);
+
+  const badRes = verifyLocresRoundTrip(bytes, [
+    { namespace: '', key: 'A', sourceStringHash: 0, value: 'სხვა ტექსტი' },
+    { namespace: 'Menu', key: 'MISSING', sourceStringHash: 0, value: 'არ არსებობს' },
+  ]);
+  assert.equal(badRes.ok, false);
+  assert.equal(badRes.missingKeys.length, 1);
+  assert.equal(badRes.mismatchedValues.length, 1);
+});
+
+test('13. selected_cultures, missing .locmeta, previewLocalizationOutputPaths, and 8-step verificationChecks stay honest about runtime status', () => {
+  const paths = previewLocalizationOutputPaths({
+    projectRoot: 'IHaveNoChange',
+    targetName: 'Game',
+    fileName: 'Game.locres',
+    targetCulture: 'ka',
+    strategy: 'selected_cultures',
+    overrideCultures: ['en', 'ru'],
+  });
+  assert.deepEqual(paths, [
+    'IHaveNoChange/Content/Localization/Game/en/Game.locres',
+    'IHaveNoChange/Content/Localization/Game/ru/Game.locres',
+  ]);
+
+  const diag = diagnoseLocalizationActivation({
+    targetCulture: 'ka',
+    locresBytesWritten: 4096,
+    locresEntriesWritten: 50,
+    georgianEntriesCount: 50,
+    pakMountPoint: '../../../',
+    pakPath: 'zzz_QartuGame_TEST_0001_Game_ka_P.pak',
+    projectRootPrefix: 'IHaveNoChange',
+    localizationTargetName: 'Game',
+    cultureActivationStrategy: 'selected_cultures',
+    overrideCulture: 'en, ru',
+    hasLocmeta: false,
+    roundTripValidated: true,
+    pakVerification: {
+      reopened: true,
+      pakPath: 'zzz_QartuGame_TEST_0001_Game_ka_P.pak',
+      mountPoint: '../../../',
+      pakVersion: 'V11',
+      entryCount: 2,
+      locresPaths: paths,
+      fontPaths: [],
+      duplicatePaths: [],
+      unexpectedRoots: [],
+      missingExpectedPaths: [],
+    },
+    inGameVerified: false,
+  });
+
+  assert.equal(diag.verificationChecks?.length, 8);
+  const runtimeCheck = diag.verificationChecks?.find((c) => c.id === 'runtime_verified');
+  assert.equal(runtimeCheck?.status, 'pending');
+  assert.equal(diag.inGameVerified, false);
+  assert.ok(diag.issuesEn.some((m) => m.includes('.locmeta')));
+});
+
+test('14. GitHub Actions workflow uses Node 24 actions and package.json declares electron/electron-builder explicitly', () => {
+  const workflowPath = path.resolve('.github/workflows/build-windows.yml');
+  const workflow = fs.readFileSync(workflowPath, 'utf-8');
+  assert.ok(workflow.includes('actions/checkout@v7'));
+  assert.ok(workflow.includes('actions/setup-node@v5'));
+  assert.ok(workflow.includes('actions/setup-dotnet@v6'));
+  assert.ok(workflow.includes('actions/upload-artifact@v7'));
+  assert.ok(workflow.includes('softprops/action-gh-release@v3'));
+  assert.equal(workflow.includes('actions/checkout@v4'), false);
+  assert.equal(workflow.includes('actions/setup-dotnet@v4'), false);
+  assert.equal(workflow.includes('actions/upload-artifact@v4'), false);
+  assert.equal(workflow.includes('softprops/action-gh-release@v2'), false);
+  assert.equal(workflow.includes('npm install --save-dev'), false);
+  assert.ok(workflow.includes('npm ci --no-audit --no-fund'));
+
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf-8')) as {
+    devDependencies?: Record<string, string>;
+  };
+  assert.ok(pkg.devDependencies?.electron, 'electron must be declared in package.json devDependencies');
+  assert.ok(pkg.devDependencies?.['electron-builder'], 'electron-builder must be declared in package.json devDependencies');
+});
+

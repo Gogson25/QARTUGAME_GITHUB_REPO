@@ -125,7 +125,8 @@ import {
   buildRealPatchToDisk,
   createTestBuildToDisk,
   executeVerifiedRestore,
-  installBuiltFileIntoGame,
+  installBuiltArtifactsIntoModsFolder,
+  resolveEffectiveUnrealGameRoot,
   resolveGameLocalizationInstallPath,
   verifyActiveRestorePointInstalled,
 } from './services/patchService.js';
@@ -692,7 +693,8 @@ function registerIpcHandlers() {
     dryRun: boolean;
     options?: {
       deployToGame?: boolean;
-      cultureActivationStrategy?: 'override_all' | 'override_existing' | 'both' | 'new_culture';
+      targetModsDir?: string;
+      cultureActivationStrategy?: 'override_all' | 'override_existing' | 'selected_cultures' | 'both' | 'new_culture';
       overrideCulture?: string;
     };
   }): Promise<BuildHistoryEntry> => {
@@ -702,6 +704,7 @@ function registerIpcHandlers() {
     const userFonts = db.getUserFonts(params.projectId);
     const strategy = params.options?.cultureActivationStrategy;
     const overrideCulture = params.options?.overrideCulture;
+    const targetModsDir = params.options?.targetModsDir?.trim() || undefined;
 
     let build: BuildHistoryEntry;
     if (params.format === 'pak') {
@@ -718,6 +721,7 @@ function registerIpcHandlers() {
         spawnEnv,
         dataDir,
         gameDir: project?.gameDir,
+        targetModsDir,
         fonts: projectFonts,
         db,
         project,
@@ -773,7 +777,8 @@ function registerIpcHandlers() {
         options && typeof options === 'object'
           ? (options as {
               deployToGame?: boolean;
-              cultureActivationStrategy?: 'override_all' | 'override_existing' | 'both' | 'new_culture';
+              targetModsDir?: string;
+              cultureActivationStrategy?: 'override_all' | 'override_existing' | 'selected_cultures' | 'both' | 'new_culture';
               overrideCulture?: string;
             })
           : undefined;
@@ -799,7 +804,8 @@ function registerIpcHandlers() {
       entries: TranslationEntry[];
       format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
       options?: {
-        cultureActivationStrategy?: 'override_all' | 'override_existing' | 'both' | 'new_culture';
+        targetModsDir?: string;
+        cultureActivationStrategy?: 'override_all' | 'override_existing' | 'selected_cultures' | 'both' | 'new_culture';
         overrideCulture?: string;
       };
     };
@@ -809,13 +815,18 @@ function registerIpcHandlers() {
       p.format === 'locres' || p.format === 'po' || p.format === 'csv' || p.format === 'json' || p.format === 'pak'
         ? p.format
         : 'pak';
+    const explicitModsDir =
+      p.options?.targetModsDir?.trim() ||
+      (validFormat === 'pak' && project?.patchInstallPath?.trim() && /~mods|paks/i.test(project.patchInstallPath)
+        ? project.patchInstallPath.trim()
+        : undefined);
 
     const build = await executeMainBuild({
       projectId: p.projectId,
       entries: validEntries,
       format: validFormat,
       dryRun: false,
-      options: { ...p.options, deployToGame: true },
+      options: { ...p.options, targetModsDir: explicitModsDir, deployToGame: true },
     });
 
     let installed = false;
@@ -837,13 +848,13 @@ function registerIpcHandlers() {
           : (diag?.overrideCulture || project.targetLanguage || 'ka').split(/[,;\s]+/)[0] || 'en';
       const targetSubdir = resolveGameLocalizationInstallPath(
         project.gameDir,
-        validFormat === 'pak' ? undefined : project.patchInstallPath,
+        explicitModsDir || (validFormat === 'pak' ? undefined : project.patchInstallPath),
         validFormat,
         activeCulture,
         diag?.localizationTargetName || 'Game',
       );
-      if (!targetSubdir) {
-        error = 'Verified patch install path is not configured for this project. Select the game folder first.';
+      if (!explicitModsDir && !targetSubdir) {
+        error = 'Verified patch install path is not configured for this project. Set the ~mods folder first.';
       } else {
         try {
           const bkp = createProjectBackup({
@@ -851,20 +862,24 @@ function registerIpcHandlers() {
             projectBackupsRoot,
             projectId: project.id,
             trigger: 'pre_patch_install',
-            notes: `Auto backup before deploying ${build.outputFormat.toUpperCase()} build into game folder`,
+            notes: `Auto backup before deploying ${build.outputFormat.toUpperCase()} build into ~mods folder`,
           });
           backupCreated = bkp.backup;
-          restorePoint = installBuiltFileIntoGame({
+          const deployed = installBuiltArtifactsIntoModsFolder({
             projectId: project.id,
             build,
-            gameDir: project.gameDir,
+            gameDir: resolveEffectiveUnrealGameRoot(project.gameDir, explicitModsDir),
             targetSubdir,
+            targetModsDir: explicitModsDir,
             backupsRoot: backupsDir,
             gameVersion: project.engineVersion,
           });
+          restorePoint = deployed.restorePoint;
           db.saveRestorePoint(restorePoint);
           installed = true;
           build.installedToGame = true;
+          build.installedModsDir = deployed.installedModsDir;
+          build.installedFiles = deployed.installedFiles;
         } catch (err) {
           error = err instanceof Error ? err.message : 'Game folder deployment failed.';
         }
@@ -891,6 +906,12 @@ function registerIpcHandlers() {
     const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
     const projectFonts = db.getFonts(p.projectId);
 
+    const explicitModsDir =
+      p.config.targetModsDir?.trim() ||
+      (p.config.format === 'pak' && project?.patchInstallPath?.trim() && /~mods|paks/i.test(project.patchInstallPath)
+        ? project.patchInstallPath.trim()
+        : undefined);
+
     const build = await createTestBuildToDisk({
       projectId: p.projectId,
       projectName: project?.name ?? 'Game',
@@ -903,6 +924,7 @@ function registerIpcHandlers() {
       spawnEnv,
       dataDir,
       gameDir: project?.gameDir,
+      targetModsDir: explicitModsDir,
       fonts: projectFonts,
       db,
       project,
@@ -941,12 +963,12 @@ function registerIpcHandlers() {
             : (diag?.overrideCulture || project.targetLanguage || 'ka').split(/[,;\s]+/)[0] || 'en';
         const targetSubdir = resolveGameLocalizationInstallPath(
           project.gameDir,
-          build.outputFormat === 'pak' ? undefined : project.patchInstallPath,
+          explicitModsDir || (build.outputFormat === 'pak' ? undefined : project.patchInstallPath),
           build.outputFormat,
           activeCulture,
           diag?.localizationTargetName || 'Game',
         );
-        if (!targetSubdir) {
+        if (!explicitModsDir && !targetSubdir) {
           error = 'Verified patch install path is not configured for this project.';
         } else {
           try {
@@ -958,17 +980,21 @@ function registerIpcHandlers() {
               notes: `Auto backup before deploying Test Build #${build.testBuildNumber}`,
             });
             backupCreated = bkp.backup;
-            restorePoint = installBuiltFileIntoGame({
+            const deployed = installBuiltArtifactsIntoModsFolder({
               projectId: project.id,
               build,
-              gameDir: project.gameDir,
+              gameDir: resolveEffectiveUnrealGameRoot(project.gameDir, explicitModsDir),
               targetSubdir,
+              targetModsDir: explicitModsDir,
               backupsRoot: backupsDir,
               gameVersion: project.engineVersion,
             });
+            restorePoint = deployed.restorePoint;
             db.saveRestorePoint(restorePoint);
             installed = true;
             build.installedToGame = true;
+            build.installedModsDir = deployed.installedModsDir;
+            build.installedFiles = deployed.installedFiles;
           } catch (err) {
             error = err instanceof Error ? err.message : 'Test build deployment failed.';
           }
@@ -1013,15 +1039,17 @@ function registerIpcHandlers() {
     }
 
     const restorePoints = db.getRestorePoints(project.id);
-    const patchActive = verifyActiveRestorePointInstalled(project.gameDir, restorePoints);
+    const effectiveGameRoot =
+      resolveEffectiveUnrealGameRoot(project.gameDir, project.patchInstallPath) || project.gameDir;
+    const patchActive = verifyActiveRestorePointInstalled(effectiveGameRoot, restorePoints);
 
     let exePath = p.executablePath || project.launchExecutablePath;
-    if (!exePath && project.gameDir) {
-      const detected = detectGameExecutables(project.gameDir);
+    if (!exePath && effectiveGameRoot) {
+      const detected = detectGameExecutables(effectiveGameRoot);
       exePath = detected.find((c) => c.recommended)?.filePath ?? detected[0]?.filePath;
     }
-    if (!exePath && project.gameDir && project.executable) {
-      exePath = path.join(project.gameDir, project.executable);
+    if (!exePath && effectiveGameRoot && project.executable) {
+      exePath = path.join(effectiveGameRoot, project.executable);
     }
     if (!exePath) {
       return {
@@ -1063,26 +1091,39 @@ function registerIpcHandlers() {
       diag?.cultureActivationStrategy === 'new_culture'
         ? project.targetLanguage || 'ka'
         : diag?.overrideCulture || project.targetLanguage || 'ka';
+    const explicitModsDir =
+      build.installedModsDir?.trim() ||
+      (build.outputFormat === 'pak' && project.patchInstallPath?.trim() && /~mods|paks/i.test(project.patchInstallPath)
+        ? project.patchInstallPath.trim()
+        : undefined);
     const targetSubdir = resolveGameLocalizationInstallPath(
       project.gameDir,
-      build.outputFormat === 'pak' ? undefined : project.patchInstallPath,
+      explicitModsDir || (build.outputFormat === 'pak' ? undefined : project.patchInstallPath),
       build.outputFormat,
       activeCulture,
       diag?.localizationTargetName || 'Game',
     );
-    if (!targetSubdir) {
+    if (!explicitModsDir && !targetSubdir) {
       return { installed: false, error: 'Verified patch install path is not configured for this project.' };
     }
     try {
-      const rp = installBuiltFileIntoGame({
+      const deployed = installBuiltArtifactsIntoModsFolder({
         projectId: id,
         build,
-        gameDir: project.gameDir,
+        gameDir: resolveEffectiveUnrealGameRoot(project.gameDir, explicitModsDir),
         targetSubdir,
+        targetModsDir: explicitModsDir,
         backupsRoot: backupsDir,
         gameVersion: project.engineVersion,
       });
+      const rp = deployed.restorePoint;
       db.saveRestorePoint(rp);
+      db.saveBuild({
+        ...build,
+        installedToGame: true,
+        installedModsDir: deployed.installedModsDir,
+        installedFiles: deployed.installedFiles,
+      });
       return { installed: true, restorePoint: rp };
     } catch (err) {
       return { installed: false, error: err instanceof Error ? err.message : 'Installation failed.' };
@@ -1098,8 +1139,12 @@ function registerIpcHandlers() {
       return { restored: false, filesRemoved: 0, filesRestored: 0, error: 'Project or restore point not found.' };
     }
     try {
+      const linkedBuild = db.getBuildById(rp.buildId);
+      const effectiveGameDir =
+        resolveEffectiveUnrealGameRoot(project.gameDir, linkedBuild?.installedModsDir || project.patchInstallPath) ||
+        project.gameDir;
       const result = executeVerifiedRestore({
-        gameDir: project.gameDir,
+        gameDir: effectiveGameDir,
         backupsRoot: backupsDir,
         restorePoint: rp,
       });

@@ -999,14 +999,24 @@ internal static class Program
             var (asset, ver, _) = TryLoadUAsset(path);
             if (asset is null) continue;
 
-            // Record widget/UI/menu/subtitle import references to font assets
+            // Record widget/UI/menu/settings/subtitle import references to font assets
             bool isUiCandidate = relPath.Contains("/ui/", StringComparison.OrdinalIgnoreCase)
                 || relPath.Contains("/hud/", StringComparison.OrdinalIgnoreCase)
                 || relPath.Contains("/menu", StringComparison.OrdinalIgnoreCase)
                 || relPath.Contains("widget", StringComparison.OrdinalIgnoreCase)
                 || relPath.Contains("wbp_", StringComparison.OrdinalIgnoreCase)
                 || relPath.Contains("subtitle", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("dialogue", StringComparison.OrdinalIgnoreCase);
+                || relPath.Contains("dialogue", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("setting", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("option", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("pause", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("inventory", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("modal", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("popup", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("loading", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("commonui", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("style", StringComparison.OrdinalIgnoreCase)
+                || relPath.Contains("notif", StringComparison.OrdinalIgnoreCase);
 
             if (isUiCandidate)
             {
@@ -1182,7 +1192,16 @@ internal static class Program
                     string lower = vPath.ToLowerInvariant();
                     bool isDirectFontFile = lower.EndsWith(".ttf") || lower.EndsWith(".otf") || lower.EndsWith(".ufont");
                     bool isFontUassetHint = lower.EndsWith(".uasset")
-                        && (lower.Contains("/fonts/") || lower.Contains("/font/") || lower.Contains("fontface") || lower.Contains("_font"));
+                        && (lower.Contains("/fonts/")
+                            || lower.Contains("/font/")
+                            || lower.Contains("fontface")
+                            || lower.Contains("_font")
+                            || lower.Contains("typeface")
+                            || lower.Contains("compositefont")
+                            || lower.Contains("slate")
+                            || lower.Contains("commonui")
+                            || lower.Contains("textstyle")
+                            || lower.Contains("fontstyle"));
 
                     if (!isDirectFontFile && !isFontUassetHint) continue;
 
@@ -1320,7 +1339,7 @@ internal static class Program
                     int uiScanned = 0;
                     foreach (var kv in provider.Files)
                     {
-                        if (uiScanned >= 600) break;
+                        if (uiScanned >= 5000) break;
                         string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
                         string lower = vPath.ToLowerInvariant();
                         if (!lower.EndsWith(".uasset")) continue;
@@ -1330,7 +1349,17 @@ internal static class Program
                             || lower.Contains("widget")
                             || lower.Contains("wbp_")
                             || lower.Contains("subtitle")
-                            || lower.Contains("dialogue");
+                            || lower.Contains("dialogue")
+                            || lower.Contains("setting")
+                            || lower.Contains("option")
+                            || lower.Contains("pause")
+                            || lower.Contains("inventory")
+                            || lower.Contains("modal")
+                            || lower.Contains("popup")
+                            || lower.Contains("loading")
+                            || lower.Contains("commonui")
+                            || lower.Contains("style")
+                            || lower.Contains("notif");
                         if (!isUiWidget) continue;
                         uiScanned++;
 

@@ -25,7 +25,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -33,18 +33,22 @@ jobs:
           node-version: 22
 
       - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
       - name: Build QartuUeHelper (CUE4Parse + UAssetAPI)
         run: dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Install Electron desktop packaging tools
-        run: npm install --save-dev --no-audit --no-fund electron electron-builder
+      - name: Install dependencies (reproducible via package-lock.json)
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci --no-audit --no-fund
+          } else {
+            Write-Warning "package-lock.json is not committed yet; falling back to npm install. Commit package-lock.json for strict reproducible CI installs."
+            npm install --no-audit --no-fund
+          }
 
       - name: Run type checks, lint & automated tests
         shell: pwsh
@@ -104,7 +108,7 @@ jobs:
           "version=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Upload Windows Installer & Updater Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: QartuGame-Windows-x64
           path: |
@@ -117,7 +121,7 @@ jobs:
 
       - name: Publish GitHub Release Assets
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == 'true')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

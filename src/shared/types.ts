@@ -512,7 +512,18 @@ export type GameFontWorkflowStatus =
 
 export type GameFontCompatibilityStatus = 'full' | 'partial' | 'unsupported' | 'manual_inspection';
 
-export type FontReferenceCategory = 'ui' | 'menu' | 'subtitle' | 'dialogue' | 'hud' | 'unknown';
+export type FontReferenceCategory =
+  | 'ui'
+  | 'menu'
+  | 'settings'
+  | 'pause'
+  | 'inventory'
+  | 'subtitle'
+  | 'dialogue'
+  | 'hud'
+  | 'loading'
+  | 'notification'
+  | 'unknown';
 
 export interface CompositeSubTypefaceInfo {
   name: string;
@@ -594,7 +605,43 @@ export interface FontBuildManifestEntry {
   warning?: string;
 }
 
-export type CultureActivationStrategy = 'override_all' | 'override_existing' | 'both' | 'new_culture';
+export type CultureActivationStrategy =
+  | 'override_all'
+  | 'override_existing'
+  | 'selected_cultures'
+  | 'both'
+  | 'new_culture';
+
+export interface LocalizationVerificationCheck {
+  id:
+    | 'pak_built'
+    | 'locres_present'
+    | 'virtual_paths_match'
+    | 'mount_priority_ok'
+    | 'target_match'
+    | 'culture_match'
+    | 'locres_keys_roundtrip'
+    | 'runtime_verified';
+  labelKa: string;
+  labelEn: string;
+  status: 'pass' | 'warning' | 'fail' | 'pending';
+  detailKa?: string;
+  detailEn?: string;
+}
+
+export interface PakIndexVerificationReport {
+  reopened: boolean;
+  pakPath: string;
+  mountPoint?: string;
+  pakVersion?: string;
+  entryCount: number;
+  locresPaths: string[];
+  fontPaths: string[];
+  duplicatePaths: string[];
+  unexpectedRoots: string[];
+  missingExpectedPaths: string[];
+  error?: string;
+}
 
 export interface LocalizationActivationReport {
   status: 'validated' | 'warning' | 'not_loaded' | 'unsupported' | 'failed';
@@ -602,6 +649,8 @@ export interface LocalizationActivationReport {
   expectedLocresPath: string;
   stagedLocresPaths?: string[];
   localizationTargetName?: string;
+  detectedCultures?: string[];
+  hasLocmeta?: boolean;
   pakMountPoint: string;
   pakPatchPrioritySuffix: boolean;
   pakVersion?: string;
@@ -612,6 +661,12 @@ export interface LocalizationActivationReport {
   projectRootPrefix: string;
   cultureActivationStrategy: CultureActivationStrategy;
   overrideCulture?: string;
+  roundTripValidated?: boolean;
+  roundTripError?: string;
+  pakVerification?: PakIndexVerificationReport;
+  verificationChecks?: LocalizationVerificationCheck[];
+  inGameVerified?: boolean;
+  runtimeLogHints?: string[];
   iniConfigHints: string[];
   issuesKa: string[];
   issuesEn: string[];
@@ -623,9 +678,13 @@ export interface FontRenderingReport {
   needsReplacementCount: number;
   replacedCount: number;
   validatedRebuiltCount: number;
+  integratedCount?: number;
+  remainingOriginalCount?: number;
   unsupportedCount: number;
   offlineAtlasCount: number;
   fontCoveragePct: number | null;
+  unreplacedFontNames?: string[];
+  uncoveredScreens?: string[];
   warningsKa: string[];
   warningsEn: string[];
 }
@@ -1273,6 +1332,8 @@ export interface BuildHistoryEntry {
   errorSkippedCount?: number;
   validationPassed?: boolean;
   installedToGame?: boolean;
+  installedModsDir?: string;
+  installedFiles?: string[];
   fontReplacements?: FontBuildManifestEntry[];
   localizationDiagnosis?: LocalizationActivationReport;
   fontDiagnosis?: FontRenderingReport;
@@ -1280,6 +1341,7 @@ export interface BuildHistoryEntry {
 
 export interface BuildPatchOptions {
   deployToGame?: boolean;
+  targetModsDir?: string;
   cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
 }
@@ -1290,6 +1352,7 @@ export interface TestBuildConfig {
   includeAiDrafts: boolean;
   includeNeedsReview: boolean;
   deployToGame?: boolean;
+  targetModsDir?: string;
   workflowStage?: WorkflowStage;
   cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;

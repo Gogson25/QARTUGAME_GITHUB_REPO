@@ -28,10 +28,14 @@ import type {
 import {
   computeFontCompatibility,
   computeFontCoveragePct,
+  DEFAULT_UNREAL_MODS_DIR,
   detectAllSourceCultures,
   detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
+  parseCultureList,
+  previewLocalizationOutputPaths,
+  resolveTargetUeModsDir,
 } from '../shared/localizationDiagnostics';
 import { writeLocresOptimizedV3 } from '../shared/parsers/locresParser';
 import { exportTranslationsToCsv, exportTranslationsToPo, triggerFileDownload } from '../shared/fileFormats';
@@ -107,6 +111,7 @@ export function BuildTestView({
   );
   const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_all');
   const [overrideCulture, setOverrideCulture] = useState<string>('en');
+  const [targetModsDir, setTargetModsDir] = useState<string>(() => resolveTargetUeModsDir(project));
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -122,6 +127,7 @@ export function BuildTestView({
     }
     const detectedAll = detectAllSourceCultures(entries, project.targetLanguage || 'ka', 'en');
     setOverrideCulture(detectedAll.join(', '));
+    setTargetModsDir(resolveTargetUeModsDir(project));
     setSelectedExe(project.launchExecutablePath || '');
     if (isDesktop && window.qartuAPI?.detectGameExecutables && project.gameDir) {
       void window.qartuAPI
@@ -215,11 +221,21 @@ export function BuildTestView({
       userFonts,
       dryRun: true,
     });
+  const resolvedModsTarget = targetModsDir.trim() || resolveTargetUeModsDir(project);
   const canBuildInGameFolder =
     isDesktop &&
     !project.antiCheatDetected &&
     Boolean(window.qartuAPI?.buildAndInstallPatch) &&
-    (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && (format === 'pak' || format === 'locres')));
+    (Boolean(resolvedModsTarget) || Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && (format === 'pak' || format === 'locres')));
+
+  const handleBrowseModsDir = async () => {
+    if (!isDesktop || !window.qartuAPI?.selectOutputDirectory) return;
+    const chosen = await window.qartuAPI.selectOutputDirectory();
+    if (chosen) {
+      setTargetModsDir(chosen);
+      onUpdateProject?.(project.id, { patchInstallPath: chosen });
+    }
+  };
 
   const buildFileInBrowser = (dryRun: boolean) => {
     const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -351,6 +367,7 @@ export function BuildTestView({
     try {
       if (isDesktop && window.qartuAPI) {
         const entry = await window.qartuAPI.buildPatch(project.id, entries, format, dryRun, {
+          targetModsDir: resolvedModsTarget,
           cultureActivationStrategy: cultureStrategy,
           overrideCulture: overrideCulture.trim() || 'en',
         });
@@ -388,28 +405,35 @@ export function BuildTestView({
     setConfirmBuildInGame(false);
     setBuildMsg(null);
     try {
+      const targetDir = resolvedModsTarget;
+      onUpdateProject?.(project.id, { patchInstallPath: targetDir });
       const res = await window.qartuAPI.buildAndInstallPatch({
         projectId: project.id,
         entries,
         format,
         options: {
           deployToGame: true,
+          targetModsDir: targetDir,
           cultureActivationStrategy: cultureStrategy,
           overrideCulture: overrideCulture.trim() || 'en',
         },
       });
       onRecordBuild(res.build, res.restorePoint, res.backupCreated);
       if (res.installed) {
-        const destPaths = res.build.localizationDiagnosis?.stagedLocresPaths?.join(', ') || res.build.outputPath;
+        const copiedList =
+          res.build.installedFiles && res.build.installedFiles.length > 0
+            ? res.build.installedFiles.map((f) => f.split(/[\\/]/).pop() || f).join(', ')
+            : res.build.filesCreated.join(', ');
+        const destDir = res.build.installedModsDir || targetDir;
         setBuildMsg(
           isKa
-            ? `პაჩი აიგო და დაყენდა თამაშის საქაღალდეში SHA-256 აღდგენის წერტილით (${destPaths}).`
-            : `Patch built & installed into game folder with SHA-256 restore point (${destPaths}).`,
+            ? `პაჩი აიგო და დაკოპირდა (${copiedList}) → ${destDir} (SHA-256 აღდგენის წერტილით).`
+            : `Built & copied (${copiedList}) → ${destDir} with SHA-256 restore point.`,
         );
       } else {
         setBuildMsg(
           res.error ??
-            (isKa ? 'პაჩი აიგო, მაგრამ თამაშის საქაღალდეში ვერ ჩაიწერა.' : 'Built patch, but deployment to game folder failed.'),
+            (isKa ? 'პაჩი აიგო, მაგრამ ~mods საქაღალდეში ვერ ჩაიწერა.' : 'Built patch, but deployment to ~mods folder failed.'),
         );
       }
     } catch (err) {
@@ -699,6 +723,9 @@ export function BuildTestView({
               <option value="override_all">
                 {isKa ? `ყველა არსებული ენის ჩანაცვლება (${overrideCulture || 'en'}) — რეკომენდებული` : `Override All Game Cultures (${overrideCulture || 'en'}) — Recommended`}
               </option>
+              <option value="selected_cultures">
+                {isKa ? `არჩეული კულტურები (${overrideCulture || 'en'})` : `Select Culture Slots (${overrideCulture || 'en'})`}
+              </option>
               <option value="override_existing">
                 {isKa ? `ერთი ენის ჩანაცვლება (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})` : `Override Single Culture (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})`}
               </option>
@@ -725,6 +752,91 @@ export function BuildTestView({
               />
             </div>
           )}
+        </div>
+
+        {/* Live Pre-Build Output Path Preview */}
+        {(() => {
+          const previewPaths = previewLocalizationOutputPaths({
+            projectRoot:
+              primaryDetectedTarget && primaryDetectedTarget.projectRoot !== 'Engine'
+                ? primaryDetectedTarget.projectRoot
+                : liveLocalizationDiag.projectRootPrefix || 'Game',
+            targetName: primaryDetectedTarget?.targetName || 'Game',
+            fileName: primaryDetectedTarget?.fileName || 'Game.locres',
+            targetCulture: project.targetLanguage || 'ka',
+            strategy: cultureStrategy,
+            overrideCultures: parseCultureList(overrideCulture, 'en'),
+          });
+          return (
+            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-[10px]">
+              <div className="mb-1 text-[10px] font-medium text-slate-400">
+                {isKa ? 'აგებისას ჩაიწერება შემდეგი მისამართები:' : 'Output localization paths to be staged:'}
+              </div>
+              <div className="space-y-0.5 font-mono text-slate-200">
+                {previewPaths.map((p) => (
+                  <div key={p} className="truncate">{p}</div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Direct Unreal Engine ~mods Folder Target */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[11px] font-medium text-slate-400">
+              {isKa ? 'სამიზნე ~mods საქაღალდე (.pak / .utoc)' : 'Target ~mods Folder (.pak / .utoc)'}
+            </label>
+            {targetModsDir.trim() !== DEFAULT_UNREAL_MODS_DIR && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetModsDir(DEFAULT_UNREAL_MODS_DIR);
+                  onUpdateProject?.(project.id, { patchInstallPath: DEFAULT_UNREAL_MODS_DIR });
+                }}
+                className="text-[10px] text-[var(--qg-accent-soft)] hover:underline"
+              >
+                {isKa ? 'I Have No Change ~mods ჩასმა' : 'Use I Have No Change ~mods'}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={targetModsDir}
+              onChange={(e) => {
+                setTargetModsDir(e.target.value);
+                onUpdateProject?.(project.id, { patchInstallPath: e.target.value });
+              }}
+              placeholder={DEFAULT_UNREAL_MODS_DIR}
+              className="min-w-[260px] flex-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 font-mono text-[11px] text-white focus:border-[var(--qg-accent)] focus:outline-none"
+            />
+            {isDesktop && window.qartuAPI?.selectOutputDirectory && (
+              <button
+                type="button"
+                onClick={() => void handleBrowseModsDir()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-2 text-[11px] text-slate-200 hover:bg-[var(--qg-surface)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>{isKa ? 'არჩევა' : 'Browse'}</span>
+              </button>
+            )}
+            {isDesktop && window.qartuAPI?.showItemInFolder && resolvedModsTarget && (
+              <button
+                type="button"
+                onClick={() => void window.qartuAPI?.showItemInFolder(resolvedModsTarget)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-2 text-[11px] text-slate-300 hover:bg-[var(--qg-surface)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>{isKa ? '~mods გახსნა' : 'Open ~mods'}</span>
+              </button>
+            )}
+          </div>
+          <p className="text-[10px] text-slate-500">
+            {isKa
+              ? 'ყველა .pak, .utoc და .ucas ლოკალიზაციის ფაილი შეიფუთება და დაკოპირდება პირდაპირ ამ საქაღალდეში (ძველი QartuGame მოდები SHA-256 ასლით გასუფთავდება).'
+              : 'All .pak, .utoc, and .ucas localization files are packaged and copied directly here (stale QartuGame mods are backed up and replaced safely).'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -787,8 +899,8 @@ export function BuildTestView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
           <span>
             {isKa
-              ? `დაადასტურეთ პაჩის აგება და პირდაპირ თამაშის საქაღალდეში ჩაწერა (${project.gameDir}). ორიგინალი ფაილებისთვის შეიქმნება SHA-256 სარეზერვო ასლი.`
-              : `Confirm building and deploying directly into the game folder (${project.gameDir}). A SHA-256 restore point will be created first.`}
+              ? `დაადასტურეთ პაჩის აგება და პირდაპირ ჩაწერა (${resolvedModsTarget}). ორიგინალი ფაილებისთვის შეიქმნება SHA-256 სარეზერვო ასლი.`
+              : `Confirm building and copying all .pak/.utoc localization files directly to (${resolvedModsTarget}). A SHA-256 restore point will be created first.`}
           </span>
           <div className="flex items-center gap-2">
             <button onClick={() => setConfirmBuildInGame(false)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
@@ -808,8 +920,8 @@ export function BuildTestView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
           <span>
             {isKa
-              ? `დაადასტურეთ პაჩის ჩაწერა მისამართზე: ${project.patchInstallPath || project.gameDir} (შეიქმნება SHA-256 სარეზერვო ასლი).`
-              : `Confirm installing patch into: ${project.patchInstallPath || project.gameDir} (a SHA-256 backup will be created first).`}
+              ? `დაადასტურეთ პაჩის ჩაწერა მისამართზე: ${resolvedModsTarget} (შეიქმნება SHA-256 სარეზერვო ასლი).`
+              : `Confirm installing patch into: ${resolvedModsTarget} (a SHA-256 backup will be created first).`}
           </span>
           <div className="flex items-center gap-2">
             <button onClick={() => setConfirmInstallBuildId(null)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
@@ -892,6 +1004,36 @@ export function BuildTestView({
             {(isKa ? liveLocalizationDiag.issuesKa : liveLocalizationDiag.issuesEn).map((issue, idx) => (
               <div key={idx} className="text-[11px] text-amber-300">• {issue}</div>
             ))}
+            {liveLocalizationDiag.verificationChecks && liveLocalizationDiag.verificationChecks.length > 0 && (
+              <div className="mt-2.5 space-y-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  {isKa ? '8-საფეხურიანი ვერიფიკაციის მატრიცა' : '8-Step Verification Matrix'}
+                </div>
+                {liveLocalizationDiag.verificationChecks.map((chk) => (
+                  <div key={chk.id} className="flex items-start justify-between gap-2 text-[10px]">
+                    <span className="text-slate-300">
+                      {isKa ? chk.labelKa : chk.labelEn}
+                      {(isKa ? chk.detailKa : chk.detailEn) ? (
+                        <span className="ml-1.5 font-mono text-slate-500">({isKa ? chk.detailKa : chk.detailEn})</span>
+                      ) : null}
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono font-semibold uppercase ${
+                        chk.status === 'pass'
+                          ? 'text-emerald-400'
+                          : chk.status === 'fail'
+                            ? 'text-red-400'
+                            : chk.status === 'warning'
+                              ? 'text-amber-400'
+                              : 'text-slate-400'
+                      }`}
+                    >
+                      {chk.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -929,6 +1071,20 @@ export function BuildTestView({
             {(isKa ? liveFontDiag.warningsKa : liveFontDiag.warningsEn).map((w, idx) => (
               <div key={idx} className="text-[11px] text-amber-300">• {w}</div>
             ))}
+            {liveFontDiag.unreplacedFontNames && liveFontDiag.unreplacedFontNames.length > 0 && (
+              <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[10px] text-amber-200">
+                <div className="font-semibold">
+                  {isKa ? 'ჩანაცვლების გარეშე დარჩენილი ფონტები:' : 'Unreplaced game fonts:'}
+                </div>
+                <div className="mt-0.5 font-mono">{liveFontDiag.unreplacedFontNames.join(', ')}</div>
+                {liveFontDiag.uncoveredScreens && liveFontDiag.uncoveredScreens.length > 0 && (
+                  <div className="mt-1">
+                    {isKa ? 'დაუფარავი ეკრანები:' : 'Potentially uncovered screens:'}{' '}
+                    <span className="font-mono">{liveFontDiag.uncoveredScreens.join(', ')}</span>
+                  </div>
+                )}
+              </div>
+            )}
             {latestBuild?.fontReplacements && latestBuild.fontReplacements.length > 0 && (
               <div className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px]">
                 {latestBuild.fontReplacements.map((fr, idx) => (
@@ -1101,11 +1257,11 @@ export function BuildTestView({
                     {isDesktop && !b.dryRun && (
                       <button
                         type="button"
-                        onClick={() => void window.qartuAPI?.showItemInFolder(b.outputDir || b.outputPath)}
+                        onClick={() => void window.qartuAPI?.showItemInFolder(b.installedModsDir || b.outputDir || b.outputPath)}
                         className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] px-2 py-1 text-[11px] text-slate-300 hover:bg-[var(--qg-surface)]"
                       >
                         <FolderOpen className="h-3 w-3" />
-                        <span>{isKa ? 'საქაღალდე' : 'Open Folder'}</span>
+                        <span>{b.installedModsDir ? (isKa ? '~mods გახსნა' : 'Open ~mods') : isKa ? 'საქაღალდე' : 'Open Folder'}</span>
                       </button>
                     )}
                   </div>

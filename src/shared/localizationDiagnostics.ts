@@ -13,6 +13,144 @@ import type {
 } from './types.js';
 import { detectLocalizationCulture } from './parsers/locEntryValidator.js';
 
+export const DEFAULT_UNREAL_MODS_DIR = 'C:\\Games\\I Have No Change\\IHaveNoChange\\Content\\Paks\\~mods';
+
+/**
+ * Checks whether a path is absolute on either Windows (C:\...) or POSIX (/...).
+ */
+export function isAbsoluteFsPath(p?: string): boolean {
+  if (!p) return false;
+  const trimmed = p.trim();
+  return /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('/');
+}
+
+/**
+ * Walks up from a ~mods, Paks, or Content directory to infer the Unreal game root folder
+ * and real project subfolder (e.g. "IHaveNoChange") on both Windows and POSIX path strings.
+ */
+export function inferUnrealRootFromModsPath(inputPath?: string): {
+  gameRootDir: string;
+  projectSubfolder: string | null;
+  modsDir: string;
+} | null {
+  if (!inputPath || !inputPath.trim()) return null;
+  const trimmed = inputPath.trim().replace(/[\\/]+$/, '');
+  const sep = trimmed.includes('\\') && !trimmed.includes('/') ? '\\' : '/';
+  const norm = trimmed.replace(/\\/g, '/');
+  const parts = norm.split('/').filter((s, idx) => s.length > 0 || (idx === 0 && norm.startsWith('/')));
+
+  const lower = parts.map((p) => p.toLowerCase());
+  const joinParts = (slice: string[]): string => {
+    if (norm.startsWith('//')) return `\\\\${slice.join('\\')}`;
+    if (norm.startsWith('/')) return `/${slice.filter(Boolean).join('/')}`;
+    if (/^[A-Za-z]:$/.test(slice[0] || '') && slice.length === 1) return `${slice[0]}${sep}`;
+    return slice.join(sep);
+  };
+
+  // Match .../<Project>/Content/Paks/~mods (or without <Project>)
+  const paksIdx = lower.lastIndexOf('paks');
+  if (paksIdx >= 1 && lower[paksIdx - 1] === 'content') {
+    const contentIdx = paksIdx - 1;
+    const isModsTail = lower[paksIdx + 1] === '~mods';
+    const modsSlice = isModsTail ? parts.slice(0, paksIdx + 2) : [...parts.slice(0, paksIdx + 1), '~mods'];
+    if (contentIdx >= 2 && !/^[A-Za-z]:$/.test(parts[contentIdx - 1])) {
+      return {
+        gameRootDir: joinParts(parts.slice(0, contentIdx - 1)),
+        projectSubfolder: parts[contentIdx - 1],
+        modsDir: joinParts(modsSlice),
+      };
+    }
+    return {
+      gameRootDir: joinParts(parts.slice(0, contentIdx)),
+      projectSubfolder: null,
+      modsDir: joinParts(modsSlice),
+    };
+  }
+
+  // Match .../<Project>/Content
+  if (lower[lower.length - 1] === 'content' && parts.length >= 2) {
+    const contentIdx = parts.length - 1;
+    const modsSlice = [...parts, 'Paks', '~mods'];
+    if (contentIdx >= 2 && !/^[A-Za-z]:$/.test(parts[contentIdx - 1])) {
+      return {
+        gameRootDir: joinParts(parts.slice(0, contentIdx - 1)),
+        projectSubfolder: parts[contentIdx - 1],
+        modsDir: joinParts(modsSlice),
+      };
+    }
+    return {
+      gameRootDir: joinParts(parts.slice(0, contentIdx)),
+      projectSubfolder: null,
+      modsDir: joinParts(modsSlice),
+    };
+  }
+
+  // Match explicit .../~mods path directly
+  if (lower[lower.length - 1] === '~mods') {
+    return {
+      gameRootDir: joinParts(parts.slice(0, parts.length - 1)),
+      projectSubfolder: null,
+      modsDir: joinParts(parts),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the exact Unreal Engine ~mods directory to display and target by default in
+ * BuildTestView and TestBuildModal. Targets C:\Games\I Have No Change\IHaveNoChange\Content\Paks\~mods
+ * when matching the I Have No Change project or when no custom game folder is set yet.
+ */
+export function resolveTargetUeModsDir(project?: GameProject | null, explicitOverride?: string): string {
+  const override = explicitOverride?.trim();
+  if (override) {
+    return override;
+  }
+
+  if (project) {
+    const patchPath = project.patchInstallPath?.trim();
+    if (patchPath) {
+      if (isAbsoluteFsPath(patchPath)) {
+        const inferred = inferUnrealRootFromModsPath(patchPath);
+        return inferred ? inferred.modsDir : patchPath;
+      }
+      if (project.gameDir?.trim() && /~mods|paks/i.test(patchPath)) {
+        const gameDirClean = project.gameDir.trim().replace(/[\\/]+$/, '');
+        const sep = gameDirClean.includes('\\') && !gameDirClean.includes('/') ? '\\' : '/';
+        const relClean = patchPath.replace(/^[\\/]+/, '').replace(/[\\/]+/g, sep);
+        return `${gameDirClean}${sep}${relClean}`;
+      }
+    }
+
+    const nameHint = `${project.name || ''} ${project.gameDir || ''}`.toLowerCase();
+    if (nameHint.includes('i have no change') || nameHint.includes('ihavenochange')) {
+      if (project.gameDir?.trim()) {
+        const inferred = inferUnrealRootFromModsPath(project.gameDir);
+        if (inferred) return inferred.modsDir;
+        const clean = project.gameDir.trim().replace(/[\\/]+$/, '');
+        const sep = clean.includes('\\') && !clean.includes('/') ? '\\' : '/';
+        return `${clean}${sep}IHaveNoChange${sep}Content${sep}Paks${sep}~mods`;
+      }
+      return DEFAULT_UNREAL_MODS_DIR;
+    }
+
+    if (project.gameDir?.trim()) {
+      const inferred = inferUnrealRootFromModsPath(project.gameDir);
+      if (inferred) return inferred.modsDir;
+      const clean = project.gameDir.trim().replace(/[\\/]+$/, '');
+      const sep = clean.includes('\\') && !clean.includes('/') ? '\\' : '/';
+      const rootPrefix = determineProjectRootPrefix(project);
+      if (rootPrefix && rootPrefix.toLowerCase() !== 'game' && rootPrefix.toLowerCase() !== 'content') {
+        return `${clean}${sep}${rootPrefix}${sep}Content${sep}Paks${sep}~mods`;
+      }
+      return `${clean}${sep}Content${sep}Paks${sep}~mods`;
+    }
+  }
+
+  return DEFAULT_UNREAL_MODS_DIR;
+}
+
 export function computeFontCompatibility(font: GameFontAsset): GameFontCompatibilityStatus {
   if (font.isOfflineAtlas || font.storageKind === 'offline_atlas') {
     return 'unsupported';
@@ -345,6 +483,41 @@ export function resolveActiveSourceCulture(
   return all[0] || fallback;
 }
 
+export function previewLocalizationOutputPaths(params: {
+  projectRoot: string;
+  targetName: string;
+  fileName: string;
+  targetCulture: string;
+  strategy: CultureActivationStrategy;
+  overrideCultures: string[];
+}): string[] {
+  const root = params.projectRoot || 'Game';
+  const target = params.targetName || 'Game';
+  const file = params.fileName || `${target}.locres`;
+  const targetCult = (params.targetCulture || 'ka').trim() || 'ka';
+  const cleanOverrides = params.overrideCultures.length > 0 ? params.overrideCultures : ['en'];
+
+  const cultures: string[] = [];
+  const add = (c: string) => {
+    const clean = c.trim();
+    if (clean && !cultures.some((x) => x.toLowerCase() === clean.toLowerCase())) cultures.push(clean);
+  };
+
+  if (params.strategy === 'new_culture') {
+    add(targetCult);
+  } else if (params.strategy === 'override_existing') {
+    add(cleanOverrides[0]);
+  } else if (params.strategy === 'selected_cultures' || params.strategy === 'override_all') {
+    for (const c of cleanOverrides) add(c);
+  } else {
+    // 'both': native Georgian + compatibility override slots
+    for (const c of cleanOverrides) add(c);
+    add(targetCult);
+  }
+
+  return cultures.map((c) => `${root}/Content/Localization/${target}/${c}/${file}`);
+}
+
 export function diagnoseLocalizationActivation(params: {
   project?: GameProject | null;
   targetCulture: string;
@@ -358,6 +531,13 @@ export function diagnoseLocalizationActivation(params: {
   projectRootPrefix?: string;
   localizationTargetName?: string;
   stagedLocresPaths?: string[];
+  detectedCultures?: string[];
+  hasLocmeta?: boolean;
+  roundTripValidated?: boolean;
+  roundTripError?: string;
+  pakVerification?: LocalizationActivationReport['pakVerification'];
+  inGameVerified?: boolean;
+  runtimeLogHints?: string[];
   cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
 }): LocalizationActivationReport {
@@ -365,16 +545,27 @@ export function diagnoseLocalizationActivation(params: {
   const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_all';
   const overrideCults = parseCultureList(params.overrideCulture, 'en');
   const overrideCult = overrideCults[0];
-  const overrideDisplay = strategy === 'override_all' ? overrideCults.join(', ') : overrideCult;
+  const overrideDisplay =
+    strategy === 'override_all' || strategy === 'selected_cultures' || strategy === 'both'
+      ? overrideCults.join(', ')
+      : overrideCult;
   const targetName = (params.localizationTargetName || 'Game').trim() || 'Game';
   const activeCultureForPath =
     strategy === 'new_culture' ? targetCulture : overrideCult;
   const projectRoot = params.projectRootPrefix || determineProjectRootPrefix(params.project, params.fonts);
-  const expectedLocresPath =
+  const stagedLocresPaths =
     params.stagedLocresPaths && params.stagedLocresPaths.length > 0
-      ? params.stagedLocresPaths[0]
-      : `${projectRoot}/Content/Localization/${targetName}/${activeCultureForPath}/${targetName}.locres`;
-  const pakMountPoint = params.pakMountPoint || '../../../';
+      ? params.stagedLocresPaths
+      : previewLocalizationOutputPaths({
+          projectRoot,
+          targetName,
+          fileName: `${targetName}.locres`,
+          targetCulture,
+          strategy,
+          overrideCultures: overrideCults,
+        });
+  const expectedLocresPath = stagedLocresPaths[0];
+  const pakMountPoint = params.pakVerification?.mountPoint || params.pakMountPoint || '../../../';
   const pakName = (params.pakPath || '').split(/[\\/]/).pop() || '';
   const pakPatchPrioritySuffix = pakName ? /_p\.pak$/i.test(pakName) : true;
 
@@ -385,9 +576,13 @@ export function diagnoseLocalizationActivation(params: {
   ];
 
   const culturePathValid =
-    expectedLocresPath.includes(`/${activeCultureForPath}/`) &&
-    expectedLocresPath.toLowerCase().endsWith('.locres') &&
-    (expectedLocresPath.startsWith(`${projectRoot}/Content/`) || expectedLocresPath.startsWith('Engine/Content/'));
+    stagedLocresPaths.length > 0 &&
+    stagedLocresPaths.every(
+      (p) =>
+        p.toLowerCase().endsWith('.locres') &&
+        (p.startsWith(`${projectRoot}/Content/`) || p.startsWith('Engine/Content/')),
+    );
+
   if (params.locresBytesWritten <= 0 || params.locresEntriesWritten <= 0) {
     issuesKa.push('Game.locres ფაილი ცარიელია ან სტრიქონები ვერ ჩაიწერა.');
     issuesEn.push('Generated Game.locres is empty or contains 0 localized entries.');
@@ -397,8 +592,16 @@ export function diagnoseLocalizationActivation(params: {
     issuesEn.push('No Georgian translations were included in this build — the game will still display original text.');
   }
   if (strategy === 'new_culture') {
-    issuesKa.push(`გამოყენებულია ახალი კულტურის (${targetCulture}) რეჟიმი — თუ თამაში ავტომატურად ${overrideCult}-ს ტვირთავს, ქართული ტექსტი არ გამოჩნდება. რეკომენდებულია "ყველა კულტურის ჩანაცვლება (${overrideDisplay})".`);
-    issuesEn.push(`Using new culture (${targetCulture}) mode — if the game launches in "${overrideCult}", Georgian text will not load. Prefer "Override all game cultures (${overrideDisplay})".`);
+    issuesKa.push(`გამოყენებულია მხოლოდ ნატიური კულტურა (${targetCulture}) — თუ თამაში ${overrideCult}-ს ტვირთავს, ქართული ტექსტი არ გამოჩნდება. რეკომენდებულია "ყველა კულტურის ჩანაცვლება (${overrideDisplay})" ან "ორივე".`);
+    issuesEn.push(`Using native culture (${targetCulture}) only — if the game requests "${overrideCult}", Georgian text will not appear. Prefer "Override all game cultures (${overrideDisplay})" or "Both".`);
+  }
+  if (params.hasLocmeta === false) {
+    issuesKa.push('ორიგინალი .locmeta ფაილი ვერ მოიძებნა — დარწმუნდით, რომ ლოკალიზაციის სამიზნე სწორია.');
+    issuesEn.push('No original .locmeta metadata file detected — verify localization target name matches the game.');
+  }
+  if (params.roundTripValidated === false) {
+    issuesKa.push(`.locres ხელახალი გახსნის ვალიდაცია ჩავარდა: ${params.roundTripError || 'გასაღებები არ ემთხვევა'}.`);
+    issuesEn.push(`.locres round-trip validation failed: ${params.roundTripError || 'keys mismatch'}.`);
   }
   if (!pakPatchPrioritySuffix) {
     issuesKa.push('PAK ფაილს არ აქვს _P.pak სუფიქსი — Unreal Engine-მა შეიძლება ბაზის არქივი უპირატესად ჩატვირთოს.');
@@ -408,9 +611,139 @@ export function diagnoseLocalizationActivation(params: {
     issuesKa.push(`PAK mount point (${pakMountPoint}) არ ემთხვევა სტანდარტულ Unreal ../../../ root-ს.`);
     issuesEn.push(`PAK mount point (${pakMountPoint}) differs from standard Unreal ../../../ root.`);
   }
+  if (params.pakVerification && !params.pakVerification.reopened && params.pakVerification.error) {
+    issuesKa.push(`PAK ინდექსის ხელახალი გადამოწმება ვერ მოხერხდა: ${params.pakVerification.error}`);
+    issuesEn.push(`PAK index verification could not reopen archive: ${params.pakVerification.error}`);
+  }
+  if (params.pakVerification?.duplicatePaths?.length) {
+    issuesKa.push(`PAK-ში აღმოჩნდა დუბლირებული მისამართები (${params.pakVerification.duplicatePaths.length}).`);
+    issuesEn.push(`PAK contains duplicate internal paths (${params.pakVerification.duplicatePaths.length}).`);
+  }
+  if (params.pakVerification?.unexpectedRoots?.length) {
+    issuesKa.push(`PAK-ში აღმოჩნდა არასტანდარტული საწყისი საქაღალდეები: ${params.pakVerification.unexpectedRoots.join(', ')}.`);
+    issuesEn.push(`PAK contains unexpected root folders: ${params.pakVerification.unexpectedRoots.join(', ')}.`);
+  }
+  if (params.pakVerification?.missingExpectedPaths?.length) {
+    issuesKa.push(`PAK-ში აკლია მოსალოდნელი ფაილები: ${params.pakVerification.missingExpectedPaths.slice(0, 3).join(', ')}.`);
+    issuesEn.push(`PAK is missing expected files: ${params.pakVerification.missingExpectedPaths.slice(0, 3).join(', ')}.`);
+  }
+
+  const detectedCultures = params.detectedCultures ?? overrideCults;
+  const uncoveredDetected =
+    strategy !== 'new_culture'
+      ? detectedCultures.filter(
+          (dc) => !stagedLocresPaths.some((p) => p.toLowerCase().includes(`/${dc.toLowerCase()}/`)),
+        )
+      : [];
+
+  const pakBuiltPass = Boolean(params.pakVerification ? params.pakVerification.reopened : params.locresBytesWritten > 0);
+  const locresPresentPass = params.locresBytesWritten > 0 && params.locresEntriesWritten > 0;
+  const virtualPathsPass =
+    culturePathValid &&
+    !(params.pakVerification?.unexpectedRoots?.length) &&
+    !(params.pakVerification?.duplicatePaths?.length);
+  const mountPriorityPass = pakPatchPrioritySuffix && pakMountPoint.startsWith('../../../');
+  const targetMatchPass = Boolean(targetName) && params.hasLocmeta !== false;
+  const cultureMatchStatus: 'pass' | 'warning' =
+    strategy === 'new_culture' || uncoveredDetected.length > 0 ? 'warning' : 'pass';
+  const roundTripStatus: 'pass' | 'fail' | 'pending' =
+    params.roundTripValidated === true ? 'pass' : params.roundTripValidated === false ? 'fail' : 'pending';
+
+  const verificationChecks: NonNullable<LocalizationActivationReport['verificationChecks']> = [
+    {
+      id: 'pak_built',
+      labelKa: 'PAK პაკეტი შეიქმნა და გადაიმოწმა',
+      labelEn: 'PAK generated & reopened',
+      status: params.pakVerification
+        ? params.pakVerification.reopened
+          ? 'pass'
+          : 'fail'
+        : locresPresentPass
+          ? 'pass'
+          : 'fail',
+      detailKa: params.pakVerification
+        ? `${params.pakVerification.entryCount} ჩანაწერი არქივში`
+        : 'ლოკალური .locres ვალიდაცია',
+      detailEn: params.pakVerification
+        ? `${params.pakVerification.entryCount} entry(ies) in archive`
+        : 'Archive reopen runs on .pak build',
+    },
+    {
+      id: 'locres_present',
+      labelKa: 'თარგმნილი .locres ჩართულია',
+      labelEn: 'Translated .locres present',
+      status: locresPresentPass && params.georgianEntriesCount > 0 ? 'pass' : locresPresentPass ? 'warning' : 'fail',
+      detailKa: `${params.georgianEntriesCount}/${params.locresEntriesWritten} ქართული სტრიქონი`,
+      detailEn: `${params.georgianEntriesCount}/${params.locresEntriesWritten} Georgian entries`,
+    },
+    {
+      id: 'virtual_paths_match',
+      labelKa: 'ვირტუალური მისამართები ემთხვევა ორიგინალს',
+      labelEn: 'Virtual paths match game layout',
+      status: virtualPathsPass ? 'pass' : 'fail',
+      detailKa: stagedLocresPaths.join(', '),
+      detailEn: stagedLocresPaths.join(', '),
+    },
+    {
+      id: 'mount_priority_ok',
+      labelKa: 'Mount point (../../../) და _P პრიორიტეტი',
+      labelEn: 'Mount point & _P priority',
+      status: mountPriorityPass ? 'pass' : 'warning',
+      detailKa: `${pakMountPoint} · ${pakPatchPrioritySuffix ? '_P.pak' : 'missing _P'}`,
+      detailEn: `${pakMountPoint} · ${pakPatchPrioritySuffix ? '_P.pak' : 'missing _P'}`,
+    },
+    {
+      id: 'target_match',
+      labelKa: `ლოკალიზაციის სამიზნე (${targetName})`,
+      labelEn: `Localization target (${targetName})`,
+      status: targetMatchPass ? 'pass' : 'warning',
+      detailKa: params.hasLocmeta === false ? '.locmeta ვერ მოიძებნა' : targetName,
+      detailEn: params.hasLocmeta === false ? '.locmeta not found' : targetName,
+    },
+    {
+      id: 'culture_match',
+      labelKa: 'მოთხოვნილი კულტურების დაფარვა',
+      labelEn: 'Requested culture coverage',
+      status: cultureMatchStatus,
+      detailKa:
+        uncoveredDetected.length > 0
+          ? `დაუფარავი: ${uncoveredDetected.join(', ')}`
+          : strategy === 'new_culture'
+            ? `მხოლოდ ${targetCulture}`
+            : stagedLocresPaths.map((p) => p.split('/').slice(-2, -1)[0]).join(', '),
+      detailEn:
+        uncoveredDetected.length > 0
+          ? `Uncovered: ${uncoveredDetected.join(', ')}`
+          : strategy === 'new_culture'
+            ? `Only ${targetCulture} (game may load ${overrideCult})`
+            : stagedLocresPaths.map((p) => p.split('/').slice(-2, -1)[0]).join(', '),
+    },
+    {
+      id: 'locres_keys_roundtrip',
+      labelKa: '.locres ხელახალი გახსნა და გასაღებები',
+      labelEn: '.locres reopen & key integrity',
+      status: roundTripStatus,
+      detailKa: params.roundTripError || (params.roundTripValidated ? 'გასაღებები დადასტურებულია' : 'მოლოდინშია'),
+      detailEn: params.roundTripError || (params.roundTripValidated ? 'Keys verified' : 'Pending build'),
+    },
+    {
+      id: 'runtime_verified',
+      labelKa: 'თამაშში რეალური შემოწმება',
+      labelEn: 'In-game runtime verification',
+      status: params.inGameVerified ? 'pass' : 'pending',
+      detailKa: params.inGameVerified ? 'დადასტურებულია მომხმარებლის მიერ' : 'ჯერ არ შემოწმებულა თამაშში',
+      detailEn: params.inGameVerified ? 'Confirmed in game' : 'Not verified in-game yet',
+    },
+  ];
 
   let status: LocalizationActivationReport['status'] = 'validated';
-  if (params.locresBytesWritten <= 0 || params.locresEntriesWritten <= 0) {
+  if (
+    params.locresBytesWritten <= 0 ||
+    params.locresEntriesWritten <= 0 ||
+    params.roundTripValidated === false ||
+    (params.pakVerification && !params.pakVerification.reopened) ||
+    !pakBuiltPass
+  ) {
     status = 'failed';
   } else if (params.georgianEntriesCount <= 0) {
     status = 'not_loaded';
@@ -422,11 +755,13 @@ export function diagnoseLocalizationActivation(params: {
     status,
     targetCulture,
     expectedLocresPath,
-    stagedLocresPaths: params.stagedLocresPaths ?? [expectedLocresPath],
+    stagedLocresPaths,
     localizationTargetName: targetName,
+    detectedCultures,
+    hasLocmeta: params.hasLocmeta,
     pakMountPoint,
     pakPatchPrioritySuffix,
-    pakVersion: params.pakVersion,
+    pakVersion: params.pakVerification?.pakVersion || params.pakVersion,
     locresBytesWritten: params.locresBytesWritten,
     locresEntriesWritten: params.locresEntriesWritten,
     georgianEntriesCount: params.georgianEntriesCount,
@@ -434,6 +769,12 @@ export function diagnoseLocalizationActivation(params: {
     projectRootPrefix: projectRoot,
     cultureActivationStrategy: strategy,
     overrideCulture: strategy !== 'new_culture' ? overrideDisplay : undefined,
+    roundTripValidated: params.roundTripValidated,
+    roundTripError: params.roundTripError,
+    pakVerification: params.pakVerification,
+    verificationChecks,
+    inGameVerified: Boolean(params.inGameVerified),
+    runtimeLogHints: params.runtimeLogHints,
     iniConfigHints,
     issuesKa,
     issuesEn,
@@ -450,11 +791,25 @@ export function diagnoseFontRendering(params: {
   const totalGameFonts = fonts.length;
   const unsupportedCount = fonts.filter((f) => computeFontCompatibility(f) === 'unsupported').length;
   const offlineAtlasCount = fonts.filter((f) => f.isOfflineAtlas || f.storageKind === 'offline_atlas').length;
-  const needsReplacementCount = fonts.filter(
+  const replaceableMissing = fonts.filter(
     (f) => !f.hasGeorgianGlyphs && computeFontCompatibility(f) !== 'unsupported',
-  ).length;
+  );
+  const needsReplacementCount = replaceableMissing.length;
   const replacedCount = fonts.filter((f) => Boolean(f.replacementFontId)).length;
+  const unreplacedFonts = replaceableMissing.filter((f) => !f.replacementFontId);
+  const unreplacedFontNames = unreplacedFonts.map((f) => f.name);
+  const uncoveredScreens = Array.from(
+    new Set(
+      unreplacedFonts.flatMap((f) =>
+        (f.referencedCategories ?? []).filter((c) => c !== 'unknown'),
+      ),
+    ),
+  );
   const validatedRebuiltCount = (params.replacements ?? []).filter((r) => r.validated).length;
+  const integratedCount = params.replacements
+    ? validatedRebuiltCount
+    : fonts.filter((f) => Boolean(f.replacementFontId && f.rebuildValidated)).length;
+  const remainingOriginalCount = unreplacedFonts.length + unsupportedCount;
   const fontCoveragePct = computeFontCoveragePct(fonts, params.userFonts);
 
   const warningsKa: string[] = [];
@@ -469,6 +824,15 @@ export function diagnoseFontRendering(params: {
     );
     warningsEn.push(
       `${needsReplacementCount} game font(s) lack Georgian glyphs and have no replacement assigned — text may render as tofu boxes (□□□).`,
+    );
+  } else if (unreplacedFonts.length > 0) {
+    const sampleNames = unreplacedFontNames.slice(0, 4).join(', ');
+    const screenSuffix = uncoveredScreens.length > 0 ? ` [${uncoveredScreens.join(', ')}]` : '';
+    warningsKa.push(
+      `${unreplacedFonts.length} ფონტი კვლავ ორიგინალი რჩება (${sampleNames}${unreplacedFonts.length > 4 ? '…' : ''})${screenSuffix} — Settings ან სხვა მენიუებში შეიძლება ძველი ფონტი დარჩეს.`,
+    );
+    warningsEn.push(
+      `${unreplacedFonts.length} font(s) remain unreplaced (${sampleNames}${unreplacedFonts.length > 4 ? '…' : ''})${screenSuffix} — Settings or secondary menus may still show the original game font.`,
     );
   }
 
@@ -491,6 +855,7 @@ export function diagnoseFontRendering(params: {
   } else if (unsupportedCount === totalGameFonts && totalGameFonts > 0) {
     status = 'unsupported_structure';
   } else if (
+    unreplacedFonts.length > 0 ||
     (fontCoveragePct !== null && fontCoveragePct < 90) ||
     failedRebuilds.length > 0 ||
     offlineAtlasCount > 0 ||
@@ -505,9 +870,13 @@ export function diagnoseFontRendering(params: {
     needsReplacementCount,
     replacedCount,
     validatedRebuiltCount,
+    integratedCount,
+    remainingOriginalCount,
     unsupportedCount,
     offlineAtlasCount,
     fontCoveragePct,
+    unreplacedFontNames,
+    uncoveredScreens,
     warningsKa,
     warningsEn,
   };

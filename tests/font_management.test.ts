@@ -717,3 +717,67 @@ test('5. Game font rescan preserves assignments; rebuildAssignedFontsForBuild & 
 
   db.close();
 });
+
+test('6. Partial font replacement flags unreplaced font names and uncovered screens (e.g., settings, pause)', () => {
+  const menuFont: GameFontAsset = {
+    id: 'f_menu',
+    projectId: 'p1',
+    name: 'MenuSans.ufont',
+    internalPath: 'Game/Content/UI/Fonts/MenuSans.ufont',
+    format: 'ufont',
+    storageKind: 'ufont_container',
+    sizeBytes: 2048,
+    usedInGame: true,
+    hasGeorgianGlyphs: false,
+    georgianCoveragePct: 0,
+    missingCharsSample: ['ა'],
+    status: 'assigned',
+    replacementFontId: 'u_geo_1',
+    referencedCategories: ['menu', 'subtitle'],
+  };
+
+  const settingsFont: GameFontAsset = {
+    id: 'f_settings',
+    projectId: 'p1',
+    name: 'SettingsMono.ufont',
+    internalPath: 'Game/Content/UI/Settings/SettingsMono.ufont',
+    format: 'ufont',
+    storageKind: 'ufont_container',
+    sizeBytes: 2048,
+    usedInGame: true,
+    hasGeorgianGlyphs: false,
+    georgianCoveragePct: 0,
+    missingCharsSample: ['ა'],
+    status: 'needs_replacement',
+    referencedCategories: ['settings', 'pause'],
+  };
+
+  const diag = diagnoseFontRendering({
+    fonts: [menuFont, settingsFont],
+    replacements: [
+      {
+        gameFontId: 'f_menu',
+        gameFontName: 'MenuSans.ufont',
+        originalInternalPath: 'Game/Content/UI/Fonts/MenuSans.ufont',
+        originalFormat: 'ufont',
+        replacementFontId: 'u_geo_1',
+        replacementFontName: 'NotoSansGeorgian.ttf',
+        replacementFormat: 'ttf',
+        outputRelativePath: 'Game/Content/UI/Fonts/MenuSans.ufont',
+        rebuiltMethod: 'ufont_sfnt_replace',
+        validated: true,
+      },
+    ],
+    dryRun: false,
+  });
+
+  assert.equal(diag.status, 'partial');
+  assert.equal(diag.integratedCount, 1);
+  assert.equal(diag.remainingOriginalCount, 1);
+  assert.deepEqual(diag.unreplacedFontNames, ['SettingsMono.ufont']);
+  assert.ok(diag.uncoveredScreens?.includes('settings'));
+  assert.ok(diag.uncoveredScreens?.includes('pause'));
+  assert.ok(diag.warningsEn.some((w) => w.includes('SettingsMono.ufont')));
+  assert.ok(diag.warningsKa.some((w) => w.includes('SettingsMono.ufont')));
+});
+

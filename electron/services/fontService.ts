@@ -54,9 +54,14 @@ function classifyReferenceCategory(refPath: string): FontReferenceCategory {
   const lower = refPath.toLowerCase();
   if (lower.includes('subtitle') || lower.includes('caption')) return 'subtitle';
   if (lower.includes('dialog') || lower.includes('convo')) return 'dialogue';
+  if (lower.includes('setting') || lower.includes('option') || lower.includes('audio_menu') || lower.includes('graphics_menu')) return 'settings';
+  if (lower.includes('pause') || lower.includes('esc_menu')) return 'pause';
+  if (lower.includes('inventory') || lower.includes('item_slot') || lower.includes('backpack')) return 'inventory';
+  if (lower.includes('loading') || lower.includes('splash') || lower.includes('loadscreen')) return 'loading';
+  if (lower.includes('notif') || lower.includes('toast') || lower.includes('popup') || lower.includes('modal') || lower.includes('alert')) return 'notification';
   if (lower.includes('menu') || lower.includes('title') || lower.includes('lobby')) return 'menu';
   if (lower.includes('hud') || lower.includes('crosshair') || lower.includes('health')) return 'hud';
-  if (lower.includes('/ui/') || lower.includes('widget') || lower.includes('wbp_')) return 'ui';
+  if (lower.includes('/ui/') || lower.includes('commonui') || lower.includes('style') || lower.includes('slate') || lower.includes('widget') || lower.includes('wbp_')) return 'ui';
   return 'unknown';
 }
 

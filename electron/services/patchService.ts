@@ -7,12 +7,17 @@ import type {
   FontBuildManifestEntry,
   GameFontAsset,
   GameProject,
+  PakIndexVerificationReport,
   RestorePoint,
   TestBuildConfig,
   TranslationEntry,
   UserFontItem,
 } from '../../src/shared/types.js';
-import { writeLocresOptimizedV3 } from '../../src/shared/parsers/locresParser.js';
+import {
+  mergeTranslationsIntoSourceLocres,
+  verifyLocresRoundTrip,
+  writeLocresOptimizedV3,
+} from '../../src/shared/parsers/locresParser.js';
 import {
   compilePatchPayloadBytes,
   prepareTestBuildEntries,
@@ -25,12 +30,14 @@ import {
   determineProjectRootPrefix,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
+  inferUnrealRootFromModsPath,
+  isAbsoluteFsPath,
   parseCultureList,
   resolveActiveSourceCulture,
 } from '../../src/shared/localizationDiagnostics.js';
 import { inspectPakFooter } from './aesKeyService.js';
 import { assertPathInside } from './pathGuard.js';
-import { packArchive } from './archiveService.js';
+import { listArchiveEntries, packArchive } from './archiveService.js';
 import type { QartuDatabase } from './database.js';
 import { rebuildAssignedFontsForBuild } from './fontService.js';
 
@@ -99,6 +106,108 @@ export function detectBasePakVersionFromGameDir(gameDir?: string): string | unde
   return undefined;
 }
 
+/**
+ * Infers the real Unreal game root folder even when the caller provides a direct
+ * ~mods, Paks, or Content directory path.
+ */
+export function resolveEffectiveUnrealGameRoot(gameDir?: string, targetModsDir?: string): string | undefined {
+  const fromMods = inferUnrealRootFromModsPath(targetModsDir);
+  if (fromMods?.gameRootDir) {
+    return fromMods.gameRootDir;
+  }
+  const fromGame = inferUnrealRootFromModsPath(gameDir);
+  if (fromGame?.gameRootDir) {
+    return fromGame.gameRootDir;
+  }
+  const cleanGame = gameDir?.trim();
+  return cleanGame || undefined;
+}
+
+/**
+ * Checks whether the target game's Paks directory ships IoStore containers (.utoc/.ucas).
+ */
+export function detectGameUsesIoStore(gameDir?: string, targetModsDir?: string): boolean {
+  const candidateDirs: string[] = [];
+  if (targetModsDir?.trim()) {
+    const cleanMods = targetModsDir.trim().replace(/[\\/]+$/, '');
+    if (path.basename(cleanMods).toLowerCase() === '~mods') {
+      candidateDirs.push(path.dirname(cleanMods));
+    } else {
+      candidateDirs.push(cleanMods);
+    }
+  }
+  const rootDir = resolveEffectiveUnrealGameRoot(gameDir, targetModsDir);
+  if (rootDir && fs.existsSync(rootDir)) {
+    const sub = detectUnrealProjectRootFromGameDir(rootDir);
+    if (sub) candidateDirs.push(path.join(rootDir, sub, 'Content', 'Paks'));
+    candidateDirs.push(path.join(rootDir, 'Content', 'Paks'));
+  }
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const files = fs.readdirSync(dir, { withFileTypes: true });
+      if (files.some((f) => f.isFile() && /\.(utoc|ucas)$/i.test(f.name) && !/^zzz_qartugame_/i.test(f.name))) {
+        return true;
+      }
+    } catch {
+      // Ignore unreadable directories
+    }
+  }
+  return false;
+}
+
+/**
+ * Discovers all deployable localization archive artifacts (.pak, .utoc, .ucas, or primary output)
+ * produced by a build so companion IoStore container files are never left behind on copy.
+ */
+export function collectBuildDeployableArtifacts(build: BuildHistoryEntry): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const addFile = (filePath: string) => {
+    const resolved = path.resolve(filePath);
+    const key = resolved.toLowerCase();
+    if (seen.has(key)) return;
+    if (!fs.existsSync(resolved)) return;
+    try {
+      if (!fs.statSync(resolved).isFile()) return;
+    } catch {
+      return;
+    }
+    seen.add(key);
+    found.push(resolved);
+  };
+
+  if (build.outputPath) {
+    addFile(build.outputPath);
+  }
+
+  const outDir = build.outputDir || (build.outputPath ? path.dirname(build.outputPath) : '');
+  if (outDir && fs.existsSync(outDir)) {
+    const isArchiveBuild = build.outputFormat === 'pak' || /\.(pak|utoc|ucas)$/i.test(build.outputPath || '');
+    for (const relName of build.filesCreated ?? []) {
+      if (!relName || relName.includes('..')) continue;
+      if (/\.(pak|utoc|ucas)$/i.test(relName) || !isArchiveBuild) {
+        addFile(path.join(outDir, relName));
+      }
+    }
+
+    if (isArchiveBuild) {
+      try {
+        for (const entry of fs.readdirSync(outDir, { withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          if (/\.(pak|utoc|ucas)$/i.test(entry.name)) {
+            addFile(path.join(outDir, entry.name));
+          }
+        }
+      } catch {
+        // Ignore unreadable dir
+      }
+    }
+  }
+
+  return found;
+}
+
 interface StagedLocresSummary {
   projectRoot: string;
   primaryTargetName: string;
@@ -106,6 +215,10 @@ interface StagedLocresSummary {
   totalBytesWritten: number;
   totalEntriesWritten: number;
   primaryLocresValid: boolean;
+  detectedCultures: string[];
+  hasLocmeta: boolean;
+  roundTripValidated: boolean;
+  roundTripError?: string;
   warnings: string[];
 }
 
@@ -186,6 +299,205 @@ export function discoverSiblingLocalizationCultures(params: {
   });
 }
 
+function findOriginalCultureLocresPath(params: {
+  dataDir?: string;
+  projectId?: string;
+  gameDir?: string;
+  projectRoot: string;
+  targetName: string;
+  culture: string;
+  fileName: string;
+}): string | null {
+  const candidates: string[] = [];
+  if (params.gameDir) {
+    candidates.push(
+      path.join(params.gameDir, params.projectRoot, 'Content', 'Localization', params.targetName, params.culture, params.fileName),
+      path.join(params.gameDir, 'Content', 'Localization', params.targetName, params.culture, params.fileName),
+    );
+  }
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      try {
+        if (fs.statSync(c).isFile()) return c;
+      } catch {
+        // ignore unreadable
+      }
+    }
+  }
+
+  if (params.dataDir && params.projectId) {
+    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+    if (fs.existsSync(extractRoot)) {
+      const targetLower = params.targetName.toLowerCase();
+      const cultureLower = params.culture.toLowerCase();
+      const fileLower = params.fileName.toLowerCase();
+      let found: string | null = null;
+      const walk = (dir: string, depth: number) => {
+        if (found || depth > 8) return;
+        try {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (found) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              walk(full, depth + 1);
+            } else if (entry.isFile() && entry.name.toLowerCase() === fileLower) {
+              const parts = path.relative(extractRoot, full).split(path.sep).map((p) => p.toLowerCase());
+              const locIdx = parts.lastIndexOf('localization');
+              if (
+                locIdx >= 0 &&
+                parts[locIdx + 1] === targetLower &&
+                parts[locIdx + 2] === cultureLower
+              ) {
+                found = full;
+              }
+            }
+          }
+        } catch {
+          // ignore unreadable dirs
+        }
+      };
+      walk(extractRoot, 0);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function detectLocmetaPresence(params: {
+  dataDir?: string;
+  projectId?: string;
+  gameDir?: string;
+  projectRoot: string;
+  targetName: string;
+}): boolean {
+  const metaName = `${params.targetName}.locmeta`;
+  const directCandidates: string[] = [];
+  if (params.gameDir) {
+    directCandidates.push(
+      path.join(params.gameDir, params.projectRoot, 'Content', 'Localization', params.targetName, metaName),
+      path.join(params.gameDir, 'Content', 'Localization', params.targetName, metaName),
+    );
+  }
+  for (const c of directCandidates) {
+    if (fs.existsSync(c)) return true;
+  }
+
+  if (params.dataDir && params.projectId) {
+    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+    if (fs.existsSync(extractRoot)) {
+      const metaLower = metaName.toLowerCase();
+      let found = false;
+      const walk = (dir: string, depth: number) => {
+        if (found || depth > 7) return;
+        try {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (found) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              walk(full, depth + 1);
+            } else if (entry.isFile() && entry.name.toLowerCase() === metaLower) {
+              found = true;
+            }
+          }
+        } catch {
+          // ignore unreadable dirs
+        }
+      };
+      walk(extractRoot, 0);
+      if (found) return true;
+    }
+  }
+  return false;
+}
+
+async function verifyPackedArchiveIndex(params: {
+  pakPath: string;
+  toolsDir: string;
+  expectedPaths: string[];
+  projectRoot: string;
+  jobId: string;
+  spawnEnv?: NodeJS.ProcessEnv;
+}): Promise<PakIndexVerificationReport> {
+  const normalize = (p: string) => p.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+  try {
+    const listed = await listArchiveEntries(
+      params.pakPath,
+      params.toolsDir,
+      params.jobId,
+      undefined,
+      undefined,
+      { spawnEnv: params.spawnEnv, bypassCache: true },
+    );
+
+    if (listed.info.status !== 'index_readable') {
+      return {
+        reopened: false,
+        pakPath: params.pakPath,
+        entryCount: 0,
+        locresPaths: [],
+        fontPaths: [],
+        duplicatePaths: [],
+        unexpectedRoots: [],
+        missingExpectedPaths: [],
+        error: listed.info.diagnosticReason || `Archive reopen failed (${listed.info.status}).`,
+      };
+    }
+
+    const seen = new Set<string>();
+    const duplicatePaths: string[] = [];
+    const locresPaths: string[] = [];
+    const fontPaths: string[] = [];
+    const rootSet = new Set<string>();
+    const allNormalized = new Set<string>();
+
+    for (const entry of listed.entries) {
+      const norm = normalize(entry.path);
+      const lower = norm.toLowerCase();
+      if (seen.has(lower)) {
+        duplicatePaths.push(norm);
+      } else {
+        seen.add(lower);
+      }
+      allNormalized.add(lower);
+      if (lower.endsWith('.locres')) locresPaths.push(norm);
+      if (/\.(uasset|uexp|ufont|ttf|otf)$/i.test(lower) && /font/i.test(lower)) fontPaths.push(norm);
+      const firstSeg = norm.split('/')[0];
+      if (firstSeg) rootSet.add(firstSeg);
+    }
+
+    const allowedRoots = new Set([params.projectRoot.toLowerCase(), 'engine']);
+    const unexpectedRoots = Array.from(rootSet).filter((r) => !allowedRoots.has(r.toLowerCase()));
+    const missingExpectedPaths = params.expectedPaths
+      .map(normalize)
+      .filter((expected) => !allNormalized.has(expected.toLowerCase()));
+
+    return {
+      reopened: true,
+      pakPath: params.pakPath,
+      mountPoint: listed.info.mountPoint,
+      pakVersion: listed.info.pakVersion ? `V${listed.info.pakVersion}` : undefined,
+      entryCount: listed.entries.length,
+      locresPaths,
+      fontPaths,
+      duplicatePaths,
+      unexpectedRoots,
+      missingExpectedPaths,
+    };
+  } catch (err) {
+    return {
+      reopened: false,
+      pakPath: params.pakPath,
+      entryCount: 0,
+      locresPaths: [],
+      fontPaths: [],
+      duplicatePaths: [],
+      unexpectedRoots: [],
+      missingExpectedPaths: [],
+      error: err instanceof Error ? err.message : 'Could not reopen archive for index verification.',
+    };
+  }
+}
+
 function stageLocalizationTargetsToDir(params: {
   stageRoot: string;
   entries: TranslationEntry[];
@@ -213,11 +525,32 @@ function stageLocalizationTargetsToDir(params: {
   let totalBytesWritten = 0;
   let totalEntriesWritten = 0;
   let primaryLocresValid = true;
+  let roundTripValidated = true;
+  let roundTripError: string | undefined;
   let wroteAny = false;
 
   const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
   const userCultures = parseCultureList(params.overrideCulture, fallbackCulture || 'en');
   const entryCultures = detectAllSourceCultures(params.entries, params.targetLang, 'en');
+  const discoveredCulturesSet = new Set<string>(entryCultures);
+
+  const primarySiblingCultures = discoverSiblingLocalizationCultures({
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+    gameDir: params.gameDir,
+    projectRoot: resolvedProjectRoot,
+    targetName: primaryTargetName,
+    targetLang: params.targetLang,
+  });
+  for (const c of primarySiblingCultures) discoveredCulturesSet.add(c);
+
+  const hasLocmeta = detectLocmetaPresence({
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+    gameDir: params.gameDir,
+    projectRoot: resolvedProjectRoot,
+    targetName: primaryTargetName,
+  });
 
   for (const target of targets) {
     // Skip untouched Engine localization resources so we do not bloat override PAKs needlessly
@@ -227,21 +560,23 @@ function stageLocalizationTargetsToDir(params: {
     }
 
     const effectiveRoot = target.isEngineResource ? 'Engine' : resolvedProjectRoot;
-    const locresBin = Buffer.from(
-      writeLocresOptimizedV3(
-        target.entries.map((e) => ({
-          namespace: e.namespace ?? '',
-          key: e.sourceKey,
-          sourceStringHash: e.sourceHash ?? 0,
-          sourceText: e.sourceText,
-          value: e.translatedText.trim() || e.sourceText,
-        })),
-      ),
-    );
+    const mappedEntries = target.entries.map((e) => ({
+      namespace: e.namespace ?? '',
+      key: e.sourceKey,
+      sourceStringHash: e.sourceHash ?? 0,
+      sourceText: e.sourceText,
+      value: e.translatedText.trim() || e.sourceText,
+    }));
 
-    const validation = validateCompiledBuildOutput('locres', locresBin, target.entries.length);
-    if (!validation.valid) primaryLocresValid = false;
-    warnings.push(...validation.warnings);
+    const siblingCultures = discoverSiblingLocalizationCultures({
+      dataDir: params.dataDir,
+      projectId: params.projectId,
+      gameDir: params.gameDir,
+      projectRoot: effectiveRoot,
+      targetName: target.targetName,
+      targetLang: params.targetLang,
+    });
+    for (const c of siblingCultures) discoveredCulturesSet.add(c);
 
     // Determine exact cultures to emit
     const culturesToWrite: string[] = [];
@@ -256,15 +591,10 @@ function stageLocalizationTargetsToDir(params: {
     if (params.strategy === 'override_all') {
       for (const c of userCultures) addUnique(c);
       for (const c of entryCultures) addUnique(c);
-      const siblingCultures = discoverSiblingLocalizationCultures({
-        dataDir: params.dataDir,
-        projectId: params.projectId,
-        gameDir: params.gameDir,
-        projectRoot: effectiveRoot,
-        targetName: target.targetName,
-        targetLang: params.targetLang,
-      });
       for (const c of siblingCultures) addUnique(c);
+      if (culturesToWrite.length === 0) addUnique(target.sourceCulture || 'en');
+    } else if (params.strategy === 'selected_cultures') {
+      for (const c of userCultures) addUnique(c);
       if (culturesToWrite.length === 0) addUnique(target.sourceCulture || 'en');
     } else if (params.strategy === 'override_existing') {
       addUnique(userCultures[0] || target.sourceCulture || 'en');
@@ -275,7 +605,58 @@ function stageLocalizationTargetsToDir(params: {
       addUnique(params.targetLang || 'ka');
     }
 
+    let fallbackLocresBin: Buffer | null = null;
     for (const cult of culturesToWrite) {
+      let locresBin: Buffer;
+      let expectedForRoundTrip = mappedEntries.map((e) => ({
+        namespace: e.namespace,
+        key: e.key,
+        sourceStringHash: e.sourceStringHash,
+        value: e.value,
+      }));
+
+      // If this culture's original .locres is available on disk/extracted cache, merge into it
+      // so per-culture hashes and unrelated original keys are preserved faithfully.
+      const originalPath = findOriginalCultureLocresPath({
+        dataDir: params.dataDir,
+        projectId: params.projectId,
+        gameDir: params.gameDir,
+        projectRoot: effectiveRoot,
+        targetName: target.targetName,
+        culture: cult,
+        fileName: target.fileName,
+      });
+
+      if (originalPath) {
+        try {
+          const sourceBytes = new Uint8Array(fs.readFileSync(originalPath));
+          const merged = mergeTranslationsIntoSourceLocres(sourceBytes, mappedEntries);
+          locresBin = Buffer.from(writeLocresOptimizedV3(merged.entries));
+          expectedForRoundTrip = merged.entries;
+        } catch (mergeErr) {
+          warnings.push(
+            `Could not merge into original ${cult}/${target.fileName} (${mergeErr instanceof Error ? mergeErr.message : 'parse error'}); falling back to fresh v3 .locres.`,
+          );
+          if (!fallbackLocresBin) fallbackLocresBin = Buffer.from(writeLocresOptimizedV3(mappedEntries));
+          locresBin = fallbackLocresBin;
+        }
+      } else {
+        if (!fallbackLocresBin) fallbackLocresBin = Buffer.from(writeLocresOptimizedV3(mappedEntries));
+        locresBin = fallbackLocresBin;
+      }
+
+      const validation = validateCompiledBuildOutput('locres', locresBin, expectedForRoundTrip.length);
+      if (!validation.valid) primaryLocresValid = false;
+      warnings.push(...validation.warnings);
+
+      const rt = verifyLocresRoundTrip(new Uint8Array(locresBin), expectedForRoundTrip);
+      if (!rt.ok) {
+        roundTripValidated = false;
+        roundTripError = `${cult}/${target.fileName}: ${rt.error || 'round-trip mismatch'}`;
+        primaryLocresValid = false;
+        warnings.push(`Round-trip validation failed for ${roundTripError}`);
+      }
+
       const relPosix = path.posix.join(
         effectiveRoot,
         'Content',
@@ -288,10 +669,10 @@ function stageLocalizationTargetsToDir(params: {
       fs.mkdirSync(path.dirname(absOut), { recursive: true });
       fs.writeFileSync(absOut, locresBin);
       stagedRelativePaths.push(relPosix);
+      totalBytesWritten += locresBin.byteLength;
       wroteAny = true;
     }
 
-    totalBytesWritten += locresBin.byteLength;
     totalEntriesWritten += target.entries.length;
   }
 
@@ -315,6 +696,10 @@ function stageLocalizationTargetsToDir(params: {
     totalBytesWritten,
     totalEntriesWritten,
     primaryLocresValid,
+    detectedCultures: Array.from(discoveredCulturesSet),
+    hasLocmeta,
+    roundTripValidated,
+    roundTripError,
     warnings,
   };
 }
@@ -330,11 +715,23 @@ export function resolveGameLocalizationInstallPath(
   locTargetName = 'Game',
 ): string {
   if (explicitPath && explicitPath.trim().length > 0) {
-    return explicitPath.trim();
+    const trimmed = explicitPath.trim();
+    if (isAbsoluteFsPath(trimmed)) {
+      const inferred = inferUnrealRootFromModsPath(trimmed);
+      if (inferred && gameDir?.trim()) {
+        const rel = path.relative(path.resolve(gameDir), path.resolve(inferred.modsDir));
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+          return rel;
+        }
+      }
+      return inferred ? inferred.modsDir : trimmed;
+    }
+    return trimmed;
   }
-  if (!gameDir || !fs.existsSync(gameDir)) return '';
+  const effectiveRoot = resolveEffectiveUnrealGameRoot(gameDir);
+  if (!effectiveRoot || !fs.existsSync(effectiveRoot)) return '';
 
-  const diskRoot = detectUnrealProjectRootFromGameDir(gameDir);
+  const diskRoot = detectUnrealProjectRootFromGameDir(effectiveRoot);
   if (diskRoot) {
     if (format === 'pak') {
       return path.join(diskRoot, 'Content', 'Paks', '~mods');
@@ -343,7 +740,7 @@ export function resolveGameLocalizationInstallPath(
   }
 
   try {
-    const directPaks = path.join(gameDir, 'Content', 'Paks');
+    const directPaks = path.join(effectiveRoot, 'Content', 'Paks');
     if (fs.existsSync(directPaks) && fs.statSync(directPaks).isDirectory()) {
       return format === 'pak'
         ? path.join('Content', 'Paks', '~mods')
@@ -484,10 +881,12 @@ export async function createTestBuildToDisk(params: {
   spawnEnv?: NodeJS.ProcessEnv;
   dataDir?: string;
   gameDir?: string;
+  targetModsDir?: string;
   fonts?: GameFontAsset[];
   db?: QartuDatabase;
   project?: GameProject | null;
 }): Promise<BuildHistoryEntry> {
+  const effectiveGameDir = resolveEffectiveUnrealGameRoot(params.gameDir, params.targetModsDir ?? params.config.targetModsDir);
   const testBuildNumber = params.existingBuildsCount + 1;
   const buildId = `test_bld_${testBuildNumber}_${Date.now()}`;
   const outDir = path.join(params.testBuildsRoot, params.projectId, `build_${testBuildNumber}_${Date.now()}`);
@@ -517,7 +916,7 @@ export async function createTestBuildToDisk(params: {
       entries: plan.compiledEntries,
       project: params.project,
       fonts,
-      gameDir: params.gameDir,
+      gameDir: effectiveGameDir,
       dataDir: params.dataDir,
       projectId: params.projectId,
       targetLang: params.targetLang,
@@ -533,7 +932,7 @@ export async function createTestBuildToDisk(params: {
         dataDir: params.dataDir,
         toolsDir: params.toolsDir,
         stageDir: stageRoot,
-        gameDir: params.gameDir,
+        gameDir: effectiveGameDir,
         projectId: params.projectId,
         fonts,
         db: params.db,
@@ -545,7 +944,7 @@ export async function createTestBuildToDisk(params: {
       warnings.push(...rebuilt.warnings);
     }
 
-    const basePakVersion = detectBasePakVersionFromGameDir(params.gameDir);
+    const basePakVersion = detectBasePakVersionFromGameDir(effectiveGameDir);
     const packRes = await packArchive({
       inputDir: stageRoot,
       outputPakPath: pakOutPath,
@@ -563,20 +962,78 @@ export async function createTestBuildToDisk(params: {
       );
     }
 
-    const pakSize = fs.statSync(pakOutPath).size;
+    const companionFiles = collectBuildDeployableArtifacts({
+      id: buildId,
+      projectId: params.projectId,
+      version: `test-${testBuildNumber}`,
+      builtAt: '',
+      outputPath: pakOutPath,
+      outputDir: outDir,
+      sizeBytes: 0,
+      dryRun: false,
+      textCoveragePct: 0,
+      fontCoveragePct: null,
+      audioCoveragePct: null,
+      status: 'success',
+      filesCreated: [pakFileName],
+      warnings: [],
+      outputFormat: 'pak',
+    }).map((f) => path.basename(f));
+
+    if (detectGameUsesIoStore(effectiveGameDir, params.targetModsDir ?? params.config.targetModsDir)) {
+      const hasUtoc = companionFiles.some((f) => f.toLowerCase().endsWith('.utoc'));
+      if (!hasUtoc) {
+        warnings.push(
+          'Game ships IoStore (.utoc/.ucas) base archives. Localization .locres loads via .pak in ~mods; Zen .uasset overrides also require matching .utoc/.ucas companions.',
+        );
+      }
+    }
+
+    const expectedStagedFiles = [...stagedLoc.stagedRelativePaths, ...stagedFontFiles];
+    const pakVerification = await verifyPackedArchiveIndex({
+      pakPath: pakOutPath,
+      toolsDir: params.toolsDir,
+      expectedPaths: expectedStagedFiles,
+      projectRoot: stagedLoc.projectRoot,
+      jobId: `verify_test_${buildId}`,
+      spawnEnv: params.spawnEnv,
+    });
+    if (pakVerification.duplicatePaths.length > 0) {
+      warnings.push(`PAK index contains ${pakVerification.duplicatePaths.length} duplicate path(s).`);
+    }
+    if (pakVerification.unexpectedRoots.length > 0) {
+      warnings.push(`PAK index contains unexpected top-level root(s): ${pakVerification.unexpectedRoots.join(', ')}`);
+    }
+    if (pakVerification.missingExpectedPaths.length > 0) {
+      warnings.push(`PAK index is missing ${pakVerification.missingExpectedPaths.length} expected staged file(s).`);
+    }
+
+    const pakSize = companionFiles.reduce((sum, name) => {
+      try {
+        return sum + fs.statSync(path.join(outDir, name)).size;
+      } catch {
+        return sum;
+      }
+    }, 0);
     const localizationDiagnosis = diagnoseLocalizationActivation({
       project: params.project,
       targetCulture: params.targetLang,
       locresBytesWritten: stagedLoc.totalBytesWritten,
       locresEntriesWritten: stagedLoc.totalEntriesWritten,
       georgianEntriesCount,
-      pakMountPoint: '../../../',
+      pakMountPoint: pakVerification.mountPoint || '../../../',
       pakPath: pakOutPath,
-      pakVersion: basePakVersion,
+      pakVersion: pakVerification.pakVersion || basePakVersion,
       fonts,
       projectRootPrefix: stagedLoc.projectRoot,
       localizationTargetName: stagedLoc.primaryTargetName,
       stagedLocresPaths: stagedLoc.stagedRelativePaths,
+      detectedCultures: stagedLoc.detectedCultures,
+      hasLocmeta: stagedLoc.hasLocmeta,
+      roundTripValidated: stagedLoc.roundTripValidated,
+      roundTripError: stagedLoc.roundTripError,
+      pakVerification,
+      inGameVerified: false,
       cultureActivationStrategy: strategy,
       overrideCulture: overrideCult,
     });
@@ -586,6 +1043,13 @@ export async function createTestBuildToDisk(params: {
       userFonts,
       dryRun: false,
     });
+    warnings.push(...fontDiagnosis.warningsEn);
+
+    const pakIndexOk =
+      !pakVerification.reopened ||
+      (pakVerification.duplicatePaths.length === 0 &&
+        pakVerification.missingExpectedPaths.length === 0);
+    const validationPassed = stagedLoc.primaryLocresValid && stagedLoc.roundTripValidated && pakSize > 0 && pakIndexOk;
 
     const manifest = {
       buildId,
@@ -597,16 +1061,17 @@ export async function createTestBuildToDisk(params: {
       fileName: pakFileName,
       sizeBytes: pakSize,
       sha256: sha256File(pakOutPath),
-      pakVersion: basePakVersion,
+      pakVersion: pakVerification.pakVersion || basePakVersion,
       includedCount: plan.includedCount,
       excludedCount: plan.excludedCount,
       untranslatedPreservedCount: plan.untranslatedPreservedCount,
       errorSkippedCount: plan.errorSkippedCount,
-      stagedFiles: [...stagedLoc.stagedRelativePaths, ...stagedFontFiles],
+      stagedFiles: expectedStagedFiles,
       fontReplacements,
+      pakVerification,
       localizationDiagnosis,
       fontDiagnosis,
-      validationPassed: stagedLoc.primaryLocresValid && pakSize > 0,
+      validationPassed,
       createdAt: new Date().toISOString(),
     };
     fs.writeFileSync(path.join(outDir, 'test-build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -624,7 +1089,7 @@ export async function createTestBuildToDisk(params: {
       fontCoveragePct,
       audioCoveragePct: null,
       status: !manifest.validationPassed ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
-      filesCreated: [pakFileName],
+      filesCreated: companionFiles,
       warnings,
       outputFormat: 'pak',
       isTestBuild: true,
@@ -654,7 +1119,7 @@ export async function createTestBuildToDisk(params: {
   const looseStrategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_all';
   const looseDetectedCultures = detectAllSourceCultures(plan.compiledEntries, params.targetLang, 'en');
   const looseOverrideCult = (params.config.overrideCulture || looseDetectedCultures.join(', ') || 'en').trim() || 'en';
-  const looseDiskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
+  const looseDiskRoot = detectUnrealProjectRootFromGameDir(effectiveGameDir);
   const looseFallbackRoot = looseDiskRoot || determineProjectRootPrefix(params.project, fonts);
   const looseTargets = detectLocalizationTargetsFromEntries(plan.compiledEntries, looseFallbackRoot, looseOverrideCult);
   const loosePrimaryTarget = looseTargets.find((t) => !t.isEngineResource) ?? looseTargets[0];
@@ -753,12 +1218,14 @@ export async function buildPakPatchToDisk(params: {
   spawnEnv?: NodeJS.ProcessEnv;
   dataDir?: string;
   gameDir?: string;
+  targetModsDir?: string;
   fonts?: GameFontAsset[];
   db?: QartuDatabase;
   project?: GameProject | null;
   cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
 }): Promise<BuildHistoryEntry> {
+  const effectiveGameDir = resolveEffectiveUnrealGameRoot(params.gameDir, params.targetModsDir);
   const buildId = `bld_${Date.now()}`;
   const outDir = path.join(params.buildsRoot, params.projectId, buildId);
   const safeName = (params.projectName || 'Game').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -777,13 +1244,13 @@ export async function buildPakPatchToDisk(params: {
   const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_all';
   const detectedSourceCultures = detectAllSourceCultures(params.entries, params.targetLang, 'en');
   const overrideCult = (params.overrideCulture || detectedSourceCultures.join(', ') || 'en').trim() || 'en';
-  const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
+  const diskRoot = detectUnrealProjectRootFromGameDir(effectiveGameDir);
   const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, fonts);
   const detectedTargets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, overrideCult);
   const primaryTarget = detectedTargets.find((t) => !t.isEngineResource) ?? detectedTargets[0];
   const resolvedRoot =
     diskRoot || (primaryTarget && primaryTarget.projectRoot !== 'Engine' ? primaryTarget.projectRoot : fallbackRoot);
-  const basePakVersion = detectBasePakVersionFromGameDir(params.gameDir);
+  const basePakVersion = detectBasePakVersionFromGameDir(effectiveGameDir);
 
   if (params.dryRun) {
     const locresBin = Buffer.from(
@@ -847,7 +1314,7 @@ export async function buildPakPatchToDisk(params: {
     entries: params.entries,
     project: params.project,
     fonts,
-    gameDir: params.gameDir,
+    gameDir: effectiveGameDir,
     dataDir: params.dataDir,
     projectId: params.projectId,
     targetLang: params.targetLang,
@@ -863,7 +1330,7 @@ export async function buildPakPatchToDisk(params: {
       dataDir: params.dataDir,
       toolsDir: params.toolsDir,
       stageDir: stageRoot,
-      gameDir: params.gameDir,
+      gameDir: effectiveGameDir,
       projectId: params.projectId,
       fonts,
       db: params.db,
@@ -892,20 +1359,78 @@ export async function buildPakPatchToDisk(params: {
     );
   }
 
-  const pakSize = fs.statSync(pakOutPath).size;
+  const companionFiles = collectBuildDeployableArtifacts({
+    id: buildId,
+    projectId: params.projectId,
+    version: '1.0.0',
+    builtAt: '',
+    outputPath: pakOutPath,
+    outputDir: outDir,
+    sizeBytes: 0,
+    dryRun: false,
+    textCoveragePct: 0,
+    fontCoveragePct: null,
+    audioCoveragePct: null,
+    status: 'success',
+    filesCreated: [pakFileName],
+    warnings: [],
+    outputFormat: 'pak',
+  }).map((f) => path.basename(f));
+
+  if (detectGameUsesIoStore(effectiveGameDir, params.targetModsDir)) {
+    const hasUtoc = companionFiles.some((f) => f.toLowerCase().endsWith('.utoc'));
+    if (!hasUtoc) {
+      warnings.push(
+        'Game ships IoStore (.utoc/.ucas) base archives. Localization .locres loads via .pak in ~mods; Zen .uasset overrides also require matching .utoc/.ucas companions.',
+      );
+    }
+  }
+
+  const expectedStagedFiles = [...stagedLoc.stagedRelativePaths, ...stagedFontFiles];
+  const pakVerification = await verifyPackedArchiveIndex({
+    pakPath: pakOutPath,
+    toolsDir: params.toolsDir,
+    expectedPaths: expectedStagedFiles,
+    projectRoot: stagedLoc.projectRoot,
+    jobId: `verify_build_${buildId}`,
+    spawnEnv: params.spawnEnv,
+  });
+  if (pakVerification.duplicatePaths.length > 0) {
+    warnings.push(`PAK index contains ${pakVerification.duplicatePaths.length} duplicate path(s).`);
+  }
+  if (pakVerification.unexpectedRoots.length > 0) {
+    warnings.push(`PAK index contains unexpected top-level root(s): ${pakVerification.unexpectedRoots.join(', ')}`);
+  }
+  if (pakVerification.missingExpectedPaths.length > 0) {
+    warnings.push(`PAK index is missing ${pakVerification.missingExpectedPaths.length} expected staged file(s).`);
+  }
+
+  const pakSize = companionFiles.reduce((sum, name) => {
+    try {
+      return sum + fs.statSync(path.join(outDir, name)).size;
+    } catch {
+      return sum;
+    }
+  }, 0);
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
     locresBytesWritten: stagedLoc.totalBytesWritten,
     locresEntriesWritten: stagedLoc.totalEntriesWritten,
     georgianEntriesCount,
-    pakMountPoint: '../../../',
+    pakMountPoint: pakVerification.mountPoint || '../../../',
     pakPath: pakOutPath,
-    pakVersion: basePakVersion,
+    pakVersion: pakVerification.pakVersion || basePakVersion,
     fonts,
     projectRootPrefix: stagedLoc.projectRoot,
     localizationTargetName: stagedLoc.primaryTargetName,
     stagedLocresPaths: stagedLoc.stagedRelativePaths,
+    detectedCultures: stagedLoc.detectedCultures,
+    hasLocmeta: stagedLoc.hasLocmeta,
+    roundTripValidated: stagedLoc.roundTripValidated,
+    roundTripError: stagedLoc.roundTripError,
+    pakVerification,
+    inGameVerified: false,
     cultureActivationStrategy: strategy,
     overrideCulture: overrideCult,
   });
@@ -915,6 +1440,13 @@ export async function buildPakPatchToDisk(params: {
     userFonts,
     dryRun: false,
   });
+  warnings.push(...fontDiagnosis.warningsEn);
+
+  const pakIndexOk =
+    !pakVerification.reopened ||
+    (pakVerification.duplicatePaths.length === 0 &&
+      pakVerification.missingExpectedPaths.length === 0);
+  const validationPassed = stagedLoc.primaryLocresValid && stagedLoc.roundTripValidated && pakSize > 0 && pakIndexOk;
 
   const manifest = {
     buildId,
@@ -923,11 +1455,13 @@ export async function buildPakPatchToDisk(params: {
     fileName: pakFileName,
     sizeBytes: pakSize,
     sha256: sha256File(pakOutPath),
-    pakVersion: basePakVersion,
-    stagedFiles: [...stagedLoc.stagedRelativePaths, ...stagedFontFiles],
+    pakVersion: pakVerification.pakVersion || basePakVersion,
+    stagedFiles: expectedStagedFiles,
     fontReplacements,
+    pakVerification,
     localizationDiagnosis,
     fontDiagnosis,
+    validationPassed,
     createdAt: new Date().toISOString(),
   };
   fs.writeFileSync(path.join(outDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -944,12 +1478,12 @@ export async function buildPakPatchToDisk(params: {
     textCoveragePct,
     fontCoveragePct,
     audioCoveragePct: null,
-    status: warnings.length > 0 ? 'warning' : 'success',
-    filesCreated: [pakFileName],
+    status: !validationPassed ? 'blocked' : warnings.length > 0 ? 'warning' : 'success',
+    filesCreated: companionFiles,
     warnings,
     outputFormat: 'pak',
     isTestBuild: false,
-    validationPassed: pakSize > 0,
+    validationPassed,
     fontReplacements,
     localizationDiagnosis,
     fontDiagnosis,
@@ -998,68 +1532,164 @@ export function createRestorePointForFiles(params: {
   };
 }
 
-export function installBuiltFileIntoGame(params: {
+export interface InstalledModsResult {
+  restorePoint: RestorePoint;
+  installedModsDir: string;
+  installedFiles: string[];
+  effectiveGameDir: string;
+}
+
+/**
+ * Copies ALL built localization artifacts (.pak, .utoc, .ucas, or loose files) into the exact
+ * target Unreal Engine ~mods folder, creating the folder if needed, backing up and removing only
+ * stale zzz_QartuGame_* archives, and verifying byte-size integrity after copy.
+ */
+export function installBuiltArtifactsIntoModsFolder(params: {
   projectId: string;
   build: BuildHistoryEntry;
-  gameDir: string;
-  targetSubdir: string;
+  gameDir?: string;
+  targetSubdir?: string;
+  targetModsDir?: string;
   backupsRoot: string;
   gameVersion: string;
-}): RestorePoint {
-  const builtFile = params.build.outputPath;
-  if (!fs.existsSync(builtFile)) {
-    throw new Error(`Built patch file does not exist: ${builtFile}`);
+}): InstalledModsResult {
+  const sourceArtifacts = collectBuildDeployableArtifacts(params.build);
+  if (sourceArtifacts.length === 0) {
+    throw new Error(`Built patch file does not exist: ${params.build.outputPath}`);
   }
-  const fileName = path.basename(builtFile);
-  const relDest = path.join(params.targetSubdir, fileName);
-  const absDest = assertPathInside(params.gameDir, path.join(params.gameDir, relDest));
-  const absTargetDir = assertPathInside(params.gameDir, path.join(params.gameDir, params.targetSubdir));
-  const alreadyExists = fs.existsSync(absDest);
 
-  // Clean up any stale older QartuGame _P.pak builds in the same ~mods directory
-  // (backing them up first so Restore Original reverses cleanly). Never touch base/other mod .pak files!
-  const staleQartuPaks: string[] = [];
-  if (
-    params.build.outputFormat === 'pak' &&
-    /^zzz_qartugame_/i.test(fileName) &&
-    fs.existsSync(absTargetDir)
-  ) {
+  let absTargetDir: string;
+  let effectiveGameDir: string;
+  let relTargetSubdir: string;
+
+  const explicitMods = params.targetModsDir?.trim();
+  if (explicitMods && isAbsoluteFsPath(explicitMods)) {
+    absTargetDir = path.resolve(explicitMods);
+    const inferred = inferUnrealRootFromModsPath(absTargetDir);
+    if (inferred?.gameRootDir) {
+      effectiveGameDir = path.resolve(inferred.gameRootDir);
+    } else if (params.gameDir?.trim()) {
+      effectiveGameDir = path.resolve(params.gameDir.trim());
+    } else {
+      effectiveGameDir = path.dirname(absTargetDir);
+    }
+    const rel = path.relative(effectiveGameDir, absTargetDir);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      effectiveGameDir = path.dirname(absTargetDir);
+      relTargetSubdir = path.basename(absTargetDir);
+    } else {
+      relTargetSubdir = rel;
+    }
+  } else {
+    if (!params.gameDir?.trim()) {
+      throw new Error('Target mod folder (~mods) or game directory must be configured.');
+    }
+    const rawSubdir = (params.targetSubdir || explicitMods || '').trim();
+    if (!rawSubdir) {
+      throw new Error('Verified patch install path is not configured for this project.');
+    }
+    if (isAbsoluteFsPath(rawSubdir)) {
+      return installBuiltArtifactsIntoModsFolder({
+        ...params,
+        targetModsDir: rawSubdir,
+        targetSubdir: undefined,
+      });
+    }
+    effectiveGameDir = path.resolve(params.gameDir.trim());
+    relTargetSubdir = rawSubdir;
+    absTargetDir = assertPathInside(effectiveGameDir, path.join(effectiveGameDir, relTargetSubdir));
+  }
+
+  // Ensure ~mods directory exists before checking stale files or copying artifacts
+  fs.mkdirSync(absTargetDir, { recursive: true });
+  assertPathInside(effectiveGameDir, absTargetDir);
+
+  const incomingNamesLower = new Set(sourceArtifacts.map((f) => path.basename(f).toLowerCase()));
+  const incomingIsQartuArchive = sourceArtifacts.some((f) =>
+    /^zzz_qartugame_.*\.(pak|utoc|ucas)$/i.test(path.basename(f)),
+  );
+
+  // Clean up any stale older QartuGame .pak/.utoc/.ucas builds in the same ~mods directory
+  // (backing them up first so Restore Original reverses cleanly). Never touch base/other mod files!
+  const staleQartuFiles: string[] = [];
+  if (incomingIsQartuArchive) {
     try {
       for (const f of fs.readdirSync(absTargetDir, { withFileTypes: true })) {
         if (!f.isFile()) continue;
-        if (!/^zzz_qartugame_.*\.pak$/i.test(f.name)) continue;
-        if (f.name.toLowerCase() === fileName.toLowerCase()) continue;
-        staleQartuPaks.push(path.join(params.targetSubdir, f.name));
+        if (!/^zzz_qartugame_.*\.(pak|utoc|ucas)$/i.test(f.name)) continue;
+        if (incomingNamesLower.has(f.name.toLowerCase())) continue;
+        staleQartuFiles.push(path.join(relTargetSubdir, f.name));
       }
     } catch {
       // Ignore unreadable dir
     }
   }
 
-  const filesToReplace = [...(alreadyExists ? [relDest] : []), ...staleQartuPaks];
-  const filesToAdd = alreadyExists ? [] : [relDest];
+  const filesToReplace: string[] = [...staleQartuFiles];
+  const filesToAdd: string[] = [];
+  for (const src of sourceArtifacts) {
+    const fileName = path.basename(src);
+    const relDest = path.join(relTargetSubdir, fileName);
+    const absDest = assertPathInside(effectiveGameDir, path.join(effectiveGameDir, relDest));
+    if (fs.existsSync(absDest)) {
+      filesToReplace.push(relDest);
+    } else {
+      filesToAdd.push(relDest);
+    }
+  }
 
   const rp = createRestorePointForFiles({
     projectId: params.projectId,
     buildId: params.build.id,
-    gameDir: params.gameDir,
+    gameDir: effectiveGameDir,
     backupsRoot: params.backupsRoot,
     gameVersion: params.gameVersion,
     filesToAdd,
     filesToReplace,
   });
 
-  // Remove stale QartuGame .pak files only AFTER their SHA-256 backups are safely written
-  for (const staleRel of staleQartuPaks) {
-    const staleAbs = assertPathInside(params.gameDir, path.join(params.gameDir, staleRel));
+  // Remove stale QartuGame .pak/.utoc/.ucas files only AFTER their SHA-256 backups are safely written
+  for (const staleRel of staleQartuFiles) {
+    const staleAbs = assertPathInside(effectiveGameDir, path.join(effectiveGameDir, staleRel));
     if (fs.existsSync(staleAbs)) {
       fs.unlinkSync(staleAbs);
     }
   }
 
-  fs.mkdirSync(path.dirname(absDest), { recursive: true });
-  fs.copyFileSync(builtFile, absDest);
-  return rp;
+  const installedFiles: string[] = [];
+  for (const src of sourceArtifacts) {
+    const fileName = path.basename(src);
+    const relDest = path.join(relTargetSubdir, fileName);
+    const absDest = assertPathInside(effectiveGameDir, path.join(effectiveGameDir, relDest));
+    fs.mkdirSync(path.dirname(absDest), { recursive: true });
+    fs.copyFileSync(src, absDest);
+
+    const srcSize = fs.statSync(src).size;
+    const dstSize = fs.existsSync(absDest) ? fs.statSync(absDest).size : -1;
+    if (dstSize !== srcSize) {
+      throw new Error(`Copy verification failed for ${fileName} in ${absTargetDir} (expected ${srcSize} bytes, got ${dstSize}).`);
+    }
+    installedFiles.push(absDest);
+  }
+
+  return {
+    restorePoint: rp,
+    installedModsDir: absTargetDir,
+    installedFiles,
+    effectiveGameDir,
+  };
+}
+
+export function installBuiltFileIntoGame(params: {
+  projectId: string;
+  build: BuildHistoryEntry;
+  gameDir: string;
+  targetSubdir: string;
+  targetModsDir?: string;
+  backupsRoot: string;
+  gameVersion: string;
+}): RestorePoint {
+  return installBuiltArtifactsIntoModsFolder(params).restorePoint;
 }
 
 export function verifyActiveRestorePointInstalled(gameDir: string, restorePoints: RestorePoint[]): boolean {
