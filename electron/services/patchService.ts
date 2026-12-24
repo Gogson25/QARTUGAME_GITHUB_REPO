@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -51,6 +52,202 @@ export interface BackupEntry {
   relativePath: string;
   originalHash: string;
   backupPath: string;
+}
+
+/**
+ * Inspects Unreal Engine INI files (on disk under Config/ or extracted under dataDir)
+ * for real culture/localization configuration directives (NativeCulture, CulturesToStage,
+ * LocalizationPaths, active Culture=). Read-only and bounded in file count/size.
+ */
+export function inspectGameLocalizationIniHints(params: {
+  gameDir?: string;
+  projectRoot?: string;
+  dataDir?: string;
+  projectId?: string;
+}): string[] {
+  const hints: string[] = [];
+  const candidateFiles: string[] = [];
+  const targetIniNames = ['DefaultGame.ini', 'DefaultEngine.ini', 'GameUserSettings.ini'];
+
+  const addIfExists = (filePath: string) => {
+    try {
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        candidateFiles.push(path.resolve(filePath));
+      }
+    } catch {
+      // Ignore unreadable paths
+    }
+  };
+
+  if (params.gameDir?.trim()) {
+    const root = path.resolve(params.gameDir.trim());
+    const subdirs = [
+      params.projectRoot ? path.join(root, params.projectRoot, 'Config') : '',
+      path.join(root, 'Config'),
+      params.projectRoot ? path.join(root, params.projectRoot, 'Saved', 'Config', 'Windows') : '',
+      params.projectRoot ? path.join(root, params.projectRoot, 'Saved', 'Config', 'WindowsNoEditor') : '',
+    ].filter(Boolean);
+    for (const dir of subdirs) {
+      for (const name of targetIniNames) {
+        addIfExists(path.join(dir, name));
+      }
+    }
+  }
+
+  if (params.dataDir?.trim() && params.projectId?.trim()) {
+    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+    try {
+      const stack = [extractRoot];
+      let visited = 0;
+      while (stack.length > 0 && visited < 400) {
+        const cur = stack.pop()!;
+        if (!fs.existsSync(cur)) continue;
+        for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+          visited += 1;
+          const full = path.join(cur, entry.name);
+          if (entry.isDirectory()) {
+            if (visited < 400) stack.push(full);
+          } else if (entry.isFile() && targetIniNames.some((n) => n.toLowerCase() === entry.name.toLowerCase())) {
+            addIfExists(full);
+          }
+        }
+      }
+    } catch {
+      // Best-effort scan
+    }
+  }
+
+  const seenFiles = new Set<string>();
+  const seenHints = new Set<string>();
+  const directiveRe = /^\s*(?:\+|-)?(NativeCulture|CulturesToStage|LocalizationPaths|Culture|Language|bUseDynamicCulture)\s*=\s*(.+?)\s*$/i;
+
+  for (const file of candidateFiles) {
+    if (seenFiles.has(file)) continue;
+    seenFiles.add(file);
+    try {
+      const stat = fs.statSync(file);
+      if (stat.size > 512 * 1024) continue;
+      const text = fs.readFileSync(file, 'utf-8');
+      const fileLabel = path.basename(file);
+      for (const line of text.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) continue;
+        const m = directiveRe.exec(trimmed);
+        if (!m) continue;
+        const hint = `${fileLabel}: ${m[1]}=${m[2]}`;
+        if (!seenHints.has(hint)) {
+          seenHints.add(hint);
+          hints.push(hint);
+        }
+        if (hints.length >= 20) return hints;
+      }
+    } catch {
+      // Ignore unreadable INI
+    }
+  }
+
+  return hints;
+}
+
+/**
+ * Inspects a game's base non-QartuGame .pak file (if present and repak is available)
+ * to discover its real Unreal mount point instead of blindly assuming '../../../'.
+ */
+export async function detectBasePakMountPoint(
+  gameDir: string | undefined,
+  toolsDir: string,
+  spawnEnv?: NodeJS.ProcessEnv,
+): Promise<string> {
+  const fallback = '../../../';
+  if (!gameDir?.trim()) return fallback;
+  const projectRoot = detectUnrealProjectRootFromGameDir(gameDir);
+  if (!projectRoot) return fallback;
+  const paksDir = path.join(path.resolve(gameDir.trim()), projectRoot, 'Content', 'Paks');
+  if (!fs.existsSync(paksDir)) return fallback;
+
+  let basePakPath: string | null = null;
+  try {
+    const entries = fs.readdirSync(paksDir, { withFileTypes: true });
+    const candidates = entries
+      .filter((e) => e.isFile() && /\.pak$/i.test(e.name) && !/^zzz_qartugame_/i.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    if (candidates.length > 0) {
+      basePakPath = path.join(paksDir, candidates[0]);
+    }
+  } catch {
+    return fallback;
+  }
+
+  if (!basePakPath) return fallback;
+
+  try {
+    const listed = await listArchiveEntries(
+      basePakPath,
+      toolsDir,
+      `probe_mount_${Date.now()}`,
+      undefined,
+      undefined,
+      spawnEnv ? { spawnEnv } : undefined,
+    );
+    const mp = listed.info.mountPoint?.trim();
+    if (mp && mp.startsWith('../')) {
+      return mp.endsWith('/') ? mp : `${mp}/`;
+    }
+  } catch {
+    // Fallback cleanly when repak is absent or base pak is encrypted
+  }
+
+  return fallback;
+}
+
+/**
+ * Checks whether the target game's executable appears to be running on Windows.
+ * Always uses execFile with shell: false; returns { running: false } cleanly on non-Windows.
+ */
+export async function detectRunningGameProcess(
+  gameDir?: string,
+  exeName?: string,
+): Promise<{ running: boolean; processName?: string }> {
+  if (process.platform !== 'win32') {
+    return { running: false };
+  }
+
+  const candidateNames = new Set<string>();
+  if (exeName?.trim()) {
+    candidateNames.add(path.basename(exeName.trim()));
+  }
+  if (gameDir?.trim()) {
+    try {
+      const root = path.resolve(gameDir.trim());
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (entry.isFile() && /\.exe$/i.test(entry.name) && !/unins|crash|prereq/i.test(entry.name)) {
+          candidateNames.add(entry.name);
+        }
+      }
+    } catch {
+      // Ignore unreadable directory
+    }
+  }
+
+  if (candidateNames.size === 0) return { running: false };
+
+  return new Promise((resolve) => {
+    execFile('tasklist', ['/FO', 'CSV', '/NH'], { shell: false, timeout: 4000, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve({ running: false });
+        return;
+      }
+      const lowerOut = stdout.toLowerCase();
+      for (const name of candidateNames) {
+        if (lowerOut.includes(`"${name.toLowerCase()}"`)) {
+          resolve({ running: true, processName: name });
+          return;
+        }
+      }
+      resolve({ running: false });
+    });
+  });
 }
 
 /**
@@ -796,6 +993,12 @@ export function buildRealPatchToDisk(params: {
   const resolvedRoot =
     diskRoot || (primaryTarget && primaryTarget.projectRoot !== 'Engine' ? primaryTarget.projectRoot : fallbackRoot);
 
+  const extraIniHints = inspectGameLocalizationIniHints({
+    gameDir: params.project?.gameDir,
+    projectRoot: resolvedRoot,
+    projectId: params.projectId,
+  });
+
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
@@ -808,6 +1011,7 @@ export function buildRealPatchToDisk(params: {
     localizationTargetName: primaryTarget?.targetName || 'Game',
     cultureActivationStrategy: strategy,
     overrideCulture: overrideCult,
+    extraIniHints,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,
@@ -944,13 +1148,21 @@ export async function createTestBuildToDisk(params: {
       warnings.push(...rebuilt.warnings);
     }
 
+    const runningProc = await detectRunningGameProcess(effectiveGameDir);
+    if (runningProc.running && runningProc.processName) {
+      warnings.push(
+        `Game process "${runningProc.processName}" appears to be running. Close the game before copying the patch into ~mods to avoid file locks.`,
+      );
+    }
+
     const basePakVersion = detectBasePakVersionFromGameDir(effectiveGameDir);
+    const detectedMountPoint = await detectBasePakMountPoint(effectiveGameDir, params.toolsDir, params.spawnEnv);
     const packRes = await packArchive({
       inputDir: stageRoot,
       outputPakPath: pakOutPath,
       toolsDir: params.toolsDir,
       version: basePakVersion,
-      mountPoint: '../../../',
+      mountPoint: detectedMountPoint,
       jobId: `test_pack_${buildId}`,
       spawnEnv: params.spawnEnv,
     });
@@ -1015,13 +1227,19 @@ export async function createTestBuildToDisk(params: {
         return sum;
       }
     }, 0);
+    const extraIniHints = inspectGameLocalizationIniHints({
+      gameDir: effectiveGameDir,
+      projectRoot: stagedLoc.projectRoot,
+      dataDir: params.dataDir,
+      projectId: params.projectId,
+    });
     const localizationDiagnosis = diagnoseLocalizationActivation({
       project: params.project,
       targetCulture: params.targetLang,
       locresBytesWritten: stagedLoc.totalBytesWritten,
       locresEntriesWritten: stagedLoc.totalEntriesWritten,
       georgianEntriesCount,
-      pakMountPoint: pakVerification.mountPoint || '../../../',
+      pakMountPoint: pakVerification.mountPoint || detectedMountPoint,
       pakPath: pakOutPath,
       pakVersion: pakVerification.pakVersion || basePakVersion,
       fonts,
@@ -1036,6 +1254,7 @@ export async function createTestBuildToDisk(params: {
       inGameVerified: false,
       cultureActivationStrategy: strategy,
       overrideCulture: overrideCult,
+      extraIniHints,
     });
     const fontDiagnosis = diagnoseFontRendering({
       fonts,
@@ -1129,6 +1348,13 @@ export async function createTestBuildToDisk(params: {
       ? loosePrimaryTarget.projectRoot
       : looseFallbackRoot);
 
+  const looseIniHints = inspectGameLocalizationIniHints({
+    gameDir: effectiveGameDir,
+    projectRoot: looseRoot,
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+  });
+
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
@@ -1141,6 +1367,7 @@ export async function createTestBuildToDisk(params: {
     localizationTargetName: loosePrimaryTarget?.targetName || 'Game',
     cultureActivationStrategy: looseStrategy,
     overrideCulture: looseOverrideCult,
+    extraIniHints: looseIniHints,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,
@@ -1264,6 +1491,12 @@ export async function buildPakPatchToDisk(params: {
         })),
       ),
     );
+    const dryRunIniHints = inspectGameLocalizationIniHints({
+      gameDir: effectiveGameDir,
+      projectRoot: resolvedRoot,
+      dataDir: params.dataDir,
+      projectId: params.projectId,
+    });
     const localizationDiagnosis = diagnoseLocalizationActivation({
       project: params.project,
       targetCulture: params.targetLang,
@@ -1278,6 +1511,7 @@ export async function buildPakPatchToDisk(params: {
       localizationTargetName: primaryTarget?.targetName || 'Game',
       cultureActivationStrategy: strategy,
       overrideCulture: overrideCult,
+      extraIniHints: dryRunIniHints,
     });
     const fontDiagnosis = diagnoseFontRendering({
       fonts,
@@ -1342,12 +1576,20 @@ export async function buildPakPatchToDisk(params: {
     warnings.push(...rebuilt.warnings);
   }
 
+  const runningProc = await detectRunningGameProcess(effectiveGameDir);
+  if (runningProc.running && runningProc.processName) {
+    warnings.push(
+      `Game process "${runningProc.processName}" appears to be running. Close the game before copying the patch into ~mods to avoid file locks.`,
+    );
+  }
+
+  const detectedMountPoint = await detectBasePakMountPoint(effectiveGameDir, params.toolsDir, params.spawnEnv);
   const packRes = await packArchive({
     inputDir: stageRoot,
     outputPakPath: pakOutPath,
     toolsDir: params.toolsDir,
     version: basePakVersion,
-    mountPoint: '../../../',
+    mountPoint: detectedMountPoint,
     jobId: `pack_${buildId}`,
     spawnEnv: params.spawnEnv,
   });
@@ -1412,13 +1654,19 @@ export async function buildPakPatchToDisk(params: {
       return sum;
     }
   }, 0);
+  const extraIniHints = inspectGameLocalizationIniHints({
+    gameDir: effectiveGameDir,
+    projectRoot: stagedLoc.projectRoot,
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+  });
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
     locresBytesWritten: stagedLoc.totalBytesWritten,
     locresEntriesWritten: stagedLoc.totalEntriesWritten,
     georgianEntriesCount,
-    pakMountPoint: pakVerification.mountPoint || '../../../',
+    pakMountPoint: pakVerification.mountPoint || detectedMountPoint,
     pakPath: pakOutPath,
     pakVersion: pakVerification.pakVersion || basePakVersion,
     fonts,
@@ -1433,6 +1681,7 @@ export async function buildPakPatchToDisk(params: {
     inGameVerified: false,
     cultureActivationStrategy: strategy,
     overrideCulture: overrideCult,
+    extraIniHints,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,

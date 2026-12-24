@@ -84,10 +84,14 @@ export async function runFullSystemDiagnostics(params: {
         : 'Atomic JSON saves remain safe, though native SQLite is faster on 50k+ string games.',
     remediationKa: !integrity.ok
       ? 'შექმენით სარეზერვო ასლი ან აღადგინეთ ბოლო ვალიდური backup.'
-      : 'Windows დესკტოპ ბილდში `better-sqlite3` კომპილდება ავტომატურად.',
+      : dbInfo.driver === 'sqlite'
+        ? 'მოქმედება არ არის საჭირო.'
+        : 'Windows დესკტოპ ბილდში `better-sqlite3` კომპილდება და JSON მონაცემები ავტომატურად მიგრირდება სარეზერვო ასლის შექმნით.',
     remediationEn: !integrity.ok
       ? 'Create or restore from a verified project backup in the Backups view.'
-      : 'Native better-sqlite3 binds automatically inside packaged Windows Electron builds.',
+      : dbInfo.driver === 'sqlite'
+        ? 'No action needed.'
+        : 'Packaged Windows Electron builds rebuild better-sqlite3 automatically and migrate existing JSON data with a backup.',
     technicalDetail: integrity.details,
   });
 

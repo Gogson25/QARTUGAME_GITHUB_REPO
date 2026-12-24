@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Download,
   FolderOpen,
@@ -9,8 +8,19 @@ import {
   PackageCheck,
   Play,
   RotateCcw,
-  ShieldAlert,
 } from 'lucide-react';
+import {
+  Button,
+  EmptyState,
+  InlineNotice,
+  Input,
+  ModalShell,
+  PageHeader,
+  Panel,
+  ProgressBar,
+  Select,
+  StatusText,
+} from '../components/ui/Primitives';
 import type {
   AudioAsset,
   BuildHistoryEntry,
@@ -146,17 +156,21 @@ export function BuildTestView({
 
   if (!project) {
     return (
-      <div className="mx-auto flex max-w-[960px] flex-col items-center justify-center p-16 text-center">
-        <FolderPlus className="mb-4 h-12 w-12 text-[var(--qg-accent)]/80" />
-        <h2 className="text-base font-semibold text-white">
-          {isKa ? 'პაჩის ასაგებად აირჩიეთ პროექტი' : 'Select or import a project to build a patch'}
-        </h2>
-        <button
-          onClick={onOpenWizard}
-          className="mt-5 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
-        >
-          {isKa ? 'თამაშის / ფაილის დამატება' : 'Add Game / File'}
-        </button>
+      <div className="mx-auto max-w-[960px] p-8">
+        <EmptyState
+          icon={<FolderPlus className="h-5 w-5" />}
+          title={isKa ? 'პაჩის ასაგებად აირჩიეთ პროექტი' : 'Select or import a project to build a patch'}
+          description={
+            isKa
+              ? 'დაამატეთ ან აირჩიეთ თამაშის პროექტი .pak / .locres პაჩების აგებისა და თამაშში ტესტირებისთვის.'
+              : 'Import or select a game project to compile Unreal Engine localization packages and test them in-game.'
+          }
+          action={
+            <Button variant="primary" onClick={onOpenWizard}>
+              {isKa ? 'თამაშის / ფაილის დამატება' : 'Add Game / File'}
+            </Button>
+          }
+        />
       </div>
     );
   }
@@ -527,207 +541,208 @@ export function BuildTestView({
   };
 
   return (
-    <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-white">{isKa ? 'პაჩის აგება, ტესტი და გაშვება' : 'Build, Test & Game Launch'}</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            {project.name} · {project.engine} {project.engineVersion}
-            {project.patchInstallPath ? ` · ${project.patchInstallPath}` : ''}
-          </p>
-        </div>
-        {onOpenTestBuild && (
-          <button
-            type="button"
-            onClick={onOpenTestBuild}
-            className="inline-flex items-center gap-2 rounded-lg border border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/15 px-4 py-2 text-xs font-semibold text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/25"
-          >
-            <Hammer className="h-4 w-4" />
-            <span>{isKa ? 'ტესტ ბილდის შექმნა (ნებისმიერ ეტაპზე)' : 'Create Test Build (Any Stage)'}</span>
-          </button>
-        )}
-      </div>
+    <div className="mx-auto max-w-[1440px] space-y-5 p-6 lg:p-8">
+      <PageHeader
+        title={isKa ? 'პაჩის აგება, ტესტი და გაშვება' : 'Build Center & Game Launch'}
+        subtitle={`${project.name} · ${project.engine} ${project.engineVersion}${
+          project.patchInstallPath ? ` · ${project.patchInstallPath}` : ''
+        }`}
+        actions={
+          onOpenTestBuild && (
+            <Button
+              type="button"
+              variant="subtle"
+              size="sm"
+              leftIcon={<Hammer className="h-3.5 w-3.5" />}
+              onClick={onOpenTestBuild}
+            >
+              {isKa ? 'ტესტ ბილდის შექმნა (ნებისმიერ ეტაპზე)' : 'Create Test Build (Any Stage)'}
+            </Button>
+          )
+        }
+      />
 
       {/* Coverage Strip */}
-      <div className="grid grid-cols-1 divide-y divide-[var(--qg-border)] rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-        <div className="p-5">
-          <div className="text-xs text-slate-400">TEXT COVERAGE</div>
-          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--qg-accent)]">{textCoveragePct}%</div>
-          <div className="mt-1 text-[11px] text-slate-500">{translatedStrings} / {totalStrings} strings</div>
-        </div>
-        <div className="p-5">
-          <div className="text-xs text-slate-400">FONT COVERAGE</div>
-          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-white">
-            {fontCoveragePct === null ? 'N/A' : `${fontCoveragePct}%`}
+      <Panel className="grid grid-cols-1 divide-y divide-[var(--qg-border)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <div className="space-y-2 p-5">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'ტექსტის დაფარვა' : 'Text Coverage'}</span>
+            <span className="font-mono text-xs tabular-nums text-[var(--qg-accent-soft)]">{textCoveragePct}%</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {fontCoveragePct === null ? (isKa ? 'არ არის იმპორტირებული' : 'None imported') : `${fonts.length} font(s)`}
+          <ProgressBar value={textCoveragePct} tone="accent" />
+          <div className="text-[11px] tabular-nums text-[var(--qg-text-secondary)]">
+            {translatedStrings} / {totalStrings} {isKa ? 'სტრიქონი' : 'strings'}
           </div>
         </div>
-        <div className="p-5">
-          <div className="text-xs text-slate-400">AUDIO COVERAGE</div>
-          <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-white">
-            {audioCoveragePct === null ? 'N/A' : `${audioCoveragePct}%`}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {audioCoveragePct === null ? (isKa ? 'ტექსტური პაჩი' : 'Text-only patch') : `${audioAssets.length} clip(s)`}
-          </div>
-        </div>
-      </div>
-
-      {/* Strict Pre-Build Validation Gate */}
-      <div
-        className={`rounded-xl border p-4 text-xs ${
-          blockingEntries.length > 0
-            ? 'border-red-500/40 bg-red-500/10 text-red-100'
-            : warningEntries.length > 0 || missingGlyphFonts.length > 0
-              ? 'border-amber-500/35 bg-amber-500/10 text-amber-100'
-              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100'
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-semibold">
-            {blockingEntries.length > 0 ? (
-              <AlertTriangle className="h-4 w-4 text-red-400" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-            )}
-            <span>
-              {blockingEntries.length > 0
-                ? isKa
-                  ? `პრე-აგების ვალიდაცია ჩავარდა — ${blockingEntries.length} ბლოკირების შეცდომა`
-                  : `Pre-Build Validation Failed — ${blockingEntries.length} Blocking Error(s)`
-                : entries.length === 0
-                  ? isKa
-                    ? 'სტრიქონები ჯერ არ არის იმპორტირებული'
-                    : 'No entries imported yet'
-                  : isKa
-                    ? 'პრე-აგების ვალიდაცია გავლილია (კრიტიკული შეცდომები არ არის)'
-                    : 'Pre-Build Validation Passed (0 blocking errors)'}
+        <div className="space-y-2 p-5">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'ფონტების დაფარვა' : 'Font Coverage'}</span>
+            <span className="font-mono text-xs tabular-nums text-[var(--qg-text)]">
+              {fontCoveragePct === null ? 'N/A' : `${fontCoveragePct}%`}
             </span>
           </div>
-          {blockingEntries.length > 0 && (
-            <button
-              onClick={onShowErrors}
-              className="rounded border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-[11px] font-medium text-red-100 hover:bg-red-500/30"
-            >
+          <ProgressBar value={fontCoveragePct ?? 0} tone={fontCoveragePct === 100 ? 'success' : 'warning'} />
+          <div className="text-[11px] tabular-nums text-[var(--qg-text-secondary)]">
+            {fontCoveragePct === null
+              ? isKa ? 'არ არის იმპორტირებული' : 'None imported'
+              : `${fonts.length} ${isKa ? 'ფონტი' : 'font(s)'}`}
+          </div>
+        </div>
+        <div className="space-y-2 p-5">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'აუდიოს დაფარვა' : 'Audio Coverage'}</span>
+            <span className="font-mono text-xs tabular-nums text-[var(--qg-text)]">
+              {audioCoveragePct === null ? 'N/A' : `${audioCoveragePct}%`}
+            </span>
+          </div>
+          <ProgressBar value={audioCoveragePct ?? 0} tone={audioCoveragePct === 100 ? 'success' : 'accent'} />
+          <div className="text-[11px] tabular-nums text-[var(--qg-text-secondary)]">
+            {audioCoveragePct === null
+              ? isKa ? 'ტექსტური პაჩი' : 'Text-only patch'
+              : `${audioAssets.length} ${isKa ? 'კლიპი' : 'clip(s)'}`}
+          </div>
+        </div>
+      </Panel>
+
+      {/* Strict Pre-Build Validation Gate */}
+      <InlineNotice
+        tone={
+          blockingEntries.length > 0
+            ? 'error'
+            : warningEntries.length > 0 || missingGlyphFonts.length > 0 || entries.length === 0
+              ? 'warning'
+              : 'success'
+        }
+        title={
+          blockingEntries.length > 0
+            ? isKa
+              ? `პრე-აგების ვალიდაცია ჩავარდა — ${blockingEntries.length} ბლოკირების შეცდომა`
+              : `Pre-Build Validation Failed — ${blockingEntries.length} Blocking Error(s)`
+            : entries.length === 0
+              ? isKa
+                ? 'სტრიქონები ჯერ არ არის იმპორტირებული'
+                : 'No entries imported yet'
+              : isKa
+                ? 'პრე-აგების ვალიდაცია გავლილია (კრიტიკული შეცდომები არ არის)'
+                : 'Pre-Build Validation Passed (0 blocking errors)'
+        }
+        action={
+          blockingEntries.length > 0 ? (
+            <Button size="xs" variant="danger" onClick={onShowErrors}>
               {isKa ? 'ყველა შეცდომის ჩვენება →' : 'Show All Errors →'}
-            </button>
+            </Button>
+          ) : undefined
+        }
+      >
+        <div className="space-y-2.5">
+          {blockingEntries.length > 0 && (
+            <div className="mt-1 divide-y divide-[var(--qg-error)]/20 rounded-lg border border-[var(--qg-error)]/25 bg-[var(--qg-canvas)]">
+              {blockingEntries.slice(0, 12).map((entry) => {
+                const firstErr = entry.validationWarnings.find((w) => w.severity === 'error');
+                const reason = firstErr
+                  ? isKa
+                    ? firstErr.messageKa
+                    : firstErr.messageEn
+                  : isKa
+                    ? 'მონიშნულია ნათარგმნად, მაგრამ ტექსტი ცარიელია.'
+                    : 'Marked translated/verified with empty translation text.';
+                return (
+                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[11px] text-[var(--qg-text)]">{entry.sourceKey}</span>
+                        <span className="text-[10px] text-[var(--qg-text-muted)]">{entry.namespace}</span>
+                      </div>
+                      <div className="truncate text-[11px] text-[var(--qg-error)]">{reason}</div>
+                    </div>
+                    <Button size="xs" variant="danger" onClick={() => onJumpToEntry(entry.id)}>
+                      {isKa ? 'გასწორება →' : 'Fix →'}
+                    </Button>
+                  </div>
+                );
+              })}
+              {blockingEntries.length > 12 && (
+                <div className="px-3 py-1.5 text-[11px] text-[var(--qg-error)]">
+                  {isKa
+                    ? `...და კიდევ ${blockingEntries.length - 12} შეცდომა.`
+                    : `...and ${blockingEntries.length - 12} more blocking error(s).`}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(warningEntries.length > 0 || missingGlyphFonts.length > 0) && (
+            <div className="flex flex-wrap items-center gap-4 text-[11px]">
+              {warningEntries.length > 0 && (
+                <span>
+                  {isKa
+                    ? `${warningEntries.length} გაფრთხილება (არ ბლოკავს აგებას)`
+                    : `${warningEntries.length} warning(s) (non-blocking)`}
+                </span>
+              )}
+              {missingGlyphFonts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onNavigateToFonts}
+                  className="font-medium text-[var(--qg-warning)] underline underline-offset-2 hover:text-[var(--qg-text)]"
+                >
+                  {isKa
+                    ? `${missingGlyphFonts.length} ფონტს აკლია ქართული სიმბოლოები — გახსენით ფონტები →`
+                    : `${missingGlyphFonts.length} font(s) missing Georgian glyphs — Review Fonts →`}
+                </button>
+              )}
+            </div>
           )}
         </div>
-
-        {blockingEntries.length > 0 && (
-          <div className="mt-3 divide-y divide-red-500/20 rounded-lg border border-red-500/25 bg-[var(--qg-canvas)]/60">
-            {blockingEntries.slice(0, 12).map((entry) => {
-              const firstErr = entry.validationWarnings.find((w) => w.severity === 'error');
-              const reason = firstErr
-                ? isKa
-                  ? firstErr.messageKa
-                  : firstErr.messageEn
-                : isKa
-                  ? 'მონიშნულია ნათარგმნად, მაგრამ ტექსტი ცარიელია.'
-                  : 'Marked translated/verified with empty translation text.';
-              return (
-                <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-white">{entry.sourceKey}</span>
-                      <span className="text-[10px] text-slate-400">{entry.namespace}</span>
-                    </div>
-                    <div className="truncate text-[11px] text-red-200/90">{reason}</div>
-                  </div>
-                  <button
-                    onClick={() => onJumpToEntry(entry.id)}
-                    className="shrink-0 rounded border border-red-400/40 px-2.5 py-1 text-[11px] font-medium text-red-100 hover:bg-red-500/25"
-                  >
-                    {isKa ? 'გასწორება →' : 'Fix →'}
-                  </button>
-                </div>
-              );
-            })}
-            {blockingEntries.length > 12 && (
-              <div className="px-3 py-1.5 text-[11px] text-red-200/80">
-                {isKa
-                  ? `...და კიდევ ${blockingEntries.length - 12} შეცდომა.`
-                  : `...and ${blockingEntries.length - 12} more blocking error(s).`}
-              </div>
-            )}
-          </div>
-        )}
-
-        {(warningEntries.length > 0 || missingGlyphFonts.length > 0) && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-4 text-[11px] opacity-90">
-            {warningEntries.length > 0 && (
-              <span>
-                {isKa
-                  ? `${warningEntries.length} გაფრთხილება (არ ბლოკავს აგებას)`
-                  : `${warningEntries.length} warning(s) (non-blocking)`}
-              </span>
-            )}
-            {missingGlyphFonts.length > 0 && (
-              <button onClick={onNavigateToFonts} className="font-medium text-amber-200 underline underline-offset-2 hover:text-white">
-                {isKa
-                  ? `${missingGlyphFonts.length} ფონტს აკლია ქართული სიმბოლოები — გახსენით ფონტები →`
-                  : `${missingGlyphFonts.length} font(s) missing Georgian glyphs — Review Fonts →`}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      </InlineNotice>
 
       {project.antiCheatDetected && (
-        <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-          <div>
-            <div className="font-semibold">
-              {isKa ? `აღმოჩენილია ${project.antiCheatName}` : `${project.antiCheatName} Detected`}
-            </div>
-            <p className="mt-1">
-              {isKa
-                ? 'თამაშში ავტომატური დაყენება გამორთულია. QartuGame არ უვლის გვერდს anti-cheat ან DRM სისტემებს.'
-                : 'Automatic installation is disabled to respect game integrity. QartuGame never bypasses anti-cheat or DRM.'}
-            </p>
-          </div>
-        </div>
+        <InlineNotice
+          tone="warning"
+          title={isKa ? `აღმოჩენილია ${project.antiCheatName}` : `${project.antiCheatName} Detected`}
+        >
+          {isKa
+            ? 'თამაშში ავტომატური დაყენება გამორთულია. QartuGame არ უვლის გვერდს anti-cheat ან DRM სისტემებს.'
+            : 'Automatic installation is disabled to respect game integrity. QartuGame never bypasses anti-cheat or DRM.'}
+        </InlineNotice>
       )}
 
       {/* Format Selector, Culture Activation & Real Actions */}
-      <div className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+      <Panel className="space-y-4 p-5">
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+            <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
               {isKa ? 'პაჩის ფორმატი' : 'Patch Format'}
             </label>
-            <select
-              value={format}
-              onChange={(e) => setFormat(e.target.value as BuildFormat)}
-              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
-            >
+            <Select value={format} onChange={(e) => setFormat(e.target.value as BuildFormat)}>
               {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
               <option value="locres">Unreal Binary .locres (UE5 v3 CityHash64)</option>
               <option value="po">Gettext .po (UTF-8)</option>
               <option value="csv">Spreadsheet .csv (Formula-safe)</option>
               <option value="json">Structured .json</option>
-            </select>
+            </Select>
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+            <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
               {isKa ? 'კულტურის აქტივაცია (UE)' : 'Culture Activation (UE)'}
             </label>
-            <select
+            <Select
               value={cultureStrategy}
               onChange={(e) => setCultureStrategy(e.target.value as CultureActivationStrategy)}
-              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
             >
               <option value="override_all">
-                {isKa ? `ყველა არსებული ენის ჩანაცვლება (${overrideCulture || 'en'}) — რეკომენდებული` : `Override All Game Cultures (${overrideCulture || 'en'}) — Recommended`}
+                {isKa
+                  ? `ყველა არსებული ენის ჩანაცვლება (${overrideCulture || 'en'}) — რეკომენდებული`
+                  : `Override All Game Cultures (${overrideCulture || 'en'}) — Recommended`}
               </option>
               <option value="selected_cultures">
                 {isKa ? `არჩეული კულტურები (${overrideCulture || 'en'})` : `Select Culture Slots (${overrideCulture || 'en'})`}
               </option>
               <option value="override_existing">
-                {isKa ? `ერთი ენის ჩანაცვლება (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})` : `Override Single Culture (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})`}
+                {isKa
+                  ? `ერთი ენის ჩანაცვლება (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})`
+                  : `Override Single Culture (${(overrideCulture || 'en').split(/[,;\s]+/)[0]})`}
               </option>
               <option value="both">
                 {isKa ? `ჩანაცვლება + ${project.targetLanguage || 'ka'}` : `Override + ${project.targetLanguage || 'ka'}`}
@@ -735,20 +750,20 @@ export function BuildTestView({
               <option value="new_culture">
                 {isKa ? `ახალი კულტურა (${project.targetLanguage || 'ka'})` : `New Culture (${project.targetLanguage || 'ka'})`}
               </option>
-            </select>
+            </Select>
           </div>
 
           {cultureStrategy !== 'new_culture' && (
             <div className="w-40">
-              <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
                 {isKa ? 'კულტურები (მძიმით)' : 'Cultures (comma)'}
               </label>
-              <input
+              <Input
                 type="text"
                 value={overrideCulture}
                 onChange={(e) => setOverrideCulture(e.target.value)}
                 placeholder="en, ru"
-                className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 font-mono text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                className="font-mono"
               />
             </div>
           )}
@@ -768,11 +783,11 @@ export function BuildTestView({
             overrideCultures: parseCultureList(overrideCulture, 'en'),
           });
           return (
-            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-[10px]">
-              <div className="mb-1 text-[10px] font-medium text-slate-400">
+            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-[10px]">
+              <div className="mb-1 font-medium text-[var(--qg-text-muted)]">
                 {isKa ? 'აგებისას ჩაიწერება შემდეგი მისამართები:' : 'Output localization paths to be staged:'}
               </div>
-              <div className="space-y-0.5 font-mono text-slate-200">
+              <div className="space-y-0.5 font-mono text-[var(--qg-text-secondary)]">
                 {previewPaths.map((p) => (
                   <div key={p} className="truncate">{p}</div>
                 ))}
@@ -784,7 +799,7 @@ export function BuildTestView({
         {/* Direct Unreal Engine ~mods Folder Target */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <label className="text-[11px] font-medium text-slate-400">
+            <label className="text-[11px] font-medium text-[var(--qg-text-secondary)]">
               {isKa ? 'სამიზნე ~mods საქაღალდე (.pak / .utoc)' : 'Target ~mods Folder (.pak / .utoc)'}
             </label>
             {targetModsDir.trim() !== DEFAULT_UNREAL_MODS_DIR && (
@@ -801,7 +816,7 @@ export function BuildTestView({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <input
+            <Input
               type="text"
               value={targetModsDir}
               onChange={(e) => {
@@ -809,64 +824,55 @@ export function BuildTestView({
                 onUpdateProject?.(project.id, { patchInstallPath: e.target.value });
               }}
               placeholder={DEFAULT_UNREAL_MODS_DIR}
-              className="min-w-[260px] flex-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 font-mono text-[11px] text-white focus:border-[var(--qg-accent)] focus:outline-none"
+              className="min-w-[260px] flex-1 font-mono text-[11px]"
             />
             {isDesktop && window.qartuAPI?.selectOutputDirectory && (
-              <button
-                type="button"
-                onClick={() => void handleBrowseModsDir()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-2 text-[11px] text-slate-200 hover:bg-[var(--qg-surface)]"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                <span>{isKa ? 'არჩევა' : 'Browse'}</span>
-              </button>
+              <Button size="sm" variant="secondary" leftIcon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => void handleBrowseModsDir()}>
+                {isKa ? 'არჩევა' : 'Browse'}
+              </Button>
             )}
             {isDesktop && window.qartuAPI?.showItemInFolder && resolvedModsTarget && (
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="ghost"
+                leftIcon={<FolderOpen className="h-3.5 w-3.5" />}
                 onClick={() => void window.qartuAPI?.showItemInFolder(resolvedModsTarget)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-2 text-[11px] text-slate-300 hover:bg-[var(--qg-surface)]"
               >
-                <FolderOpen className="h-3.5 w-3.5" />
-                <span>{isKa ? '~mods გახსნა' : 'Open ~mods'}</span>
-              </button>
+                {isKa ? '~mods გახსნა' : 'Open ~mods'}
+              </Button>
             )}
           </div>
-          <p className="text-[10px] text-slate-500">
+          <p className="text-[10px] text-[var(--qg-text-muted)]">
             {isKa
               ? 'ყველა .pak, .utoc და .ucas ლოკალიზაციის ფაილი შეიფუთება და დაკოპირდება პირდაპირ ამ საქაღალდეში (ძველი QartuGame მოდები SHA-256 ასლით გასუფთავდება).'
               : 'All .pak, .utoc, and .ucas localization files are packaged and copied directly here (stale QartuGame mods are backed up and replaced safely).'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={() => void handleRunBuild(true)}
-            disabled={entries.length === 0 || busy}
-            className="rounded-lg border border-[var(--qg-border)] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
-          >
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <Button variant="secondary" size="sm" onClick={() => void handleRunBuild(true)} disabled={entries.length === 0 || busy}>
             {isKa ? 'სატესტო აგება (Dry Run)' : 'Dry Run'}
-          </button>
+          </Button>
 
-          <button
+          <Button
+            variant="subtle"
+            size="sm"
+            leftIcon={isDesktop ? <PackageCheck className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
             onClick={() => void handleRunBuild(false)}
             disabled={buildBlocked || busy}
-            className="flex items-center gap-2 rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/15 px-4 py-2.5 text-xs font-semibold text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/25 disabled:opacity-40"
           >
-            {isDesktop ? <PackageCheck className="h-4 w-4" /> : <Download className="h-4 w-4" />}
-            <span>
-              {isDesktop
-                ? isKa ? 'პაჩის აგება დისკზე' : 'Build Patch to Disk'
-                : isKa ? 'რეალური ფაილის აგება და ჩამოტვირთვა' : 'Compile & Download Patch'}
-            </span>
-          </button>
+            {isDesktop
+              ? isKa ? 'პაჩის აგება დისკზე' : 'Build Patch to Disk'
+              : isKa ? 'რეალური ფაილის აგება და ჩამოტვირთვა' : 'Compile & Download Patch'}
+          </Button>
 
           {isDesktop && (
-            <button
+            <Button
               type="button"
-              onClick={() =>
-                requireInstallConfirmation ? setConfirmBuildInGame(true) : void handleBuildInGameFolder()
-              }
+              variant="primary"
+              size="sm"
+              leftIcon={<Hammer className="h-3.5 w-3.5" />}
+              onClick={() => (requireInstallConfirmation ? setConfirmBuildInGame(true) : void handleBuildInGameFolder())}
               disabled={buildBlocked || busy || !canBuildInGameFolder}
               title={
                 project.antiCheatDetected
@@ -875,157 +881,171 @@ export function BuildTestView({
                     ? isKa ? 'ჯერ აირჩიეთ თამაშის საქაღალდე' : 'Configure game folder first'
                     : undefined
               }
-              className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
             >
-              <Hammer className="h-4 w-4" />
-              <span>{busy ? (isKa ? 'იგება და ყენდება…' : 'Building & Deploying…') : isKa ? 'თამაშის საქაღალდეში აგება' : 'Build in Game Folder'}</span>
-            </button>
+              {busy ? (isKa ? 'იგება და ყენდება…' : 'Building & Deploying…') : isKa ? 'თამაშის საქაღალდეში აგება' : 'Build in Game Folder'}
+            </Button>
           )}
 
           {activeRestore && (
-            <button
+            <Button
+              variant="danger"
+              size="sm"
+              className="ml-auto"
+              leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
               onClick={() => void handleRestore()}
               disabled={busy}
-              className="ml-auto flex items-center gap-2 rounded-lg border border-red-500/40 px-4 py-2.5 text-xs font-medium text-red-300 hover:bg-red-500/10"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>{isKa ? 'ორიგინალის აღდგენა (SHA-256)' : 'Restore Original (SHA-256)'}</span>
-            </button>
+              {isKa ? 'ორიგინალის აღდგენა (SHA-256)' : 'Restore Original (SHA-256)'}
+            </Button>
           )}
         </div>
-      </div>
+      </Panel>
 
-      {confirmBuildInGame && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
-          <span>
-            {isKa
-              ? `დაადასტურეთ პაჩის აგება და პირდაპირ ჩაწერა (${resolvedModsTarget}). ორიგინალი ფაილებისთვის შეიქმნება SHA-256 სარეზერვო ასლი.`
-              : `Confirm building and copying all .pak/.utoc localization files directly to (${resolvedModsTarget}). A SHA-256 restore point will be created first.`}
-          </span>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setConfirmBuildInGame(false)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
+      <ModalShell
+        open={confirmBuildInGame}
+        onClose={() => setConfirmBuildInGame(false)}
+        title={isKa ? 'თამაშის საქაღალდეში აგების დადასტურება' : 'Confirm Build & Deploy to ~mods'}
+        subtitle={resolvedModsTarget}
+        icon={<Hammer className="h-4 w-4" />}
+        maxWidth="max-w-lg"
+        footer={
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setConfirmBuildInGame(false)}>
               {isKa ? 'გაუქმება' : 'Cancel'}
-            </button>
-            <button
-              onClick={() => void handleBuildInGameFolder()}
-              className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-[#101119]"
-            >
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => void handleBuildInGameFolder()}>
               {isKa ? 'დადასტურება და აგება' : 'Confirm Build & Deploy'}
-            </button>
+            </Button>
           </div>
-        </div>
-      )}
+        }
+      >
+        <p className="text-xs leading-relaxed text-[var(--qg-text-secondary)]">
+          {isKa
+            ? `პაჩის ყველა .pak/.utoc ფაილი აიგება და დაკოპირდება მისამართზე (${resolvedModsTarget}). წინასწარ შეიქმნება SHA-256 აღდგენის წერტილი.`
+            : `All localization .pak/.utoc files will be compiled and copied directly to (${resolvedModsTarget}). A SHA-256 restore point will be created first.`}
+        </p>
+      </ModalShell>
 
-      {confirmInstallBuildId && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
-          <span>
-            {isKa
-              ? `დაადასტურეთ პაჩის ჩაწერა მისამართზე: ${resolvedModsTarget} (შეიქმნება SHA-256 სარეზერვო ასლი).`
-              : `Confirm installing patch into: ${resolvedModsTarget} (a SHA-256 backup will be created first).`}
-          </span>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setConfirmInstallBuildId(null)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
+      <ModalShell
+        open={Boolean(confirmInstallBuildId)}
+        onClose={() => setConfirmInstallBuildId(null)}
+        title={isKa ? 'პაჩის დაყენების დადასტურება' : 'Confirm Patch Install'}
+        subtitle={resolvedModsTarget}
+        icon={<PackageCheck className="h-4 w-4" />}
+        maxWidth="max-w-lg"
+        footer={
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setConfirmInstallBuildId(null)}>
               {isKa ? 'გაუქმება' : 'Cancel'}
-            </button>
-            <button
-              onClick={() => void handleInstallBuild(confirmInstallBuildId)}
-              className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-[#101119]"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => confirmInstallBuildId && void handleInstallBuild(confirmInstallBuildId)}
             >
               {isKa ? 'დადასტურება' : 'Confirm Install'}
-            </button>
+            </Button>
           </div>
-        </div>
-      )}
+        }
+      >
+        <p className="text-xs leading-relaxed text-[var(--qg-text-secondary)]">
+          {isKa
+            ? `პაჩი ჩაიწერება მისამართზე: ${resolvedModsTarget} (შეიქმნება SHA-256 სარეზერვო ასლი).`
+            : `Confirm installing patch into: ${resolvedModsTarget} (a SHA-256 backup will be created first).`}
+        </p>
+      </ModalShell>
 
-      {buildMsg && (
-        <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-3 text-xs text-slate-200">
-          {buildMsg}
-        </div>
-      )}
+      {buildMsg && <InlineNotice tone="info">{buildMsg}</InlineNotice>}
 
       {/* Independent Localization Activation vs Font Rendering Diagnosis */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5 text-xs">
+        <Panel className="p-5 text-xs">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
-            <h2 className="text-sm font-semibold text-white">
+            <h2 className="text-sm font-semibold text-[var(--qg-text)]">
               {isKa ? 'ლოკალიზაციის აქტივაცია (UE .locres / PAK)' : 'Localization Activation (UE .locres / PAK)'}
             </h2>
-            <span
-              className={`font-mono text-[11px] font-semibold ${
+            <StatusText
+              tone={
                 liveLocalizationDiag.status === 'validated'
-                  ? 'text-emerald-400'
+                  ? 'success'
                   : liveLocalizationDiag.status === 'failed'
-                    ? 'text-red-400'
-                    : 'text-amber-400'
-              }`}
+                    ? 'error'
+                    : 'warning'
+              }
+              className="font-mono text-[11px] uppercase"
             >
-              {liveLocalizationDiag.status.toUpperCase()}
-            </span>
+              {liveLocalizationDiag.status}
+            </StatusText>
           </div>
-          <div className="mt-3 space-y-1.5 text-[11px] text-slate-300">
+          <div className="mt-3 space-y-1.5 text-[11px] text-[var(--qg-text-secondary)]">
             <div className="flex justify-between gap-3">
-              <span className="text-slate-400">{isKa ? 'აქტივაციის რეჟიმი:' : 'Strategy:'}</span>
-              <span className="font-mono text-emerald-300">
+              <span className="text-[var(--qg-text-muted)]">{isKa ? 'აქტივაციის რეჟიმი:' : 'Strategy:'}</span>
+              <span className="font-mono text-[var(--qg-success)]">
                 {liveLocalizationDiag.cultureActivationStrategy.toUpperCase()}
                 {liveLocalizationDiag.overrideCulture ? ` (${liveLocalizationDiag.overrideCulture})` : ''}
               </span>
             </div>
             <div className="flex justify-between gap-3">
-              <span className="text-slate-400">{isKa ? 'მოსალოდნელი მისამართი:' : 'Staged path:'}</span>
-              <span className="truncate font-mono text-white" title={(liveLocalizationDiag.stagedLocresPaths ?? [liveLocalizationDiag.expectedLocresPath]).join('\n')}>
+              <span className="text-[var(--qg-text-muted)]">{isKa ? 'მოსალოდნელი მისამართი:' : 'Staged path:'}</span>
+              <span
+                className="truncate font-mono text-[var(--qg-text)]"
+                title={(liveLocalizationDiag.stagedLocresPaths ?? [liveLocalizationDiag.expectedLocresPath]).join('\n')}
+              >
                 {liveLocalizationDiag.expectedLocresPath}
               </span>
             </div>
             {liveLocalizationDiag.stagedLocresPaths && liveLocalizationDiag.stagedLocresPaths.length > 1 && (
-              <div className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px] text-slate-300">
+              <div className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px] text-[var(--qg-text-secondary)]">
                 {liveLocalizationDiag.stagedLocresPaths.map((p) => (
                   <div key={p} className="truncate">{p}</div>
                 ))}
               </div>
             )}
             <div className="flex justify-between gap-3">
-              <span className="text-slate-400">PAK Mount / Priority:</span>
-              <span className="font-mono text-slate-200">
+              <span className="text-[var(--qg-text-muted)]">PAK Mount / Priority:</span>
+              <span className="font-mono text-[var(--qg-text)]">
                 {liveLocalizationDiag.pakMountPoint} · {liveLocalizationDiag.pakPatchPrioritySuffix ? '_P.pak' : 'base pak'}
                 {liveLocalizationDiag.pakVersion ? ` · ${liveLocalizationDiag.pakVersion}` : ''}
               </span>
             </div>
             <div className="flex justify-between gap-3">
-              <span className="text-slate-400">{isKa ? 'ქართული სტრიქონები:' : 'Georgian entries:'}</span>
-              <span className="font-mono tabular-nums text-white">
+              <span className="text-[var(--qg-text-muted)]">{isKa ? 'ქართული სტრიქონები:' : 'Georgian entries:'}</span>
+              <span className="font-mono tabular-nums text-[var(--qg-text)]">
                 {liveLocalizationDiag.georgianEntriesCount} / {liveLocalizationDiag.locresEntriesWritten}
               </span>
             </div>
-            <p className="pt-1 text-[11px] text-slate-400">
+            <p className="pt-1 text-[11px] text-[var(--qg-text-muted)]">
               {isKa
                 ? 'თუ თამაშში კვლავ ინგლისური ტექსტია, ეს არის ლოკალიზაციის აქტივაციის პრობლემა (კულტურა, მისამართი ან _P.pak პრიორიტეტი), არა ფონტების.'
                 : 'If the game still displays English text, the cause is Localization Activation (culture/path/_P.pak priority), not fonts.'}
             </p>
             {(isKa ? liveLocalizationDiag.issuesKa : liveLocalizationDiag.issuesEn).map((issue, idx) => (
-              <div key={idx} className="text-[11px] text-amber-300">• {issue}</div>
+              <div key={idx} className="text-[11px] text-[var(--qg-warning)]">• {issue}</div>
             ))}
             {liveLocalizationDiag.verificationChecks && liveLocalizationDiag.verificationChecks.length > 0 && (
               <div className="mt-2.5 space-y-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5">
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
                   {isKa ? '8-საფეხურიანი ვერიფიკაციის მატრიცა' : '8-Step Verification Matrix'}
                 </div>
                 {liveLocalizationDiag.verificationChecks.map((chk) => (
                   <div key={chk.id} className="flex items-start justify-between gap-2 text-[10px]">
-                    <span className="text-slate-300">
+                    <span className="text-[var(--qg-text-secondary)]">
                       {isKa ? chk.labelKa : chk.labelEn}
                       {(isKa ? chk.detailKa : chk.detailEn) ? (
-                        <span className="ml-1.5 font-mono text-slate-500">({isKa ? chk.detailKa : chk.detailEn})</span>
+                        <span className="ml-1.5 font-mono text-[var(--qg-text-muted)]">
+                          ({isKa ? chk.detailKa : chk.detailEn})
+                        </span>
                       ) : null}
                     </span>
                     <span
                       className={`shrink-0 font-mono font-semibold uppercase ${
                         chk.status === 'pass'
-                          ? 'text-emerald-400'
+                          ? 'text-[var(--qg-success)]'
                           : chk.status === 'fail'
-                            ? 'text-red-400'
+                            ? 'text-[var(--qg-error)]'
                             : chk.status === 'warning'
-                              ? 'text-amber-400'
-                              : 'text-slate-400'
+                              ? 'text-[var(--qg-warning)]'
+                              : 'text-[var(--qg-text-muted)]'
                       }`}
                     >
                       {chk.status}
@@ -1035,44 +1055,45 @@ export function BuildTestView({
               </div>
             )}
           </div>
-        </div>
+        </Panel>
 
-        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5 text-xs">
+        <Panel className="p-5 text-xs">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
-            <h2 className="text-sm font-semibold text-white">
+            <h2 className="text-sm font-semibold text-[var(--qg-text)]">
               {isKa ? 'ფონტების რენდერინგი და ჩანაცვლება' : 'Font Rendering & Build Replacements'}
             </h2>
-            <span
-              className={`font-mono text-[11px] font-semibold ${
+            <StatusText
+              tone={
                 liveFontDiag.status === 'full'
-                  ? 'text-emerald-400'
+                  ? 'success'
                   : liveFontDiag.status === 'unsupported_structure'
-                    ? 'text-red-400'
-                    : 'text-amber-400'
-              }`}
+                    ? 'error'
+                    : 'warning'
+              }
+              className="font-mono text-[11px] uppercase"
             >
-              {liveFontDiag.status.toUpperCase()}
-            </span>
+              {liveFontDiag.status}
+            </StatusText>
           </div>
-          <div className="mt-3 space-y-1.5 text-[11px] text-slate-300">
-            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono tabular-nums">
+          <div className="mt-3 space-y-1.5 text-[11px] text-[var(--qg-text-secondary)]">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono tabular-nums text-[var(--qg-text)]">
               <span>{isKa ? 'სულ:' : 'Total:'} {liveFontDiag.totalGameFonts}</span>
               <span>{isKa ? 'მინიჭებული:' : 'Assigned:'} {liveFontDiag.replacedCount}</span>
               <span>{isKa ? 'გადაწყობილი:' : 'Rebuilt:'} {liveFontDiag.validatedRebuiltCount}</span>
               {liveFontDiag.offlineAtlasCount > 0 && (
-                <span className="text-amber-300">Offline: {liveFontDiag.offlineAtlasCount}</span>
+                <span className="text-[var(--qg-warning)]">Offline: {liveFontDiag.offlineAtlasCount}</span>
               )}
             </div>
-            <p className="pt-1 text-[11px] text-slate-400">
+            <p className="pt-1 text-[11px] text-[var(--qg-text-muted)]">
               {isKa
                 ? 'თუ ქართული ასოები კუბიკებად (□□□) ჩანს, ფონტებს აკლია ქართული გლიფები — მიანიჭეთ ჩანაცვლება Fonts სტუდიაში.'
                 : 'If characters render as tofu squares (□□□), the game font lacks Georgian glyphs — assign a replacement in the Fonts studio.'}
             </p>
             {(isKa ? liveFontDiag.warningsKa : liveFontDiag.warningsEn).map((w, idx) => (
-              <div key={idx} className="text-[11px] text-amber-300">• {w}</div>
+              <div key={idx} className="text-[11px] text-[var(--qg-warning)]">• {w}</div>
             ))}
             {liveFontDiag.unreplacedFontNames && liveFontDiag.unreplacedFontNames.length > 0 && (
-              <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[10px] text-amber-200">
+              <div className="rounded border border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/10 p-2 text-[10px] text-[var(--qg-warning)]">
                 <div className="font-semibold">
                   {isKa ? 'ჩანაცვლების გარეშე დარჩენილი ფონტები:' : 'Unreplaced game fonts:'}
                 </div>
@@ -1089,8 +1110,8 @@ export function BuildTestView({
               <div className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px]">
                 {latestBuild.fontReplacements.map((fr, idx) => (
                   <div key={`${fr.gameFontId}-${idx}`} className="flex items-center justify-between gap-2">
-                    <span className="truncate text-slate-200">{fr.gameFontName} → {fr.replacementFontName}</span>
-                    <span className={fr.validated ? 'text-emerald-400' : 'text-amber-400'}>
+                    <span className="truncate text-[var(--qg-text)]">{fr.gameFontName} → {fr.replacementFontName}</span>
+                    <span className={fr.validated ? 'text-[var(--qg-success)]' : 'text-[var(--qg-warning)]'}>
                       {fr.rebuiltMethod} {fr.validated ? '✓' : '!'}
                     </span>
                   </div>
@@ -1098,17 +1119,17 @@ export function BuildTestView({
               </div>
             )}
           </div>
-        </div>
+        </Panel>
       </div>
 
       {/* Game Launcher & Restore Original Game */}
-      <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+      <Panel className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-white">
+            <h2 className="text-sm font-semibold text-[var(--qg-text)]">
               {isKa ? 'თამაშის გაშვება და ტესტირება' : 'Game Executable & In-Game Testing'}
             </h2>
-            <p className="mt-0.5 text-[11px] text-slate-400">
+            <p className="mt-0.5 text-[11px] text-[var(--qg-text-muted)]">
               {activeRestore
                 ? isKa
                   ? 'აქტიური ქართული პაჩი დაყენებულია თამაშის საქაღალდეში.'
@@ -1122,47 +1143,44 @@ export function BuildTestView({
             {isDesktop ? (
               <>
                 {executables.length > 0 ? (
-                  <select
+                  <Select
                     value={selectedExe}
                     onChange={(e) => {
                       setSelectedExe(e.target.value);
                       onUpdateProject?.(project.id, { launchExecutablePath: e.target.value });
                     }}
-                    className="max-w-[260px] rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-2 text-xs text-white"
+                    className="max-w-[260px]"
                   >
                     {executables.map((exe) => (
                       <option key={exe.filePath} value={exe.filePath}>
                         {exe.recommended ? `★ ${exe.relativePath}` : exe.relativePath}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 ) : (
-                  <input
+                  <Input
                     value={selectedExe}
                     onChange={(e) => setSelectedExe(e.target.value)}
                     placeholder={isKa ? 'აირჩიეთ .exe ფაილი…' : 'Select game .exe…'}
-                    className="w-56 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-2 text-xs text-white"
+                    className="w-56"
                   />
                 )}
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseExe()}
-                  className="rounded-lg border border-[var(--qg-border)] px-3 py-2 text-xs text-slate-200 hover:bg-[var(--qg-surface)]"
-                >
+                <Button size="sm" variant="secondary" onClick={() => void handleBrowseExe()}>
                   {isKa ? 'არჩევა (.exe)' : 'Browse .exe'}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Play className="h-3.5 w-3.5" />}
                   onClick={() => void handleLaunchGame()}
                   disabled={launching || project.antiCheatDetected}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-[#0b1312] hover:bg-emerald-400 disabled:opacity-40"
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>{launching ? (isKa ? 'ეშვება…' : 'Launching…') : isKa ? 'თამაშის გაშვება' : 'Launch Game'}</span>
-                </button>
+                  {launching ? (isKa ? 'ეშვება…' : 'Launching…') : isKa ? 'თამაშის გაშვება' : 'Launch Game'}
+                </Button>
               </>
             ) : (
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-[var(--qg-text-muted)]">
                 {isKa
                   ? 'თამაშის .exe გაშვება ხელმისაწვდომია Windows დესკტოპ ვერსიაში.'
                   : 'Game .exe launching is available in the Windows Desktop build.'}
@@ -1170,44 +1188,44 @@ export function BuildTestView({
             )}
           </div>
         </div>
-      </div>
+      </Panel>
 
       {/* Checklist + History */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
-          <h2 className="mb-3 text-sm font-semibold text-white">
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Panel className="p-5">
+          <h2 className="mb-3 text-sm font-semibold text-[var(--qg-text)]">
             {isKa ? 'თამაშში შემოწმების სია' : 'In-Game Testing Checklist'}
           </h2>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {checklist.map((item) => (
-              <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--qg-surface)]">
+              <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--qg-elevated)]">
                 <input
                   type="checkbox"
                   checked={item.checked}
                   onChange={() => onToggleChecklist(item.id)}
-                  className="h-4 w-4 accent-emerald-500"
+                  className="h-4 w-4 accent-[var(--qg-success)]"
                 />
-                <span className={item.checked ? 'text-slate-400 line-through' : 'text-slate-200'}>
+                <span className={item.checked ? 'text-[var(--qg-text-muted)] line-through' : 'text-[var(--qg-text)]'}>
                   {isKa ? item.labelKa : item.labelEn}
                 </span>
               </label>
             ))}
           </div>
-        </div>
+        </Panel>
 
-        <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
-          <h2 className="mb-3 text-sm font-semibold text-white">{isKa ? 'აგების ისტორია' : 'Build History'}</h2>
+        <Panel className="p-5">
+          <h2 className="mb-3 text-sm font-semibold text-[var(--qg-text)]">{isKa ? 'აგების ისტორია' : 'Build History'}</h2>
           {builds.length === 0 ? (
-            <p className="text-xs text-slate-500">{isKa ? 'აგება ჯერ არ შესრულებულა.' : 'No builds executed yet.'}</p>
+            <p className="text-xs text-[var(--qg-text-muted)]">{isKa ? 'აგება ჯერ არ შესრულებულა.' : 'No builds executed yet.'}</p>
           ) : (
-            <div className="divide-y divide-[var(--qg-elevated)]">
+            <div className="divide-y divide-[var(--qg-border)]/70">
               {builds.map((b) => (
                 <div key={b.id} className="space-y-1.5 py-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="flex flex-wrap items-center gap-1.5 font-mono text-white">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="flex flex-wrap items-center gap-1.5 font-mono text-[var(--qg-text)]">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--qg-success)]" />
                       {b.isTestBuild && (
-                        <span className="rounded bg-[var(--qg-accent)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--qg-accent-soft)]">
+                        <span className="font-semibold text-[var(--qg-accent-soft)]">
                           TEST #{b.testBuildNumber ?? '?'}
                         </span>
                       )}
@@ -1215,24 +1233,22 @@ export function BuildTestView({
                         v{b.version} · {b.outputFormat.toUpperCase()} {b.dryRun ? '(Dry Run)' : ''}
                       </span>
                       {b.installedToGame && (
-                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                          {isKa ? 'დაყენებული' : 'Installed'}
+                        <span className="text-[10px] font-medium text-[var(--qg-success)]">
+                          {isKa ? '· დაყენებული' : '· Installed'}
                         </span>
                       )}
                     </span>
-                    <span className="text-[11px] text-slate-500">{(b.sizeBytes / 1024).toFixed(1)} KB</span>
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--qg-text-muted)]">
+                      {(b.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
                   </div>
-                  <div className="truncate font-mono text-[11px] text-slate-400">{b.outputPath}</div>
+                  <div className="truncate font-mono text-[11px] text-[var(--qg-text-muted)]">{b.outputPath}</div>
                   {b.isTestBuild && (
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
-                      <span>
-                        {isKa ? 'ჩართული:' : 'Included:'} {b.includedCount ?? 0}
-                      </span>
-                      <span>
-                        {isKa ? 'შენარჩუნ. ორიგ.:' : 'Original fallback:'} {b.untranslatedPreservedCount ?? 0}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums text-[var(--qg-text-muted)]">
+                      <span>{isKa ? 'ჩართული:' : 'Included:'} {b.includedCount ?? 0}</span>
+                      <span>{isKa ? 'შენარჩუნ. ორიგ.:' : 'Original fallback:'} {b.untranslatedPreservedCount ?? 0}</span>
                       {(b.errorSkippedCount ?? 0) > 0 && (
-                        <span className="text-amber-300">
+                        <span className="text-[var(--qg-warning)]">
                           {isKa ? 'გამოტოვ. შეცდ.:' : 'Errors skipped:'} {b.errorSkippedCount}
                         </span>
                       )}
@@ -1243,36 +1259,38 @@ export function BuildTestView({
                       !b.dryRun &&
                       !project.antiCheatDetected &&
                       (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && b.outputFormat === 'pak')) && (
-                      <button
+                      <Button
+                        size="xs"
+                        variant="subtle"
                         onClick={() =>
                           requireInstallConfirmation
                             ? setConfirmInstallBuildId(b.id)
                             : void handleInstallBuild(b.id)
                         }
-                        className="rounded bg-[var(--qg-surface)] px-2.5 py-1 text-[11px] text-[var(--qg-accent)] hover:bg-[var(--qg-elevated)]"
                       >
                         {isKa ? 'თამაშში დაყენება' : 'Install into Game'}
-                      </button>
+                      </Button>
                     )}
                     {isDesktop && !b.dryRun && (
-                      <button
+                      <Button
                         type="button"
+                        size="xs"
+                        variant="ghost"
+                        leftIcon={<FolderOpen className="h-3 w-3" />}
                         onClick={() => void window.qartuAPI?.showItemInFolder(b.installedModsDir || b.outputDir || b.outputPath)}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] px-2 py-1 text-[11px] text-slate-300 hover:bg-[var(--qg-surface)]"
                       >
-                        <FolderOpen className="h-3 w-3" />
-                        <span>{b.installedModsDir ? (isKa ? '~mods გახსნა' : 'Open ~mods') : isKa ? 'საქაღალდე' : 'Open Folder'}</span>
-                      </button>
+                        {b.installedModsDir ? (isKa ? '~mods გახსნა' : 'Open ~mods') : isKa ? 'საქაღალდე' : 'Open Folder'}
+                      </Button>
                     )}
                   </div>
                   {b.warnings.map((w, i) => (
-                    <div key={i} className="text-[11px] text-amber-300">{w}</div>
+                    <div key={i} className="text-[11px] text-[var(--qg-warning)]">{w}</div>
                   ))}
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </Panel>
       </div>
     </div>
   );

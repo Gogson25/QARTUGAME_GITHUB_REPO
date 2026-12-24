@@ -11,6 +11,7 @@ import {
 } from '../shared/themes';
 import { MountainArt } from './MountainArt';
 import { QartuLogo } from './QartuLogo';
+import { Button, SegmentedControl } from './ui/Primitives';
 
 interface ThemeStudioPanelProps {
   lang: InterfaceLang;
@@ -130,32 +131,23 @@ export function ThemeStudioPanel({ lang, theme, onSaveTheme }: ThemeStudioPanelP
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleReset}
-            className="qg-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>{isKa ? 'საწყისი' : 'Reset'}</span>
-          </button>
+          <Button variant="ghost" size="sm" leftIcon={<RotateCcw className="h-3.5 w-3.5" />} onClick={handleReset}>
+            {isKa ? 'საწყისი' : 'Reset'}
+          </Button>
           {hasChanges && (
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="qg-btn-ghost rounded-lg px-3 py-2 text-xs font-medium"
-            >
+            <Button variant="ghost" size="sm" onClick={handleCancel}>
               {isKa ? 'გაუქმება' : 'Cancel'}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<Check className="h-3.5 w-3.5" />}
             onClick={handleApply}
             disabled={Boolean(hexError)}
-            className="qg-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs disabled:opacity-50"
           >
-            <Check className="h-3.5 w-3.5" />
-            <span>{savedNotice ? (isKa ? 'შენახულია' : 'Saved') : isKa ? 'გამოყენება' : 'Apply Theme'}</span>
-          </button>
+            {savedNotice ? (isKa ? 'შენახულია' : 'Saved') : isKa ? 'გამოყენება' : 'Apply Theme'}
+          </Button>
         </div>
       </div>
 
@@ -272,30 +264,14 @@ export function ThemeStudioPanel({ lang, theme, onSaveTheme }: ThemeStudioPanelP
             </p>
           </div>
 
-          <div className="inline-flex rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-1">
-            <button
-              type="button"
-              onClick={() => setDraft((prev) => ({ ...prev, compactDensity: false }))}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                !draft.compactDensity
-                  ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
-                  : 'text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]'
-              }`}
-            >
-              {isKa ? 'კომფორტული' : 'Comfortable'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDraft((prev) => ({ ...prev, compactDensity: true }))}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                draft.compactDensity
-                  ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
-                  : 'text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]'
-              }`}
-            >
-              {isKa ? 'კომპაქტური' : 'Compact'}
-            </button>
-          </div>
+          <SegmentedControl
+            value={draft.compactDensity ? 'compact' : 'comfortable'}
+            onChange={(val) => setDraft((prev) => ({ ...prev, compactDensity: val === 'compact' }))}
+            options={[
+              { id: 'comfortable', label: isKa ? 'კომფორტული' : 'Comfortable' },
+              { id: 'compact', label: isKa ? 'კომპაქტური' : 'Compact' },
+            ]}
+          />
         </section>
       </div>
 

@@ -1,17 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Archive,
   CheckCircle2,
   Download,
-  FileText,
   FolderOpen,
   HardDrive,
   Loader2,
   Play,
-  ShieldAlert,
   Upload,
-  X,
 } from 'lucide-react';
 import type {
   ArchiveInspectionStatus,
@@ -30,6 +26,7 @@ import type {
 } from '../shared/types';
 import { analyzeAndExtractFileList } from '../shared/browserExtractor';
 import { CoverImage } from './CoverImage';
+import { Button, InlineNotice, Input, ModalShell, Panel, ProgressBar, Select } from './ui/Primitives';
 
 export interface ImportCompletePayload {
   project: GameProject;
@@ -71,24 +68,23 @@ function joinFsPath(baseDir: string, relPath: string): string {
 }
 
 const ARCHIVE_STATUS_LABELS: Record<ArchiveInspectionStatus, { ka: string; en: string; cls: string }> = {
-  ready_to_inspect: { ka: 'მზადაა შესამოწმებლად', en: 'Ready to inspect', cls: 'text-sky-300 bg-sky-500/15 border-sky-500/30' },
-  inspecting: { ka: 'მოწმდება…', en: 'Inspecting…', cls: 'text-sky-300 bg-sky-500/15 border-sky-500/30' },
-  index_readable: { ka: 'ინდექსი წაკითხვადია', en: 'Index readable', cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' },
-  encryption_key_required: { ka: 'საჭიროა AES გასაღები', en: 'AES key required', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/30' },
-  unsupported_version: { ka: 'მხარდაუჭერელი ვერსია', en: 'Unsupported version', cls: 'text-red-300 bg-red-500/15 border-red-500/30' },
-  missing_compression_dependency: { ka: 'საჭიროა Oodle DLL', en: 'Missing Oodle DLL', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/30' },
-  repak_not_installed: { ka: 'RePak/Retoc არ აყენია', en: 'CLI tool missing', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/30' },
-  corrupted_archive: { ka: 'დაზიანებული არქივი', en: 'Corrupted archive', cls: 'text-red-300 bg-red-500/15 border-red-500/30' },
-  inspection_failed: { ka: 'შემოწმება ვერ მოხერხდა', en: 'Inspection failed', cls: 'text-red-300 bg-red-500/15 border-red-500/30' },
+  ready_to_inspect: { ka: 'მზადაა შესამოწმებლად', en: 'Ready to inspect', cls: 'text-sky-300 border-sky-500/30 bg-sky-500/10' },
+  inspecting: { ka: 'მოწმდება…', en: 'Inspecting…', cls: 'text-sky-300 border-sky-500/30 bg-sky-500/10' },
+  index_readable: { ka: 'ინდექსი წაკითხვადია', en: 'Index readable', cls: 'text-[var(--qg-success)] border-[var(--qg-success)]/30 bg-[var(--qg-success)]/10' },
+  encryption_key_required: { ka: 'საჭიროა AES გასაღები', en: 'AES key required', cls: 'text-[var(--qg-warning)] border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/10' },
+  unsupported_version: { ka: 'მხარდაუჭერელი ვერსია', en: 'Unsupported version', cls: 'text-[var(--qg-error)] border-[var(--qg-error)]/30 bg-[var(--qg-error)]/10' },
+  missing_compression_dependency: { ka: 'საჭიროა Oodle DLL', en: 'Missing Oodle DLL', cls: 'text-[var(--qg-warning)] border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/10' },
+  repak_not_installed: { ka: 'RePak/Retoc არ აყენია', en: 'CLI tool missing', cls: 'text-[var(--qg-warning)] border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/10' },
+  corrupted_archive: { ka: 'დაზიანებული არქივი', en: 'Corrupted archive', cls: 'text-[var(--qg-error)] border-[var(--qg-error)]/30 bg-[var(--qg-error)]/10' },
+  inspection_failed: { ka: 'შემოწმება ვერ მოხერხდა', en: 'Inspection failed', cls: 'text-[var(--qg-error)] border-[var(--qg-error)]/30 bg-[var(--qg-error)]/10' },
 };
 
 const STEPS = [
-  { num: 1, ka: 'თამაშის / ფაილის არჩევა', en: 'Select Source' },
-  { num: 2, ka: 'ძრავი', en: 'Engine' },
-  { num: 3, ka: 'სკანირება და ამოღება', en: 'Scan & Extract' },
-  { num: 4, ka: 'ენები', en: 'Languages' },
-  { num: 5, ka: 'რესურსები', en: 'Assets' },
-  { num: 6, ka: 'დადასტურება', en: 'Confirm' },
+  { num: 1, ka: 'თამაშის არჩევა', en: 'Select Game' },
+  { num: 2, ka: 'სკანირება', en: 'Scan' },
+  { num: 3, ka: 'ენები', en: 'Languages' },
+  { num: 4, ka: 'რესურსები', en: 'Resources' },
+  { num: 5, ka: 'დადასტურება', en: 'Confirm' },
 ];
 
 const SUPPORTED_FILE_ACCEPT =
@@ -108,6 +104,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
   const [sourceLang, setSourceLang] = useState('en');
   const [targetLang, setTargetLang] = useState('ka');
   const [aesKeyInput, setAesKeyInput] = useState('');
+  const [showEngineOptions, setShowEngineOptions] = useState(false);
 
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -135,9 +132,11 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cancelledScanRef = useRef(false);
 
   useEffect(() => {
     if (!open) {
+      cancelledScanRef.current = true;
       setStep(1);
       setImportMode('folder');
       setGameDir('');
@@ -149,6 +148,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setAntiCheatDetected(false);
       setAntiCheatName(undefined);
       setAesKeyInput('');
+      setShowEngineOptions(false);
       setSelectedFiles([]);
       setScanning(false);
       setScanDone(false);
@@ -170,8 +170,6 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setTotalBytes(0);
     }
   }, [open]);
-
-  if (!open) return null;
 
   const isKa = lang === 'ka';
 
@@ -270,7 +268,14 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
     }
   };
 
+  const handleCancelScan = () => {
+    cancelledScanRef.current = true;
+    setScanning(false);
+    setCurrentFile(isKa ? 'სკანირება გაუქმდა მომხმარებლის მიერ.' : 'Scan cancelled by user.');
+  };
+
   const handleStartScan = async () => {
+    cancelledScanRef.current = false;
     setScanError(null);
     setFilesInspected(0);
     setElapsedSec(0);
@@ -283,6 +288,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
     try {
       if (isDesktop && window.qartuAPI && importMode === 'folder' && gameDir && selectedFiles.length === 0) {
         const off = window.qartuAPI.onScanProgress((prog) => {
+          if (cancelledScanRef.current) return;
           setFilesInspected(prog.filesInspected);
           setCurrentFile(prog.currentFile);
           setElapsedSec(prog.elapsedSeconds);
@@ -299,6 +305,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
             aesKey: aesKeyInput.trim() || undefined,
             targetLanguage: targetLang,
           });
+          if (cancelledScanRef.current) return;
           setAssets(autoRes.assets);
           setExtractedEntries(autoRes.entries);
           setExtractedFonts(autoRes.fonts);
@@ -309,6 +316,9 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           if (autoRes.projectPatch.engine) setEngine(autoRes.projectPatch.engine);
           if (autoRes.projectPatch.engineVersion) setEngineVersion(autoRes.projectPatch.engineVersion);
           if (autoRes.projectPatch.steamAppId) setSteamAppId(autoRes.projectPatch.steamAppId);
+          if (autoRes.summary.detectedCultures.length > 0 && !autoRes.summary.detectedCultures.includes(sourceLang)) {
+            setSourceLang(autoRes.summary.detectedCultures[0]);
+          }
           setTotalBytes(autoRes.assets.reduce((sum, a) => sum + a.sizeBytes, 0));
           setFilesInspected(autoRes.assets.length);
           setElapsedSec(Math.round((Date.now() - startMs) / 1000));
@@ -326,11 +336,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
       setTotalToInspect(selectedFiles.length);
       const analysis = await analyzeAndExtractFileList(projectId, selectedFiles, (cur, inspected, total) => {
+        if (cancelledScanRef.current) return;
         setCurrentFile(cur);
         setFilesInspected(inspected);
         setTotalToInspect(total);
         setElapsedSec(Math.round((Date.now() - startMs) / 1000));
       });
+      if (cancelledScanRef.current) return;
 
       if (!gameName.trim() && analysis.detectedName) setGameName(analysis.detectedName);
       if (analysis.detectedEngine !== 'Unknown') setEngine(analysis.detectedEngine);
@@ -349,7 +361,9 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setElapsedSec(Math.round((Date.now() - startMs) / 1000));
       setScanDone(true);
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : 'Scan failed');
+      if (!cancelledScanRef.current) {
+        setScanError(err instanceof Error ? err.message : 'Scan failed');
+      }
     } finally {
       setScanning(false);
     }
@@ -440,15 +454,14 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       ? extractedFonts.filter((f) => selectedPaths.has(f.internalPath) || f.internalPath.includes('/'))
       : extractedFonts;
 
-  const textCount = Math.max(
-    selectedAssets.filter((a) => a.category === 'text' || a.category === 'subtitle').length,
-    autoSummary?.extractedLocalizationFiles ?? 0,
-  );
-  const fontCount = finalFonts.length;
-  const audioCount = Math.max(
-    extractedAudio.length,
-    selectedAssets.filter((a) => a.category === 'audio').length,
-  );
+  const textAssetsList = assets.filter((a) => a.category === 'text' || a.category === 'subtitle');
+  const fontAssetsList = assets.filter((a) => a.category === 'font');
+  const audioAssetsList = assets.filter((a) => a.category === 'audio');
+  const otherAssetsList = assets.filter((a) => a.category === 'archive' || a.category === 'config' || a.category === 'other');
+
+  const textCount = Math.max(textAssetsList.filter((a) => a.selected).length, autoSummary?.extractedLocalizationFiles ?? 0);
+  const audioCount = Math.max(extractedAudio.length, audioAssetsList.length);
+  const unsupportedCount = assets.filter((a) => !a.supported && a.supportLevel === 'unsupported').length;
 
   const handleConfirm = () => {
     const now = new Date().toISOString();
@@ -470,7 +483,10 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       installSizeBytes: totalBytes,
       sourceLanguage: sourceLang,
       targetLanguage: targetLang,
-      availableLanguages: [sourceLang],
+      availableLanguages:
+        autoSummary?.detectedCultures && autoSummary.detectedCultures.length > 0
+          ? autoSummary.detectedCultures
+          : [sourceLang],
       archiveFormats,
       encryptionDetected: assets.some((a) => a.encrypted),
       aesKeyConfigured: aesKeyInput.trim().length === 64,
@@ -529,8 +545,59 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
     : selectedFiles.length > 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] shadow-2xl">
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      maxWidth="max-w-4xl"
+      icon={<FolderOpen className="h-4 w-4" />}
+      title={isKa ? 'თამაშის და რესურსების იმპორტი' : 'Import Game or Localization Files'}
+      subtitle={
+        isKa
+          ? `ნაბიჯი ${step} / 5 — ლოკალური ანალიზი; ორიგინალი ფაილები უცვლელი რჩება`
+          : `Step ${step} of 5 — Local analysis; original game files remain untouched`
+      }
+      footer={
+        <>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => (step === 1 ? onClose() : setStep((s) => s - 1))}
+          >
+            {step === 1 ? (isKa ? 'გაუქმება' : 'Cancel') : isKa ? 'უკან' : 'Back'}
+          </Button>
+
+          <div className="flex items-center gap-2">
+            {step === 2 && scanning && (
+              <Button variant="danger" size="sm" onClick={handleCancelScan}>
+                {isKa ? 'სკანირების გაუქმება' : 'Cancel Scan'}
+              </Button>
+            )}
+            {step < 5 ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  if (step === 1 && !scanDone && !scanning) {
+                    setStep(2);
+                    void handleStartScan();
+                    return;
+                  }
+                  setStep((s) => s + 1);
+                }}
+                disabled={(step === 1 && !canProceedFromStep1) || (step === 2 && !scanDone)}
+              >
+                {isKa ? 'შემდეგი' : 'Next'}
+              </Button>
+            ) : (
+              <Button variant="primary" size="sm" onClick={handleConfirm}>
+                {isKa ? 'პროექტის შექმნა' : 'Create Project'}
+              </Button>
+            )}
+          </div>
+        </>
+      }
+    >
+      <div className="space-y-5">
         {/* Hidden real file & folder inputs */}
         <input
           ref={folderInputRef}
@@ -557,329 +624,295 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           }}
         />
 
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--qg-border)] px-6 py-4">
-          <div>
-            <h2 className="text-lg font-semibold text-white">
-              {isKa ? 'თამაშის / ფაილების იმპორტი' : 'Import Game or Localization Files'}
-            </h2>
-            <p className="text-xs text-slate-400">
-              {isKa
-                ? `ნაბიჯი ${step} / 6 — რეალური ფაილების ანალიზი; ორიგინალი ფაილები უცვლელი რჩება`
-                : `Step ${step} of 6 — Real file parsing; original files remain untouched`}
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-[var(--qg-elevated)] hover:text-white"
-            aria-label="Close wizard"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* Stepper */}
-        <div className="grid grid-cols-6 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-6 py-3">
+        {/* 5-Step Guided Header */}
+        <div className="grid grid-cols-5 gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2">
           {STEPS.map((s) => {
             const active = s.num === step;
             const done = s.num < step;
             return (
               <button
                 key={s.num}
-                disabled={s.num > step && !scanDone && s.num > 3}
+                type="button"
+                disabled={s.num > step && !scanDone && s.num > 2}
                 onClick={() => s.num <= step && setStep(s.num)}
-                className={`flex items-center gap-2 text-left text-xs transition-colors ${
-                  active ? 'text-[var(--qg-accent)] font-semibold' : done ? 'text-emerald-400' : 'text-slate-500'
+                className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  active
+                    ? 'bg-[var(--qg-elevated)] font-semibold text-[var(--qg-accent-soft)]'
+                    : done
+                      ? 'text-[var(--qg-success)]'
+                      : 'text-[var(--qg-text-muted)]'
                 }`}
               >
-                <span
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] tabular-nums ${
-                    active
-                      ? 'bg-[var(--qg-accent)]/20 text-[var(--qg-accent)]'
-                      : done
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : 'bg-[var(--qg-surface)] text-slate-500'
-                  }`}
-                >
-                  {done ? '✓' : s.num}
-                </span>
+                <span className="font-mono text-[11px] tabular-nums">{done ? '✓' : `0${s.num}`}</span>
                 <span className="hidden truncate sm:inline">{isKa ? s.ka : s.en}</span>
               </button>
             );
           })}
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6">
-          {step === 1 && (
-            <div className="space-y-5">
-              {!isDesktop && (
-                <div className="flex items-start gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5 text-xs text-slate-300">
-                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--qg-accent)]" />
-                  <span>
-                    {isKa
-                      ? 'აირჩიე რეალური საქაღალდე ან ცალკეული ფაილები (.locres, .po, .manifest, .csv, .json, .xml, .ini, .srt, .vtt, .ttf, .otf, .qartuproj.json). ბრაუზერი აანალიზებს ფაილების რეალურ ბაიტებს ლოკალურად.'
-                      : 'Choose a real folder or individual files (.locres, .po, .manifest, .csv, .json, .xml, .ini, .srt, .vtt, .ttf, .otf, .qartuproj.json). Bytes are parsed locally in your browser.'}
-                  </span>
-                </div>
-              )}
+        {/* STEP 1: Select Game + Engine & AES Settings */}
+        {step === 1 && (
+          <div className="space-y-4">
+            {!isDesktop && (
+              <InlineNotice tone="info" title={isKa ? 'ლოკალური ბრაუზერის ანალიზი' : 'Local Browser File Parsing'}>
+                {isKa
+                  ? 'აირჩიე რეალური საქაღალდე ან ცალკეული ფაილები (.locres, .po, .manifest, .csv, .json, .xml, .ini, .srt, .vtt, .ttf, .otf).'
+                  : 'Choose a folder or individual files (.locres, .po, .manifest, .csv, .json, .xml, .ini, .srt, .vtt, .ttf, .otf).'}
+              </InlineNotice>
+            )}
 
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOver(true);
-                }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOver(false);
-                  const dropped = Array.from(e.dataTransfer.files);
-                  if (dropped.length > 0) applyBrowserFiles(dropped, 'files');
-                }}
-                className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-10 text-center transition-colors ${
-                  dragOver ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/10' : 'border-[var(--qg-border)] bg-[var(--qg-canvas)]/60'
-                }`}
-              >
-                <FolderOpen className="mb-3 h-10 w-10 text-[var(--qg-accent)]" />
-                <p className="text-sm font-medium text-white">
-                  {isKa ? 'გადმოიტანე ფაილები აქ ან აირჩიე საქაღალდე' : 'Drop localization files here or browse a folder'}
-                </p>
-                <p className="mt-1 text-xs text-slate-400">
-                  .locres · .po/.pot · .manifest · .csv · .json · .xml · .ini · .srt/.vtt · .ttf/.otf · .qartuproj.json
-                </p>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                  <button
-                    onClick={() => void handleDesktopBrowseFolder()}
-                    className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] transition-colors hover:bg-[var(--qg-accent-hover)]"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>{isKa ? 'საქაღალდის არჩევა' : 'Select Folder'}</span>
-                  </button>
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[var(--qg-surface)]"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{isKa ? 'ფაილების არჩევა' : 'Select Files'}</span>
-                  </button>
-                </div>
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const dropped = Array.from(e.dataTransfer.files);
+                if (dropped.length > 0) applyBrowserFiles(dropped, 'files');
+              }}
+              className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-8 text-center transition-colors ${
+                dragOver
+                  ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/10'
+                  : 'border-[var(--qg-border-strong)] bg-[var(--qg-canvas)]'
+              }`}
+            >
+              <FolderOpen className="mb-2.5 h-8 w-8 text-[var(--qg-accent-soft)]" />
+              <p className="text-sm font-medium text-[var(--qg-text)]">
+                {isKa ? 'გადმოიტანე ფაილები აქ ან აირჩიე თამაშის საქაღალდე' : 'Drop localization files here or browse a game folder'}
+              </p>
+              <p className="mt-1 text-[11px] text-[var(--qg-text-muted)]">
+                .locres · .po/.pot · .manifest · .csv · .json · .xml · .ini · .srt/.vtt · .ttf/.otf · .qartuproj.json
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                <Button variant="primary" size="sm" leftIcon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => void handleDesktopBrowseFolder()}>
+                  {isKa ? 'საქაღალდის არჩევა' : 'Select Folder'}
+                </Button>
+                <Button variant="secondary" size="sm" leftIcon={<Upload className="h-3.5 w-3.5" />} onClick={() => fileInputRef.current?.click()}>
+                  {isKa ? 'ფაილების არჩევა' : 'Select Files'}
+                </Button>
               </div>
-
-              {selectedFiles.length > 0 && (
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
-                  {isKa
-                    ? `არჩეულია ${selectedFiles.length} რეალური ფაილი (${(selectedFiles.reduce((s, f) => s + f.size, 0) / 1024).toFixed(1)} KB).`
-                    : `Selected ${selectedFiles.length} real file(s) (${(selectedFiles.reduce((s, f) => s + f.size, 0) / 1024).toFixed(1)} KB).`}
-                </div>
-              )}
-
-              {scanError && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
-                  {scanError}
-                </div>
-              )}
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs text-slate-400">
-                    {isKa ? 'წყაროს მისამართი' : 'Source Path'}
-                  </label>
-                  <input
-                    value={gameDir}
-                    onChange={(e) => setGameDir(e.target.value)}
-                    placeholder={isDesktop ? 'C:\\Games\\MyGame' : isKa ? 'აირჩიე ფაილები ზემოთ' : 'Choose files above'}
-                    readOnly={!isDesktop}
-                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 font-mono text-xs text-slate-200 focus:border-[var(--qg-accent)] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs text-slate-400">
-                    {isKa ? 'პროექტის სახელი' : 'Project Name'}
-                  </label>
-                  <input
-                    value={gameName}
-                    onChange={(e) => setGameName(e.target.value)}
-                    placeholder={isKa ? 'ავტომატურად შეივსება არჩევისას' : 'Auto-filled on selection'}
-                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-xs text-slate-200 focus:border-[var(--qg-accent)] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {isDesktop && importMode === 'folder' && gameDir.trim().length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 p-4">
-                  <div className="space-y-0.5 text-xs">
-                    <div className="font-semibold text-white">
-                      {isKa ? 'ერთი კლიკით ავტომატური ანალიზი და ამოღება' : 'One-Click Automatic Localization Extraction'}
-                    </div>
-                    <div className="text-slate-300">
-                      {isKa
-                        ? 'ავტომატურად აღმოაჩენს ძრავს, .pak/.utoc არქივებს და ამოიღებს ტექსტებს, ფონტებსა და აუდიოს.'
-                        : 'Automatically detects engine, inspects .pak/.utoc archives selectively, and extracts strings, fonts, and audio.'}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setStep(3);
-                      void handleStartScan();
-                    }}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-bold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    <span>{isKa ? 'თამაშის ანალიზი და რესურსების ამოღება' : 'Analyze Game & Extract Localization Resources'}</span>
-                  </button>
-                </div>
-              )}
             </div>
-          )}
 
-          {step === 2 && (
-            <div className="space-y-5">
-              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
-                <div className="flex items-center gap-3">
-                  <HardDrive className="h-6 w-6 text-[var(--qg-accent)]" />
-                  <div>
-                    <h3 className="text-sm font-semibold text-white">
-                      {isKa ? 'ძრავის და ფორმატების იდენტიფიკაცია' : 'Engine & Container Settings'}
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      {isKa
-                        ? 'შეგიძლიათ დააზუსტოთ ძრავის ტიპი და ვერსია სკანირების წინ.'
-                        : 'Confirm or adjust the engine type and version before scanning.'}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-xs text-slate-400">{isKa ? 'ძრავი' : 'Engine'}</label>
-                    <select
+            {selectedFiles.length > 0 && (
+              <InlineNotice tone="success">
+                {isKa
+                  ? `არჩეულია ${selectedFiles.length} ფაილი (${(selectedFiles.reduce((s, f) => s + f.size, 0) / 1024).toFixed(1)} KB).`
+                  : `Selected ${selectedFiles.length} file(s) (${(selectedFiles.reduce((s, f) => s + f.size, 0) / 1024).toFixed(1)} KB).`}
+              </InlineNotice>
+            )}
+
+            {scanError && <InlineNotice tone="error">{scanError}</InlineNotice>}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] text-[var(--qg-text-muted)]">
+                  {isKa ? 'წყაროს მისამართი' : 'Game Folder / Source Path'}
+                </label>
+                <Input
+                  value={gameDir}
+                  onChange={(e) => setGameDir(e.target.value)}
+                  placeholder={isDesktop ? 'C:\\Games\\MyGame' : isKa ? 'აირჩიე ფაილები ზემოთ' : 'Choose files above'}
+                  readOnly={!isDesktop}
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] text-[var(--qg-text-muted)]">
+                  {isKa ? 'პროექტის სახელი' : 'Project Name'}
+                </label>
+                <Input
+                  value={gameName}
+                  onChange={(e) => setGameName(e.target.value)}
+                  placeholder={isKa ? 'ავტომატურად შეივსება არჩევისას' : 'Auto-filled on selection'}
+                />
+              </div>
+            </div>
+
+            {/* Engine & AES Configuration */}
+            <Panel className="bg-[var(--qg-canvas)] p-3.5 space-y-3">
+              <button
+                type="button"
+                onClick={() => setShowEngineOptions((v) => !v)}
+                className="flex w-full items-center justify-between text-xs font-medium text-[var(--qg-text)]"
+              >
+                <span className="flex items-center gap-2">
+                  <HardDrive className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
+                  <span>{isKa ? 'ძრავის და დაშიფვრის (AES) პარამეტრები' : 'Engine & Encryption (AES) Options'}</span>
+                </span>
+                <span className="font-mono text-[11px] text-[var(--qg-text-muted)]">
+                  {engine} {engineVersion || 'Auto'} {showEngineOptions ? '▴' : '▾'}
+                </span>
+              </button>
+
+              {showEngineOptions && (
+                <div className="grid gap-3 border-t border-[var(--qg-border)] pt-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'ძრავი' : 'Engine'}</label>
+                    <Select
                       value={engine}
                       onChange={(e) => setEngine(e.target.value as GameEngineType)}
-                      className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                      className="w-full"
                     >
-                      <option value="Unknown">Auto-detect / Generic</option>
+                      <option value="Unknown">Auto-detect</option>
                       <option value="UE5">Unreal Engine 5 (Pak + IoStore)</option>
                       <option value="UE4">Unreal Engine 4 (Pak)</option>
-                    </select>
+                    </Select>
                   </div>
-                  <div>
-                    <label className="mb-1.5 block text-xs text-slate-400">{isKa ? 'ვერსია' : 'Version'}</label>
-                    <input
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'ვერსია' : 'Version'}</label>
+                    <Input
                       value={engineVersion}
                       onChange={(e) => setEngineVersion(e.target.value)}
                       placeholder="Auto"
-                      className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 font-mono text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[var(--qg-text-muted)]">AES-256 (Hex)</label>
+                    <Input
+                      type="password"
+                      value={aesKeyInput}
+                      onChange={(e) => setAesKeyInput(e.target.value)}
+                      placeholder="Optional 64 hex chars"
+                      className="font-mono"
                     />
                   </div>
                 </div>
-              </div>
+              )}
+            </Panel>
 
-              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
-                  <ShieldAlert className="h-4 w-4 text-amber-400" />
-                  <span>
+            {isDesktop && importMode === 'folder' && gameDir.trim().length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 p-4">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-semibold text-[var(--qg-text)]">
+                    {isKa ? 'ერთი კლიკით ავტომატური ანალიზი და ამოღება' : 'One-Click Automatic Game Analysis'}
+                  </div>
+                  <div className="text-[var(--qg-text-secondary)]">
                     {isKa
-                      ? 'არასავალდებულო ავტორიზებული AES-256 გასაღები (მხოლოდ დაშიფრული .pak ფაილებისთვის)'
-                      : 'Optional authorized AES-256 key (for encrypted .pak archives)'}
-                  </span>
+                      ? 'ავტომატურად აღმოაჩენს ძრავს, .pak/.utoc არქივებს და ამოიღებს ტექსტებს, ფონტებსა და აუდიოს.'
+                      : 'Detects engine, inspects .pak/.utoc archives selectively, and extracts text, fonts, and audio.'}
+                  </div>
                 </div>
-                <input
-                  type="password"
-                  value={aesKeyInput}
-                  onChange={(e) => setAesKeyInput(e.target.value)}
-                  placeholder="64 hex chars (local only, never uploaded)"
-                  className="mt-3 w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 font-mono text-xs text-slate-200 focus:border-[var(--qg-accent)] focus:outline-none"
-                />
-                <p className="mt-2 text-[11px] text-slate-500">
-                  {isKa
-                    ? 'QartuGame არ ტეხავს დაშიფვრას, არ უვლის გვერდს DRM-ს და არ აგზავნის გასაღებებს ინტერნეტში.'
-                    : 'QartuGame never brute-forces keys, bypasses DRM, or uploads keys.'}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Play className="h-3.5 w-3.5" />}
+                  onClick={() => {
+                    setStep(2);
+                    void handleStartScan();
+                  }}
+                >
+                  {isKa ? 'სკანირების დაწყება' : 'Scan & Extract'}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 2: Scan */}
+        {step === 2 && (
+          <Panel className="bg-[var(--qg-canvas)] p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-sm font-semibold text-[var(--qg-text)]">
+                  {scanning
+                    ? isKa
+                      ? 'მიმდინარეობს სკანირება და ამოღება…'
+                      : 'Scanning & Extracting Localization Resources…'
+                    : scanDone
+                      ? isKa
+                        ? 'სკანირება წარმატებით დასრულდა'
+                        : 'Scan & Extraction Complete'
+                      : isKa
+                        ? 'მზადაა სკანირებისთვის'
+                        : 'Ready to Scan'}
+                </h3>
+                <p className="truncate font-mono text-[11px] text-[var(--qg-text-muted)]">
+                  {currentFile || (isKa ? 'დააჭირე დაწყებას ფაილების გასაანალიზებლად.' : 'Start scan to inspect files.')}
                 </p>
               </div>
+              {!scanning && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Play className="h-3.5 w-3.5" />}
+                  onClick={() => void handleStartScan()}
+                >
+                  {scanDone ? (isKa ? 'თავიდან გაშვება' : 'Rescan') : isKa ? 'სკანირება' : 'Start Scan'}
+                </Button>
+              )}
             </div>
-          )}
 
-          {step === 3 && (
-            <div className="space-y-5">
-              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <h3 className="text-sm font-semibold text-white">
-                      {isKa ? 'რეალური სკანირება და ამოღება' : 'Real Scan & Extraction'}
-                    </h3>
-                    <p className="truncate text-xs text-slate-400">
-                      {scanDone
-                        ? isKa ? 'სკანირება და ამოღება დასრულდა.' : 'Scan and extraction finished.'
-                        : scanning
-                          ? currentFile || (isKa ? 'მიმდინარეობს ფაილების წაკითხვა…' : 'Reading files…')
-                          : isKa ? 'დააჭირე დაწყებას რეალური ფაილების დასამუშავებლად.' : 'Click start to parse the selected files.'}
-                    </p>
-                  </div>
-                  {!scanning && (
-                    <button
-                      onClick={() => void handleStartScan()}
-                      className="flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      <span>{scanDone ? (isKa ? 'თავიდან გაშვება' : 'Rescan') : (isKa ? 'დაწყება' : 'Start Scan')}</span>
-                    </button>
-                  )}
+            <ProgressBar
+              value={
+                scanDone
+                  ? 100
+                  : totalToInspect > 0
+                    ? Math.round((filesInspected / totalToInspect) * 100)
+                    : scanning
+                      ? 45
+                      : 0
+              }
+              tone={scanError ? 'error' : scanDone ? 'success' : 'accent'}
+            />
+
+            {scanError && <InlineNotice tone="error">{scanError}</InlineNotice>}
+
+            <div className="grid grid-cols-2 gap-4 border-t border-[var(--qg-border)] pt-4 sm:grid-cols-4">
+              <div>
+                <div className="text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'ფაილები' : 'Files Inspected'}</div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--qg-text)]">
+                  {filesInspected}
+                  {totalToInspect > 0 ? <span className="text-xs text-[var(--qg-text-muted)]"> / {totalToInspect}</span> : null}
                 </div>
-
-                {scanError && (
-                  <p className="mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                    {scanError}
-                  </p>
-                )}
-
-                <div className="mt-5 grid grid-cols-2 gap-4 border-t border-[var(--qg-border)] pt-4 sm:grid-cols-4">
-                  <div>
-                    <div className="text-[11px] text-slate-500">{isKa ? 'შემოწმებული ფაილები' : 'Files Inspected'}</div>
-                    <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-white">
-                      {filesInspected}
-                      {totalToInspect > 0 ? <span className="text-xs text-slate-500"> / {totalToInspect}</span> : null}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">{isKa ? 'ამოღებული სტრიქონები' : 'Strings Extracted'}</div>
-                    <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--qg-accent)]">
-                      {extractedEntries.length}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">{isKa ? 'ფონტები / სუბტიტრები' : 'Fonts / Subtitles'}</div>
-                    <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-white">
-                      {extractedFonts.length} / {extractedSubtitles.length}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">{isKa ? 'გასული დრო' : 'Elapsed'}</div>
-                    <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-white">{elapsedSec}s</div>
-                  </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'სტრიქონები' : 'Strings Extracted'}</div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--qg-accent-soft)]">
+                  {extractedEntries.length.toLocaleString()}
                 </div>
-
-                {extractedWarnings.length > 0 && (
-                  <div className="mt-4 space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200">
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      <span>{isKa ? `გაფრთხილებები (${extractedWarnings.length})` : `Warnings (${extractedWarnings.length})`}</span>
-                    </div>
-                    {extractedWarnings.slice(0, 6).map((w, i) => (
-                      <div key={i} className="truncate font-mono">{w}</div>
-                    ))}
-                  </div>
-                )}
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'ფონტები / აუდიო' : 'Fonts / Audio'}</div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--qg-text)]">
+                  {extractedFonts.length} / {audioCount}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'დრო' : 'Elapsed'}</div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--qg-text)]">{elapsedSec}s</div>
               </div>
             </div>
-          )}
 
-          {step === 4 && (
-            <div className="grid gap-5 sm:grid-cols-2">
-              <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-5">
-                <label className="mb-2 block text-xs text-slate-400">{isKa ? 'წყარო ენა' : 'Source Language'}</label>
-                <select
+            {extractedWarnings.length > 0 && (
+              <InlineNotice tone="warning" title={isKa ? `გაფრთხილებები (${extractedWarnings.length})` : `Warnings (${extractedWarnings.length})`}>
+                <div className="space-y-0.5 font-mono text-[11px]">
+                  {extractedWarnings.slice(0, 5).map((w, i) => (
+                    <div key={i} className="truncate">
+                      {w}
+                    </div>
+                  ))}
+                </div>
+              </InlineNotice>
+            )}
+          </Panel>
+        )}
+
+        {/* STEP 3: Languages */}
+        {step === 3 && (
+          <div className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Panel className="bg-[var(--qg-canvas)] p-4 space-y-2">
+                <label className="block text-xs font-medium text-[var(--qg-text-secondary)]">
+                  {isKa ? 'აღმოჩენილი წყარო ენა' : 'Detected Source Language'}
+                </label>
+                <Select
                   value={sourceLang}
                   onChange={(e) => setSourceLang(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2.5 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                  className="w-full"
                 >
                   <option value="en">English (en)</option>
                   <option value="de">Deutsch (de)</option>
@@ -887,304 +920,269 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                   <option value="es">Español (es)</option>
                   <option value="ja">日本語 (ja)</option>
                   <option value="ru">Русский (ru)</option>
-                </select>
-              </div>
-              <div className="rounded-xl border border-[var(--qg-accent)]/40 bg-[var(--qg-canvas)] p-5">
-                <label className="mb-2 block text-xs text-[var(--qg-accent)]">{isKa ? 'სამიზნე ენა' : 'Target Language'}</label>
-                <select
+                </Select>
+                {autoSummary?.detectedCultures && autoSummary.detectedCultures.length > 0 && (
+                  <p className="font-mono text-[11px] text-[var(--qg-text-muted)]">
+                    {isKa ? 'არქივში ნაპოვნი კულტურები:' : 'Detected in archives:'}{' '}
+                    {autoSummary.detectedCultures.join(', ')}
+                  </p>
+                )}
+              </Panel>
+
+              <Panel className="border-[var(--qg-accent)]/40 bg-[var(--qg-canvas)] p-4 space-y-2">
+                <label className="block text-xs font-medium text-[var(--qg-accent-soft)]">
+                  {isKa ? 'სამიზნე თარგმანის ენა' : 'Target Localization Culture'}
+                </label>
+                <Select
                   value={targetLang}
                   onChange={(e) => setTargetLang(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-rail)] px-3 py-2.5 text-sm text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                  className="w-full border-[var(--qg-accent)]/45"
                 >
                   <option value="ka">ქართული (Georgian · ka)</option>
+                  <option value="ka-GE">ქართული — საქართველო (ka-GE)</option>
                   <option value="en">English (en)</option>
-                </select>
-              </div>
+                </Select>
+                <p className="text-[11px] text-[var(--qg-text-muted)]">
+                  {isKa
+                    ? 'ბილდის ეტაპზე შეგიძლიათ აირჩიოთ წყარო კულტურის ჩანაცვლება ან კულტურის დამატება.'
+                    : 'At build time you can override the game’s active cultures (recommended) or stage a dedicated culture.'}
+                </p>
+              </Panel>
             </div>
-          )}
 
-          {step === 5 && (
-            <div className="space-y-4">
-              {isDesktop && assets.some((a) => a.category === 'archive' && a.archiveStatus === 'repak_not_installed') && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
-                  <div className="flex items-center gap-2">
-                    <Archive className="h-4 w-4 shrink-0 text-amber-400" />
-                    <span>
-                      {isKa
-                        ? 'აღმოჩენილია .pak/.utoc არქივები, თუმცა RePak/Retoc ჯერ არ აყენია.'
-                        : 'Unreal archives detected, but RePak/Retoc is not installed yet.'}
-                    </span>
-                  </div>
+            {autoSummary?.detectedCultures && autoSummary.detectedCultures.length === 0 && (
+              <InlineNotice tone="warning">
+                {isKa
+                  ? 'პირდაპირი კულტურის საქაღალდე ვერ ამოიცნო ავტომატურად — დარწმუნდით რომ წყარო ენა სწორია.'
+                  : 'No explicit Unreal culture directory detected automatically — verify the source language above.'}
+              </InlineNotice>
+            )}
+          </div>
+        )}
+
+        {/* STEP 4: Resources Categorized Breakdown */}
+        {step === 4 && (
+          <div className="space-y-4">
+            {isDesktop && assets.some((a) => a.category === 'archive' && a.archiveStatus === 'repak_not_installed') && (
+              <InlineNotice
+                tone="warning"
+                action={
                   <div className="flex items-center gap-2">
                     {assets.some((a) => a.resourceType === 'PAK_ARCHIVE' && a.archiveStatus === 'repak_not_installed') && (
-                      <button
-                        onClick={() => void handleInstallArchiveTool('repak')}
+                      <Button
+                        size="xs"
+                        variant="primary"
                         disabled={installingTool !== null}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 text-[11px] font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-50"
+                        leftIcon={installingTool === 'repak' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                        onClick={() => void handleInstallArchiveTool('repak')}
                       >
-                        {installingTool === 'repak' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-                        <span>{isKa ? 'RePak-ის დაყენება' : 'Install RePak'}</span>
-                      </button>
+                        {isKa ? 'RePak-ის დაყენება' : 'Install RePak'}
+                      </Button>
                     )}
                     {assets.some((a) => a.resourceType === 'IOSTORE_CONTAINER' && a.archiveStatus === 'repak_not_installed') && (
-                      <button
-                        onClick={() => void handleInstallArchiveTool('retoc')}
+                      <Button
+                        size="xs"
+                        variant="secondary"
                         disabled={installingTool !== null}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-canvas)] px-3 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-[var(--qg-surface)] disabled:opacity-50"
+                        leftIcon={installingTool === 'retoc' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                        onClick={() => void handleInstallArchiveTool('retoc')}
                       >
-                        {installingTool === 'retoc' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-                        <span>{isKa ? 'Retoc-ის დაყენება' : 'Install Retoc'}</span>
-                      </button>
+                        {isKa ? 'Retoc-ის დაყენება' : 'Install Retoc'}
+                      </Button>
                     )}
                   </div>
-                </div>
-              )}
-
-              {scanError && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
-                  {scanError}
-                </div>
-              )}
-
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-100">
-                <div className="font-semibold text-white">
-                  {isKa ? 'ავტომატური შედეგები მზადაა' : 'Automatic Extraction Summary Ready'}
-                </div>
-                <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
-                  <div>Strings: <strong className="text-[var(--qg-accent)]">{finalEntries.length.toLocaleString()}</strong></div>
-                  <div>Fonts: <strong className="text-white">{finalFonts.length}</strong></div>
-                  <div>Audio: <strong className="text-white">{audioCount}</strong></div>
-                  <div>Subtitles: <strong className="text-white">{extractedSubtitles.length}</strong></div>
-                </div>
-                {autoSummary && (
-                  <div className="mt-2 text-[11px] text-emerald-200/80">
-                    {isKa
-                      ? `არქივები: ${autoSummary.totalArchivesScanned} · CUE4Parse/UAssetAPI: ${autoSummary.ueHelperUsed ? 'გამოყენებულია' : 'ლოდინში'}`
-                      : `Archives inspected: ${autoSummary.totalArchivesScanned} · QartuUeHelper (CUE4Parse/UAssetAPI): ${autoSummary.ueHelperUsed ? 'Used' : 'Standby'}`}
-                  </div>
-                )}
-              </div>
-
-              <button
-                onClick={() => setShowAdvancedAssets((v) => !v)}
-                className="inline-flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-xs text-slate-300 hover:bg-[var(--qg-surface)]"
+                }
               >
-                <span>
-                  {showAdvancedAssets
-                    ? isKa
-                      ? 'დეტალური ფაილების სიის დამალვა'
-                      : 'Hide Optional Advanced File Selection'
-                    : isKa
-                      ? `არასავალდებულო დეტალური არჩევა (${assets.length} ფაილი)`
-                      : `Optional Advanced Mode: Inspect Individual Files (${assets.length})`}
-                </span>
-              </button>
+                {isKa
+                  ? 'აღმოჩენილია .pak/.utoc არქივები, თუმცა RePak/Retoc ჯერ არ აყენია.'
+                  : 'Unreal archives detected, but RePak/Retoc CLI tool is not installed yet.'}
+              </InlineNotice>
+            )}
 
-              {showAdvancedAssets && (assets.length === 0 ? (
-                <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-8 text-center text-xs text-slate-400">
-                  {isKa ? 'მხარდაჭერილი ფაილები ვერ მოიძებნა.' : 'No supported assets discovered in selection.'}
-                </div>
-              ) : (
-                (['archive', 'text', 'subtitle', 'font', 'audio', 'other'] as AssetCategory[]).map((cat) => {
-                  const list = assets.filter((a) => a.category === cat);
-                  if (list.length === 0) return null;
-                  const catTitle =
-                    cat === 'archive'
-                      ? isKa
-                        ? 'არქივები (.pak / .utoc / .ucas)'
-                        : 'Archives (.pak / .utoc / .ucas)'
-                      : cat;
-                  return (
-                    <div key={cat} className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
-                      <div className="flex items-center justify-between border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2.5">
-                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-200">{catTitle}</span>
-                        <span className="text-xs tabular-nums text-slate-400">
-                          {list.filter((a) => a.selected).length} / {list.length}
-                        </span>
-                      </div>
-                      <div className="max-h-72 divide-y divide-[var(--qg-elevated)] overflow-y-auto">
-                        {list.map((asset) => {
-                          const isArchive = asset.category === 'archive';
-                          const statusMeta = asset.archiveStatus ? ARCHIVE_STATUS_LABELS[asset.archiveStatus] : null;
-                          const canOpenInExplorer = isArchive && isDesktop && Boolean(gameDir) && Boolean(onOpenArchive);
-                          return (
-                            <div
-                              key={asset.id}
-                              className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-[var(--qg-rail)]"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={asset.selected}
-                                disabled={!asset.supported && !isArchive}
-                                onChange={() => toggleAsset(asset.id)}
-                                className="h-4 w-4 shrink-0 rounded border-[var(--qg-border)] accent-[var(--qg-accent)]"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="truncate font-mono text-slate-200">{asset.relativePath}</span>
-                                  {asset.resourceType && asset.resourceType !== 'OTHER' && (
-                                    <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                                      {asset.resourceType}
-                                    </span>
-                                  )}
-                                  {statusMeta && (
-                                    <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusMeta.cls}`}>
-                                      {isKa ? statusMeta.ka : statusMeta.en}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                                  <span>{asset.format}</span>
-                                  <span>·</span>
-                                  <span className="tabular-nums">{formatFileSize(asset.sizeBytes)}</span>
-                                  {(asset.entryCount ?? asset.itemCount) !== undefined && (
-                                    <>
-                                      <span>·</span>
-                                      <span className="text-[var(--qg-accent)] tabular-nums">
-                                        {(asset.entryCount ?? asset.itemCount)?.toLocaleString()} items
-                                      </span>
-                                    </>
-                                  )}
-                                  {!statusMeta && (
-                                    <span
-                                      className={
-                                        asset.supportLevel === 'full'
-                                          ? 'text-emerald-400'
-                                          : asset.supportLevel === 'partial'
-                                            ? 'text-amber-400'
-                                            : asset.supportLevel === 'encrypted'
-                                              ? 'text-amber-300'
-                                              : 'text-red-400'
-                                      }
-                                    >
-                                      {asset.supportLevel}
-                                    </span>
-                                  )}
-                                </div>
-                                {(asset.diagnosticReason || asset.notes) && (asset.supportLevel !== 'full' || isArchive) && (
-                                  <div className="mt-1 text-[11px] leading-snug text-slate-400">
-                                    {asset.diagnosticReason || asset.notes}
-                                  </div>
-                                )}
-                              </div>
-                              {isArchive && isDesktop && gameDir && (
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <button
-                                    onClick={() => void handleInspectSingleArchive(asset)}
-                                    disabled={inspectingAssetId === asset.id}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-50"
-                                  >
-                                    {inspectingAssetId === asset.id && <Loader2 className="h-3 w-3 animate-spin" />}
-                                    <span>{isKa ? 'შემოწმება' : 'Inspect'}</span>
-                                  </button>
-                                  {canOpenInExplorer && (
-                                    <button
-                                      onClick={() => {
-                                        onOpenArchive?.(joinFsPath(gameDir, asset.relativePath));
-                                        onClose();
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--qg-accent)]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--qg-accent)] hover:bg-[var(--qg-accent)]/25"
-                                    >
-                                      <FolderOpen className="h-3 w-3" />
-                                      <span>{isKa ? 'გახსნა' : 'Open Archive'}</span>
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })
+            {scanError && <InlineNotice tone="error">{scanError}</InlineNotice>}
+
+            {/* Grouped Resource Category Summary */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                { label: isKa ? 'ტექსტი / ლოკალიზაცია' : 'Text / Locres', count: finalEntries.length, sub: `${textAssetsList.length} files` },
+                { label: isKa ? 'ფონტები' : 'Fonts', count: finalFonts.length, sub: `${fontAssetsList.length} files` },
+                { label: isKa ? 'აუდიო / სუბტ.' : 'Audio / Subs', count: audioCount + extractedSubtitles.length, sub: `${audioAssetsList.length} audio` },
+                { label: isKa ? 'სხვა / მხარდაუჭ.' : 'Archives / Other', count: otherAssetsList.length, sub: `${unsupportedCount} unsupported` },
+              ].map((card) => (
+                <Panel key={card.label} className="bg-[var(--qg-canvas)] p-3.5">
+                  <div className="text-[11px] text-[var(--qg-text-muted)]">{card.label}</div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-[var(--qg-text)]">
+                    {card.count.toLocaleString()}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] text-[var(--qg-text-secondary)]">{card.sub}</div>
+                </Panel>
               ))}
             </div>
-          )}
 
-          {step === 6 && (
-            <div className="flex flex-col gap-5 sm:flex-row">
-              <CoverImage
-                alt={gameName}
-                title={gameName || 'Game Project'}
-                className="h-56 w-44 shrink-0 rounded-xl border border-[var(--qg-border)]"
-              />
-              <div className="flex-1 space-y-4">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-medium text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>{isKa ? 'მზადაა იმპორტისთვის' : 'Ready to import'}</span>
-                  </div>
-                  <h3 className="mt-1 text-xl font-semibold text-white">{gameName || 'Untitled Project'}</h3>
-                  <p className="mt-0.5 break-all font-mono text-xs text-slate-400">{gameDir}</p>
-                </div>
-                <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-[var(--qg-border)] pt-4 text-xs">
-                  <div>
-                    <span className="text-slate-500">{isKa ? 'ძრავი' : 'Engine'}:</span>{' '}
-                    <span className="text-slate-200">{engine} {engineVersion}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isKa ? 'ენები' : 'Languages'}:</span>{' '}
-                    <span className="text-slate-200">{sourceLang.toUpperCase()} → {targetLang.toUpperCase()}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isKa ? 'სტრიქონები' : 'Strings'}:</span>{' '}
-                    <span className="tabular-nums text-[var(--qg-accent)] font-mono">{finalEntries.length}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isKa ? 'ფონტები / სუბტიტრები' : 'Fonts / Subtitles'}:</span>{' '}
-                    <span className="tabular-nums text-slate-200 font-mono">{finalFonts.length} / {extractedSubtitles.length}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isKa ? 'Anti-cheat' : 'Anti-cheat'}:</span>{' '}
-                    <span className={antiCheatDetected ? 'text-amber-400' : 'text-slate-200'}>
-                      {antiCheatDetected ? antiCheatName : (isKa ? 'არ აღმოჩენილა' : 'None detected')}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isKa ? 'ზომა' : 'Size'}:</span>{' '}
-                    <span className="tabular-nums text-slate-200 font-mono">{formatFileSize(totalBytes)}</span>
-                  </div>
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-[var(--qg-text-secondary)] tabular-nums">
+                {isKa
+                  ? `არჩეული რესურსები: ${selectedAssets.length} / ${assets.length}`
+                  : `Selected resources: ${selectedAssets.length} / ${assets.length}`}
+                {autoSummary ? ` · CUE4Parse: ${autoSummary.ueHelperUsed ? 'Active' : 'Standby'}` : ''}
               </div>
+              <Button size="xs" variant="secondary" onClick={() => setShowAdvancedAssets((v) => !v)}>
+                {showAdvancedAssets
+                  ? isKa
+                    ? 'ფაილების სიის დამალვა'
+                    : 'Hide Individual File Selection'
+                  : isKa
+                    ? `ფაილების დეტალური არჩევა (${assets.length})`
+                    : `Inspect Individual Files (${assets.length})`}
+              </Button>
             </div>
-          )}
-        </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--qg-border)] bg-[var(--qg-canvas)] px-6 py-4">
-          <button
-            onClick={() => (step === 1 ? onClose() : setStep((s) => s - 1))}
-            className="rounded-lg border border-[var(--qg-border)] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[var(--qg-surface)]"
-          >
-            {step === 1 ? (isKa ? 'გაუქმება' : 'Cancel') : (isKa ? 'უკან' : 'Back')}
-          </button>
+            {showAdvancedAssets && (assets.length === 0 ? (
+              <Panel className="p-8 text-center text-xs text-[var(--qg-text-muted)]">
+                {isKa ? 'მხარდაჭერილი ფაილები ვერ მოიძებნა.' : 'No supported assets discovered in selection.'}
+              </Panel>
+            ) : (
+              (['text', 'font', 'audio', 'subtitle', 'archive', 'other'] as AssetCategory[]).map((cat) => {
+                const list = assets.filter((a) => a.category === cat);
+                if (list.length === 0) return null;
+                return (
+                  <Panel key={cat} className="overflow-hidden bg-[var(--qg-canvas)]">
+                    <div className="flex items-center justify-between border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2 text-xs">
+                      <span className="font-semibold text-[var(--qg-text)] capitalize">{cat}</span>
+                      <span className="font-mono tabular-nums text-[var(--qg-text-muted)]">
+                        {list.filter((a) => a.selected).length} / {list.length}
+                      </span>
+                    </div>
+                    <div className="max-h-60 divide-y divide-[var(--qg-border)] overflow-y-auto">
+                      {list.map((asset) => {
+                        const isArchive = asset.category === 'archive';
+                        const statusMeta = asset.archiveStatus ? ARCHIVE_STATUS_LABELS[asset.archiveStatus] : null;
+                        const canOpenInExplorer = isArchive && isDesktop && Boolean(gameDir) && Boolean(onOpenArchive);
+                        return (
+                          <div
+                            key={asset.id}
+                            className="flex flex-wrap items-center gap-3 px-4 py-2 text-xs hover:bg-[var(--qg-surface)]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={asset.selected}
+                              disabled={!asset.supported && !isArchive}
+                              onChange={() => toggleAsset(asset.id)}
+                              className="h-3.5 w-3.5 shrink-0 accent-[var(--qg-accent)]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="truncate font-mono text-[var(--qg-text)]">{asset.relativePath}</span>
+                                {statusMeta && (
+                                  <span className={`rounded border px-1.5 py-0.5 text-[10px] ${statusMeta.cls}`}>
+                                    {isKa ? statusMeta.ka : statusMeta.en}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--qg-text-muted)]">
+                                <span>{asset.format}</span>
+                                <span>·</span>
+                                <span className="tabular-nums">{formatFileSize(asset.sizeBytes)}</span>
+                                {(asset.entryCount ?? asset.itemCount) !== undefined && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-mono text-[var(--qg-accent-soft)] tabular-nums">
+                                      {(asset.entryCount ?? asset.itemCount)?.toLocaleString()} items
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {isArchive && isDesktop && gameDir && (
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  disabled={inspectingAssetId === asset.id}
+                                  onClick={() => void handleInspectSingleArchive(asset)}
+                                >
+                                  {inspectingAssetId === asset.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : isKa ? (
+                                    'შემოწმება'
+                                  ) : (
+                                    'Inspect'
+                                  )}
+                                </Button>
+                                {canOpenInExplorer && (
+                                  <Button
+                                    size="xs"
+                                    variant="subtle"
+                                    onClick={() => {
+                                      onOpenArchive?.(joinFsPath(gameDir, asset.relativePath));
+                                      onClose();
+                                    }}
+                                  >
+                                    {isKa ? 'გახსნა' : 'Open'}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </Panel>
+                );
+              })
+            ))}
+          </div>
+        )}
 
-          {step < 6 ? (
-            <button
-              onClick={() => {
-                if (step === 2 && !scanDone && !scanning) {
-                  setStep(3);
-                  void handleStartScan();
-                  return;
-                }
-                setStep((s) => s + 1);
-              }}
-              disabled={(step === 1 && !canProceedFromStep1) || (step === 3 && !scanDone)}
-              className="rounded-lg bg-[var(--qg-accent)] px-5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] transition-colors hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
-            >
-              {isKa ? 'შემდეგი' : 'Next'}
-            </button>
-          ) : (
-            <button
-              onClick={handleConfirm}
-              className="rounded-lg bg-emerald-500 px-5 py-2 text-xs font-semibold text-[#101119] transition-colors hover:bg-emerald-400"
-            >
-              {isKa ? 'პროექტის შექმნა' : 'Create Project'}
-            </button>
-          )}
-        </div>
+        {/* STEP 5: Confirm */}
+        {step === 5 && (
+          <div className="flex flex-col gap-5 sm:flex-row">
+            <CoverImage
+              alt={gameName}
+              title={gameName || 'Game Project'}
+              className="h-52 w-40 shrink-0 rounded-xl border border-[var(--qg-border)]"
+            />
+            <div className="flex-1 space-y-4">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-medium text-[var(--qg-success)]">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{isKa ? 'მზადაა იმპორტისთვის' : 'Ready to Create Workspace'}</span>
+                </div>
+                <h3 className="mt-1 text-xl font-semibold text-[var(--qg-text)]">{gameName || 'Untitled Project'}</h3>
+                <p className="mt-0.5 break-all font-mono text-xs text-[var(--qg-text-muted)]">{gameDir}</p>
+              </div>
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-[var(--qg-border)] pt-4 text-xs">
+                <div>
+                  <dt className="text-[var(--qg-text-muted)]">{isKa ? 'ძრავი' : 'Engine'}</dt>
+                  <dd className="font-mono text-[var(--qg-text)]">{engine} {engineVersion}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--qg-text-muted)]">{isKa ? 'ენები' : 'Languages'}</dt>
+                  <dd className="font-mono text-[var(--qg-text)]">{sourceLang.toUpperCase()} → {targetLang.toUpperCase()}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--qg-text-muted)]">{isKa ? 'სტრიქონები' : 'Strings'}</dt>
+                  <dd className="font-mono tabular-nums text-[var(--qg-accent-soft)]">{finalEntries.length.toLocaleString()}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--qg-text-muted)]">{isKa ? 'ფონტები / აუდიო' : 'Fonts / Audio'}</dt>
+                  <dd className="font-mono tabular-nums text-[var(--qg-text)]">{finalFonts.length} / {audioCount}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--qg-text-muted)]">{isKa ? 'Anti-cheat' : 'Anti-cheat'}</dt>
+                  <dd className={antiCheatDetected ? 'text-[var(--qg-warning)]' : 'text-[var(--qg-text)]'}>
+                    {antiCheatDetected ? antiCheatName : (isKa ? 'არ აღმოჩენილა' : 'None detected')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--qg-text-muted)]">{isKa ? 'ზომა' : 'Size'}</dt>
+                  <dd className="font-mono tabular-nums text-[var(--qg-text)]">{formatFileSize(totalBytes)}</dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+    </ModalShell>
   );
 }

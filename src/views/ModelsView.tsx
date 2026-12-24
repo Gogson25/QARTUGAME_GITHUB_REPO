@@ -28,24 +28,27 @@ import type {
   OllamaPullProgress,
   OllamaStatusResult,
 } from '../shared/types';
-import {
-  fetchAvailableGeminiModels,
-  getGeminiKeyStatus,
-  runGeminiModelTest,
-} from '../shared/geminiClient';
+import { fetchAvailableGeminiModels, getGeminiKeyStatus, runGeminiModelTest } from '../shared/geminiClient';
 import {
   DEFAULT_GEMINI_FALLBACK_ORDER,
   GEMINI_PRIVACY_NOTICE_EN,
   GEMINI_PRIVACY_NOTICE_KA,
   GEMINI_TEST_SAMPLE,
 } from '../shared/geminiPrompts';
-import {
-  buildLocalAIPrompt,
-  CYRILLIC_CHAR_REGEX,
-  GEORGIAN_BENCHMARK_CASES,
-  getGeorgianRatio,
-} from '../shared/georgianQuality';
+import { buildLocalAIPrompt, CYRILLIC_CHAR_REGEX, GEORGIAN_BENCHMARK_CASES, getGeorgianRatio } from '../shared/georgianQuality';
 import { protectTokens, restoreTokens, validateTokenPreservation } from '../shared/tokenProtector';
+import {
+  Button,
+  IconButton,
+  InlineNotice,
+  Input,
+  PageHeader,
+  Panel,
+  ProgressBar,
+  SegmentedControl,
+  Select,
+  StatusText,
+} from '../components/ui/Primitives';
 
 interface ModelsViewProps {
   lang: InterfaceLang;
@@ -67,7 +70,6 @@ export function ModelsView({
   const isKa = lang === 'ka';
   const [activeTab, setActiveTab] = useState<'gemini' | 'ollama'>('gemini');
 
-  // --- Google Gemini State (Primary) ---
   const [keyStatus, setKeyStatus] = useState<GeminiKeyStatus | null>(null);
   const [geminiModels, setGeminiModels] = useState<GeminiModelInfo[]>([]);
   const [geminiLoading, setGeminiLoading] = useState(false);
@@ -76,7 +78,6 @@ export function ModelsView({
   const [testResults, setTestResults] = useState<Record<string, GeminiTestResponse>>({});
   const [showAllLiveModels, setShowAllLiveModels] = useState(false);
 
-  // --- Optional Local Ollama State ---
   const [status, setStatus] = useState<OllamaStatusResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [customModel, setCustomModel] = useState('');
@@ -106,45 +107,6 @@ export function ModelsView({
   useEffect(() => {
     void refreshGemini();
   }, []);
-
-  useEffect(() => {
-    if (!isDesktop || !window.qartuAPI) return;
-    const off = window.qartuAPI.onOllamaPullProgress((p) => {
-      setPullProgress((prev) => ({ ...prev, [p.model]: p }));
-      if (p.done && !p.error) {
-        void checkOllama();
-      }
-    });
-    return off;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDesktop]);
-
-  const handleTestGeminiModel = async (modelId: string) => {
-    setTestingModel(modelId);
-    setGeminiError(null);
-    try {
-      const res = await runGeminiModelTest(modelId);
-      setTestResults((prev) => ({ ...prev, [modelId]: res }));
-      if (res.ok) {
-        onUpdateSettings({
-          geminiLastTestedAt: new Date().toISOString(),
-          geminiLastTestedModel: res.model || modelId,
-        });
-      }
-    } catch (e) {
-      setTestResults((prev) => ({
-        ...prev,
-        [modelId]: {
-          ok: false,
-          model: modelId,
-          sampleSource: GEMINI_TEST_SAMPLE,
-          error: e instanceof Error ? e.message : 'Test request failed.',
-        },
-      }));
-    } finally {
-      setTestingModel(null);
-    }
-  };
 
   const checkOllama = async () => {
     setChecking(true);
@@ -186,6 +148,45 @@ export function ModelsView({
       });
     } finally {
       setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isDesktop || !window.qartuAPI) return;
+    const off = window.qartuAPI.onOllamaPullProgress((p) => {
+      setPullProgress((prev) => ({ ...prev, [p.model]: p }));
+      if (p.done && !p.error) {
+        void checkOllama();
+      }
+    });
+    return off;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDesktop]);
+
+  const handleTestGeminiModel = async (modelId: string) => {
+    setTestingModel(modelId);
+    setGeminiError(null);
+    try {
+      const res = await runGeminiModelTest(modelId);
+      setTestResults((prev) => ({ ...prev, [modelId]: res }));
+      if (res.ok) {
+        onUpdateSettings({
+          geminiLastTestedAt: new Date().toISOString(),
+          geminiLastTestedModel: res.model || modelId,
+        });
+      }
+    } catch (e) {
+      setTestResults((prev) => ({
+        ...prev,
+        [modelId]: {
+          ok: false,
+          model: modelId,
+          sampleSource: GEMINI_TEST_SAMPLE,
+          error: e instanceof Error ? e.message : 'Test request failed.',
+        },
+      }));
+    } finally {
+      setTestingModel(null);
     }
   };
 
@@ -309,9 +310,7 @@ export function ModelsView({
   };
 
   const rateResult = (caseId: string, model: string, rating: BenchmarkOutput['humanRating']) => {
-    setBenchmarkResults((prev) =>
-      prev.map((r) => (r.caseId === caseId && r.model === model ? { ...r, humanRating: rating } : r)),
-    );
+    setBenchmarkResults((prev) => prev.map((r) => (r.caseId === caseId && r.model === model ? { ...r, humanRating: rating } : r)));
   };
 
   const candidateIds = new Set(['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-helium']);
@@ -319,9 +318,7 @@ export function ModelsView({
   const extraLiveModels = geminiModels.filter((m) => !candidateIds.has(m.id) && m.available);
   const selectableBackupModels = geminiModels.filter((m) => m.available);
 
-  const fallbackQueue = settings.geminiFallbackOrder?.length
-    ? settings.geminiFallbackOrder
-    : DEFAULT_GEMINI_FALLBACK_ORDER;
+  const fallbackQueue = settings.geminiFallbackOrder?.length ? settings.geminiFallbackOrder : DEFAULT_GEMINI_FALLBACK_ORDER;
 
   const movePriority = (index: number, delta: -1 | 1) => {
     const nextIdx = index + delta;
@@ -333,9 +330,7 @@ export function ModelsView({
   };
 
   const togglePriorityEnabled = (index: number) => {
-    const copy = fallbackQueue.map((item, idx) =>
-      idx === index ? { ...item, enabled: !item.enabled } : item,
-    );
+    const copy = fallbackQueue.map((item, idx) => (idx === index ? { ...item, enabled: !item.enabled } : item));
     onUpdateSettings({ geminiFallbackOrder: copy });
   };
 
@@ -361,128 +356,114 @@ export function ModelsView({
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">
-            {isKa ? 'AI პროვაიდერი — Google Gemini' : 'AI Provider — Google Gemini'}
-          </h1>
-          <p className="mt-1 text-xs text-slate-400">
-            {isKa
-              ? 'მთავარი თარგმნის ძრავა ბუნებრივი ქართული ლოკალიზაციისთვის. Ollama რჩება არასავალდებულო ლოკალურ ალტერნატივად.'
-              : 'Primary translation engine for natural Georgian localization. Local Ollama remains available as an optional offline fallback.'}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-1">
-          <button
-            onClick={() => setActiveTab('gemini')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              activeTab === 'gemini'
-                ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>{isKa ? 'Google Gemini (მთავარი)' : 'Google Gemini (Primary)'}</span>
-          </button>
-          <button
-            onClick={() => {
-              setActiveTab('ollama');
-              if (!status && !checking) void checkOllama();
+      <PageHeader
+        title={isKa ? 'AI პროვაიდერი — Google Gemini' : 'AI Provider — Google Gemini'}
+        subtitle={
+          isKa
+            ? 'მთავარი თარგმნის ძრავა ბუნებრივი ქართული ლოკალიზაციისთვის. Ollama რჩება არასავალდებულო ლოკალურ ალტერნატივად.'
+            : 'Primary translation engine for natural Georgian localization. Local Ollama remains available as an optional offline fallback.'
+        }
+        actions={
+          <SegmentedControl
+            value={activeTab}
+            onChange={(next) => {
+              setActiveTab(next);
+              if (next === 'ollama' && !status && !checking) void checkOllama();
             }}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              activeTab === 'ollama'
-                ? 'bg-[var(--qg-surface)] text-white'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            <span>{isKa ? 'Local Ollama (არასავალდებულო)' : 'Local Ollama (Optional)'}</span>
-          </button>
-        </div>
-      </div>
+            options={[
+              {
+                id: 'gemini',
+                label: isKa ? 'Google Gemini (მთავარი)' : 'Google Gemini (Primary)',
+                icon: <Sparkles className="h-3.5 w-3.5" />,
+              },
+              {
+                id: 'ollama',
+                label: isKa ? 'Local Ollama (არასავალდებულო)' : 'Local Ollama (Optional)',
+                icon: <Cpu className="h-3.5 w-3.5" />,
+              },
+            ]}
+          />
+        }
+      />
 
       {activeTab === 'gemini' && (
         <div className="space-y-6">
-          {/* Connection Status & Active Policy */}
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+            <Panel className="space-y-3 p-5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-white">
+                <span className="text-xs font-semibold text-[var(--qg-text)]">
                   {isKa ? 'Gemini კავშირის სტატუსი' : 'Gemini Connection Status'}
                 </span>
-                <button
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leftIcon={<RefreshCw className={`h-3 w-3 ${geminiLoading ? 'animate-spin' : ''}`} />}
                   onClick={() => void refreshGemini()}
                   disabled={geminiLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-1 text-[11px] text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-50"
                 >
-                  <RefreshCw className={`h-3 w-3 ${geminiLoading ? 'animate-spin' : ''}`} />
-                  <span>{isKa ? 'მოდელების შემოწმება' : 'Check Live Models'}</span>
-                </button>
+                  {isKa ? 'მოდელების შემოწმება' : 'Check Live Models'}
+                </Button>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                {keyStatus?.configured ? (
-                  <span className="inline-flex items-center gap-1.5 font-medium text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4" />
-                    {isKa ? 'API გასაღები კონფიგურირებულია' : 'API key configured'}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 font-medium text-amber-400">
-                    <AlertTriangle className="h-4 w-4" />
-                    {isKa ? 'API გასაღები არ არის მითითებული' : 'API key not configured'}
-                  </span>
-                )}
+                <StatusText
+                  tone={keyStatus?.configured ? 'success' : 'warning'}
+                  icon={keyStatus?.configured ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                >
+                  {keyStatus?.configured
+                    ? isKa
+                      ? 'API გასაღები კონფიგურირებულია'
+                      : 'API key configured'
+                    : isKa
+                      ? 'API გასაღები არ არის მითითებული'
+                      : 'API key not configured'}
+                </StatusText>
                 {keyStatus?.maskedHint && (
-                  <span className="font-mono text-[11px] text-slate-400">({keyStatus.maskedHint})</span>
+                  <span className="font-mono text-[11px] text-[var(--qg-text-muted)]">({keyStatus.maskedHint})</span>
                 )}
                 {keyStatus?.source && keyStatus.source !== 'none' && (
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-[var(--qg-text-muted)]">
                     · {keyStatus.source === 'windows_dpapi' ? 'Windows DPAPI' : isKa ? 'სერვერის გარემო' : 'Server environment'}
                   </span>
                 )}
               </div>
-              <div className="flex items-start gap-2 rounded-lg border border-[var(--qg-elevated)] bg-[var(--qg-canvas)] p-3 text-[11px] leading-relaxed text-slate-400">
-                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3 text-[11px] leading-relaxed text-[var(--qg-text-muted)]">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--qg-success)]" />
                 <span>{isKa ? GEMINI_PRIVACY_NOTICE_KA : GEMINI_PRIVACY_NOTICE_EN}</span>
               </div>
-            </div>
+            </Panel>
 
-            <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">
+            <Panel className="space-y-3 p-5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--qg-text)]">
                   {isKa ? 'არჩეული მოდელი და უსაფრთხო გადართვა' : 'Active Model & Fallback Policy'}
                 </span>
-                <span className="font-mono text-[11px] text-[var(--qg-accent)]">
+                <span className="font-mono text-[11px] text-[var(--qg-accent-soft)]">
                   {settings.aiProvider === 'gemini' ? settings.geminiModelId : `${settings.aiProvider} active`}
                 </span>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">
+                  <label className="mb-1 block text-[11px] text-[var(--qg-text-muted)]">
                     {isKa ? 'შეცდომის შემთხვევაში' : 'Fallback Policy'}
                   </label>
-                  <select
+                  <Select
                     value={settings.geminiFallbackPolicy}
-                    onChange={(e) =>
-                      onUpdateSettings({ geminiFallbackPolicy: e.target.value as GeminiFallbackPolicy })
-                    }
-                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                    onChange={(e) => onUpdateSettings({ geminiFallbackPolicy: e.target.value as GeminiFallbackPolicy })}
+                    className="w-full"
                   >
                     <option value="ask">{isKa ? 'მკითხე გადართვამდე' : 'Ask before switching'}</option>
                     <option value="stop">{isKa ? 'გაჩერდი შეცდომაზე' : 'Stop on error'}</option>
-                    <option value="fallback_to_backup">
-                      {isKa ? 'გამოიყენე სარეზერვო მოდელი' : 'Use backup model'}
-                    </option>
-                  </select>
+                    <option value="fallback_to_backup">{isKa ? 'გამოიყენე სარეზერვო მოდელი' : 'Use backup model'}</option>
+                  </Select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">
+                  <label className="mb-1 block text-[11px] text-[var(--qg-text-muted)]">
                     {isKa ? 'სარეზერვო მოდელი' : 'Backup Model'}
                   </label>
-                  <select
+                  <Select
                     value={settings.geminiBackupModelId}
                     onChange={(e) => onUpdateSettings({ geminiBackupModelId: e.target.value })}
-                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                    className="w-full"
                   >
                     {selectableBackupModels.length > 0 && (
                       <optgroup label={isKa ? 'ხელმისაწვდომი მოდელები' : 'Available on your API key'}>
@@ -510,18 +491,20 @@ export function ModelsView({
                         </>
                       )}
                     </optgroup>
-                  </select>
+                  </Select>
                 </div>
               </div>
 
-              {/* Ordered Auto-Fallback Priority List */}
-              <div className="space-y-1.5 rounded-lg border border-[var(--qg-elevated)] bg-[var(--qg-canvas)] p-3">
-                <div className="text-[11px] font-medium text-slate-300">
+              <div className="space-y-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
+                <div className="text-[11px] font-medium text-[var(--qg-text-secondary)]">
                   {isKa ? 'ავტომატური გადართვის პრიორიტეტული რიგი' : 'Auto-Fallback Priority Sequence'}
                 </div>
                 <div className="space-y-1">
                   {fallbackQueue.map((item, idx) => (
-                    <div key={item.id} className="flex items-center justify-between gap-2 rounded bg-[var(--qg-rail)] px-2.5 py-1 text-xs">
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 py-1 text-xs"
+                    >
                       <label className="flex cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
@@ -529,68 +512,58 @@ export function ModelsView({
                           onChange={() => togglePriorityEnabled(idx)}
                           className="h-3.5 w-3.5 accent-[var(--qg-accent)]"
                         />
-                        <span className="font-mono text-[11px] text-slate-500">#{idx + 1}</span>
-                        <span className={`font-mono text-xs ${item.enabled ? 'text-white' : 'text-slate-500 line-through'}`}>
+                        <span className="font-mono text-[11px] text-[var(--qg-text-muted)] tabular-nums">#{idx + 1}</span>
+                        <span
+                          className={`font-mono text-xs ${
+                            item.enabled ? 'text-[var(--qg-text)]' : 'text-[var(--qg-text-muted)] line-through'
+                          }`}
+                        >
                           {item.id}
                         </span>
                       </label>
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => movePriority(idx, -1)}
-                          disabled={idx === 0}
-                          className="rounded border border-[var(--qg-border)] p-1 text-slate-300 hover:bg-[var(--qg-surface)] disabled:opacity-30"
-                          aria-label={`Move ${item.id} up`}
-                        >
+                        <IconButton size="xs" onClick={() => movePriority(idx, -1)} disabled={idx === 0} aria-label={`Move ${item.id} up`}>
                           <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
+                        </IconButton>
+                        <IconButton
+                          size="xs"
                           onClick={() => movePriority(idx, 1)}
                           disabled={idx === fallbackQueue.length - 1}
-                          className="rounded border border-[var(--qg-border)] p-1 text-slate-300 hover:bg-[var(--qg-surface)] disabled:opacity-30"
                           aria-label={`Move ${item.id} down`}
                         >
                           <ArrowDown className="h-3 w-3" />
-                        </button>
+                        </IconButton>
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-[var(--qg-text-muted)]">
                 {isKa
                   ? 'ლიმიტის ამოწურვისას აპლიკაცია ავტომატურად გადაერთვება შემდეგ ჩართულ მოდელზე და გაჩვენებთ შეტყობინებას.'
                   : 'When a model hits temporary quota limits, translation switches along enabled priority models and logs the switch.'}
               </p>
-            </div>
+            </Panel>
           </div>
 
-          {geminiError && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200">
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-              <span>{geminiError}</span>
-            </div>
-          )}
+          {geminiError && <InlineNotice tone="error">{geminiError}</InlineNotice>}
 
-          {/* Candidate Gemini Models */}
-          <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-5 py-3">
-              <span className="text-xs font-semibold text-slate-200">
+          <Panel className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-3">
+              <span className="text-xs font-semibold text-[var(--qg-text)]">
                 {isKa ? 'რეკომენდებული Gemini მოდელები (რეალური შემოწმება)' : 'Candidate Gemini Models (Live Availability)'}
               </span>
               {geminiLoading && (
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--qg-accent)]">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  <span>{isKa ? 'მოწმდება…' : 'Probing API…'}</span>
-                </span>
+                <StatusText tone="accent" icon={<Loader2 className="h-3 w-3 animate-spin" />}>
+                  {isKa ? 'მოწმდება…' : 'Probing API…'}
+                </StatusText>
               )}
             </div>
 
-            <div className="divide-y divide-[var(--qg-elevated)]">
+            <div className="divide-y divide-[var(--qg-border)]">
               {primaryCandidates.length === 0 && !geminiLoading && (
-                <div className="px-5 py-6 text-xs text-slate-400">
+                <div className="px-5 py-6 text-xs text-[var(--qg-text-muted)]">
                   {isKa
                     ? 'მოდელების სია ჯერ არ ჩამოტვირთულა. შეამოწმე API გასაღები და დააჭირე „მოდელების შემოწმება“.'
                     : 'No live model metadata returned yet. Verify your API key and click "Check Live Models".'}
@@ -607,52 +580,41 @@ export function ModelsView({
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-white">{model.displayName}</span>
-                          <span className="font-mono text-xs text-slate-400">{model.id}</span>
-                          <span
-                            className={`text-[11px] font-medium ${
-                              model.available ? 'text-emerald-400' : 'text-red-400'
-                            }`}
-                          >
-                            {model.available
-                              ? isKa ? '· ხელმისაწვდომია' : '· Available'
-                              : isKa ? '· მიუწვდომელია' : '· Unavailable'}
+                          <span className="text-sm font-semibold text-[var(--qg-text)]">{model.displayName}</span>
+                          <span className="font-mono text-xs text-[var(--qg-text-muted)]">{model.id}</span>
+                          <span className={`text-[11px] font-medium ${model.available ? 'text-[var(--qg-success)]' : 'text-[var(--qg-error)]'}`}>
+                            {model.available ? (isKa ? '· ხელმისაწვდომია' : '· Available') : isKa ? '· მიუწვდომელია' : '· Unavailable'}
                           </span>
                           {model.requiresPaidKey && (
-                            <span className="text-[11px] text-amber-300">
+                            <span className="text-[11px] text-[var(--qg-warning)]">
                               {isKa ? '· ფასიანი API გასაღები' : '· Paid tier required'}
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-400">
-                          {isKa ? model.descriptionKa : model.descriptionEn}
-                        </p>
+                        <p className="text-xs text-[var(--qg-text-secondary)]">{isKa ? model.descriptionKa : model.descriptionEn}</p>
                         {(model.inputTokenLimit || model.outputTokenLimit) && (
-                          <div className="font-mono text-[11px] text-slate-500">
+                          <div className="font-mono text-[11px] text-[var(--qg-text-muted)] tabular-nums">
                             {model.inputTokenLimit ? `In: ${model.inputTokenLimit.toLocaleString()} tok` : ''}
                             {model.inputTokenLimit && model.outputTokenLimit ? ' · ' : ''}
                             {model.outputTokenLimit ? `Out: ${model.outputTokenLimit.toLocaleString()} tok` : ''}
                           </div>
                         )}
-                        {model.error && (
-                          <div className="text-[11px] text-red-300">{model.error}</div>
-                        )}
+                        {model.error && <div className="text-[11px] text-[var(--qg-error)]">{model.error}</div>}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2">
-                        <button
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          leftIcon={isTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                           onClick={() => void handleTestGeminiModel(model.id)}
                           disabled={!model.available || isTesting}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                         >
-                          {isTesting ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5" />
-                          )}
-                          <span>{isKa ? 'თარგმანის ტესტი' : 'Test Translation'}</span>
-                        </button>
-                        <button
+                          {isKa ? 'თარგმანის ტესტი' : 'Test Translation'}
+                        </Button>
+                        <Button
+                          variant={isSelected ? 'primary' : 'subtle'}
+                          size="xs"
                           onClick={() =>
                             onUpdateSettings({
                               aiProvider: 'gemini',
@@ -661,43 +623,34 @@ export function ModelsView({
                             })
                           }
                           disabled={!model.available}
-                          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                            isSelected
-                              ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
-                              : 'bg-[var(--qg-surface)] text-slate-200 hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]'
-                          }`}
                         >
-                          {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : (isKa ? 'არჩევა' : 'Select')}
-                        </button>
+                          {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : isKa ? 'არჩევა' : 'Select'}
+                        </Button>
                       </div>
                     </div>
 
                     {test && (
                       <div
-                        className={`rounded-lg border p-3 text-xs space-y-1.5 ${
-                          test.ok
-                            ? 'border-emerald-500/30 bg-emerald-500/10'
-                            : 'border-red-500/30 bg-red-500/10'
+                        className={`space-y-1.5 rounded-lg border p-3 text-xs ${
+                          test.ok ? 'border-[var(--qg-success)]/30 bg-[var(--qg-success)]/8' : 'border-[var(--qg-error)]/30 bg-[var(--qg-error)]/8'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <span className={test.ok ? 'font-semibold text-emerald-300' : 'font-semibold text-red-300'}>
-                            {test.ok
-                              ? isKa ? 'რეალური პასუხი მიღებულია' : 'Live response received'
-                              : isKa ? 'ტესტი ვერ შესრულდა' : 'Test failed'}
+                          <span className={test.ok ? 'font-semibold text-[var(--qg-success)]' : 'font-semibold text-[var(--qg-error)]'}>
+                            {test.ok ? (isKa ? 'რეალური პასუხი მიღებულია' : 'Live response received') : isKa ? 'ტესტი ვერ შესრულდა' : 'Test failed'}
                           </span>
-                          <span className="font-mono text-slate-400">
+                          <span className="font-mono text-[var(--qg-text-muted)] tabular-nums">
                             {test.usage?.durationMs !== undefined ? `${test.usage.durationMs} ms` : ''}
                             {test.usage?.inputTokens !== undefined && test.usage?.outputTokens !== undefined
                               ? ` · ${test.usage.inputTokens} in / ${test.usage.outputTokens} out tok`
                               : ''}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400">EN: {test.sampleSource}</div>
+                        <div className="text-[11px] text-[var(--qg-text-muted)]">EN: {test.sampleSource}</div>
                         {test.ok && test.sampleTranslation ? (
-                          <div className="text-sm font-medium text-white">KA: {test.sampleTranslation}</div>
+                          <div className="text-sm font-medium text-[var(--qg-text)]">KA: {test.sampleTranslation}</div>
                         ) : (
-                          <div className="text-xs text-red-200">{test.error}</div>
+                          <div className="text-xs text-[var(--qg-error)]">{test.error}</div>
                         )}
                       </div>
                     )}
@@ -705,33 +658,35 @@ export function ModelsView({
                 );
               })}
             </div>
-          </div>
+          </Panel>
 
-          {/* Extra live models returned by the API */}
           {extraLiveModels.length > 0 && (
-            <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
+            <Panel className="overflow-hidden">
               <button
+                type="button"
                 onClick={() => setShowAllLiveModels((v) => !v)}
-                className="flex w-full items-center justify-between px-5 py-3 text-left text-xs font-medium text-slate-300 hover:bg-[var(--qg-surface)]/50"
+                className="flex w-full items-center justify-between px-5 py-3 text-left text-xs font-medium text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]"
               >
                 <span>
                   {isKa
                     ? `ანგარიშზე ხელმისაწვდომი სხვა Gemini მოდელები (${extraLiveModels.length})`
                     : `Additional Live Gemini Models on This Account (${extraLiveModels.length})`}
                 </span>
-                <span className="text-[var(--qg-accent)]">{showAllLiveModels ? (isKa ? 'დამალვა' : 'Hide') : (isKa ? 'ჩვენება' : 'Show')}</span>
+                <span className="text-[var(--qg-accent-soft)]">{showAllLiveModels ? (isKa ? 'დამალვა' : 'Hide') : isKa ? 'ჩვენება' : 'Show'}</span>
               </button>
               {showAllLiveModels && (
-                <div className="divide-y divide-[var(--qg-elevated)] border-t border-[var(--qg-border)]">
+                <div className="divide-y divide-[var(--qg-border)] border-t border-[var(--qg-border)]">
                   {extraLiveModels.map((m) => {
                     const isSelected = settings.aiProvider === 'gemini' && settings.geminiModelId === m.id;
                     return (
                       <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-xs">
                         <div>
-                          <span className="font-mono font-medium text-white">{m.id}</span>
-                          {m.displayName !== m.id && <span className="ml-2 text-slate-400">{m.displayName}</span>}
+                          <span className="font-mono font-medium text-[var(--qg-text)]">{m.id}</span>
+                          {m.displayName !== m.id && <span className="ml-2 text-[var(--qg-text-muted)]">{m.displayName}</span>}
                         </div>
-                        <button
+                        <Button
+                          variant={isSelected ? 'primary' : 'secondary'}
+                          size="xs"
                           onClick={() =>
                             onUpdateSettings({
                               aiProvider: 'gemini',
@@ -739,116 +694,117 @@ export function ModelsView({
                               geminiModelId: m.id,
                             })
                           }
-                          className={`rounded px-2.5 py-1 text-[11px] font-medium ${
-                            isSelected ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]' : 'border border-[var(--qg-border)] text-slate-200 hover:bg-[var(--qg-surface)]'
-                          }`}
                         >
-                          {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : (isKa ? 'არჩევა' : 'Select')}
-                        </button>
+                          {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : isKa ? 'არჩევა' : 'Select'}
+                        </Button>
                       </div>
                     );
                   })}
                 </div>
               )}
-            </div>
+            </Panel>
           )}
         </div>
       )}
 
       {activeTab === 'ollama' && (
         <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-4">
-            <p className="text-xs text-slate-400">
+          <Panel className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+            <p className="text-xs text-[var(--qg-text-secondary)]">
               {isKa
                 ? 'Ollama არის არასავალდებულო ლოკალური ოფლაინ ალტერნატივა. მთავარი თარგმნისთვის რეკომენდებულია Google Gemini.'
                 : 'Ollama is an optional local offline fallback. Google Gemini is the primary recommended translation engine.'}
             </p>
-            <button
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />}
               onClick={() => void checkOllama()}
               disabled={checking}
-              className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-              <span>{isKa ? 'Ollama-ს შემოწმება' : 'Check Ollama'}</span>
-            </button>
-          </div>
+              {isKa ? 'Ollama-ს შემოწმება' : 'Check Ollama'}
+            </Button>
+          </Panel>
 
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+            <Panel className="space-y-2 p-5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">Ollama Service (Optional)</span>
-                <span className={`text-xs font-medium ${status?.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
+                <span className="text-xs font-semibold text-[var(--qg-text)]">Ollama Service (Optional)</span>
+                <StatusText tone={status?.reachable ? 'success' : status === null ? 'neutral' : 'warning'}>
                   {status?.reachable
-                    ? isKa ? 'დაკავშირებულია' : 'Connected'
+                    ? isKa
+                      ? 'დაკავშირებულია'
+                      : 'Connected'
                     : status === null
-                      ? isKa ? 'შეუმოწმებელია' : 'Not checked'
-                      : isKa ? 'მიუწვდომელია' : 'Offline'}
-                </span>
+                      ? isKa
+                        ? 'შეუმოწმებელია'
+                        : 'Not checked'
+                      : isKa
+                        ? 'მიუწვდომელია'
+                        : 'Offline'}
+                </StatusText>
               </div>
-              <input
+              <Input
                 value={settings.aiEndpoint}
                 onChange={(e) => onUpdateSettings({ aiEndpoint: e.target.value })}
-                className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 font-mono text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                className="font-mono"
               />
-              {status?.cliVersion && (
-                <p className="font-mono text-[11px] text-slate-400">CLI: {status.cliVersion}</p>
-              )}
-              {status?.error && <p className="text-[11px] text-amber-300">{status.error}</p>}
-            </div>
+              {status?.cliVersion && <p className="font-mono text-[11px] text-[var(--qg-text-muted)]">CLI: {status.cliVersion}</p>}
+              {status?.error && <p className="text-[11px] text-[var(--qg-warning)]">{status.error}</p>}
+            </Panel>
 
-            <div className="space-y-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Cpu className="h-4 w-4 text-[var(--qg-accent)]" />
+            <Panel className="space-y-2 p-5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
+                <Cpu className="h-4 w-4 text-[var(--qg-accent-soft)]" />
                 <span>{isKa ? 'სისტემის რესურსები' : 'Detected Hardware'}</span>
               </div>
               {hardware?.detected ? (
-                <div className="space-y-1 font-mono text-xs text-slate-300">
-                  <div>{hardware.cpuModel} ({hardware.cpuCores} cores)</div>
-                  <div>RAM: {hardware.totalRamGb} GB ({hardware.freeRamGb} GB free)</div>
+                <div className="space-y-1 font-mono text-xs text-[var(--qg-text-secondary)] tabular-nums">
+                  <div>
+                    {hardware.cpuModel} ({hardware.cpuCores} cores)
+                  </div>
+                  <div>
+                    RAM: {hardware.totalRamGb} GB ({hardware.freeRamGb} GB free)
+                  </div>
                 </div>
               ) : (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-[var(--qg-text-muted)]">
                   {isKa
                     ? 'RAM/CPU/VRAM ანალიზი ხელმისაწვდომია Windows დესკტოპ აპში.'
                     : 'Automatic RAM/CPU/VRAM detection runs in the Windows desktop app.'}
                 </p>
               )}
-            </div>
+            </Panel>
           </div>
 
-          {statusMsg && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-              {statusMsg}
-            </div>
-          )}
+          {statusMsg && <InlineNotice tone="warning">{statusMsg}</InlineNotice>}
 
-          <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)] px-5 py-3">
-              <span className="text-xs font-semibold text-slate-200">
-                {isKa ? 'ლოკალური მოდელები' : 'Local Ollama Models'}
-              </span>
+          <Panel className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-3">
+              <span className="text-xs font-semibold text-[var(--qg-text)]">{isKa ? 'ლოკალური მოდელები' : 'Local Ollama Models'}</span>
               <div className="flex items-center gap-2">
-                <input
+                <Input
                   value={customModel}
                   onChange={(e) => setCustomModel(e.target.value)}
                   placeholder={isKa ? 'მოდელი (მაგ: gemma3:4b)' : 'Custom tag (e.g. gemma3:4b)'}
-                  className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1 font-mono text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+                  className="w-48 font-mono"
                 />
-                <button
+                <Button
+                  variant="subtle"
+                  size="xs"
+                  leftIcon={<Plus className="h-3.5 w-3.5" />}
                   onClick={() => {
                     if (!customModel.trim()) return;
                     void handlePull(customModel.trim());
                     setCustomModel('');
                   }}
-                  className="flex items-center gap-1 rounded-md bg-[var(--qg-surface)] px-2.5 py-1 text-xs text-[var(--qg-accent)] hover:bg-[var(--qg-elevated)]"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Pull</span>
-                </button>
+                  Pull
+                </Button>
               </div>
             </div>
 
-            <div className="divide-y divide-[var(--qg-elevated)]">
+            <div className="divide-y divide-[var(--qg-border)]">
               {allDisplayOllamaModels.map((model) => {
                 const isInstalled = activeModels.includes(model.id);
                 const isSelected = settings.aiProvider === 'ollama' && settings.selectedModelId === model.id;
@@ -857,92 +813,81 @@ export function ModelsView({
                   <div key={model.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-semibold text-white">{model.id}</span>
+                        <span className="font-mono text-sm font-semibold text-[var(--qg-text)]">{model.id}</span>
                         {model.requiredRamGb > 0 && (
-                          <span className="text-[11px] text-slate-400">
+                          <span className="text-[11px] text-[var(--qg-text-muted)] tabular-nums">
                             {model.downloadSizeGb} GB · {model.requiredRamGb} GB RAM · {model.license}
                           </span>
                         )}
-                        <span className={`text-[11px] font-medium ${isInstalled ? 'text-emerald-400' : 'text-slate-500'}`}>
-                          {isInstalled ? (isKa ? '· დაყენებულია' : '· Installed') : (isKa ? '· არ არის დაყენებული' : '· Not installed')}
+                        <span className={`text-[11px] font-medium ${isInstalled ? 'text-[var(--qg-success)]' : 'text-[var(--qg-text-muted)]'}`}>
+                          {isInstalled ? (isKa ? '· დაყენებულია' : '· Installed') : isKa ? '· არ არის დაყენებული' : '· Not installed'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-400">
+                      <p className="text-xs text-[var(--qg-text-secondary)]">
                         {isKa ? model.georgianQualityNoteKa : model.georgianQualityNoteEn}
                       </p>
                       {prog && !prog.done && (
                         <div className="mt-2 max-w-sm space-y-1">
-                          <div className="flex justify-between text-[11px] text-[var(--qg-accent)]">
+                          <div className="flex justify-between text-[11px] text-[var(--qg-accent-soft)]">
                             <span>{prog.status}</span>
                             <span className="font-mono tabular-nums">{prog.percent ?? 0}%</span>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--qg-elevated)]">
-                            <div className="h-full bg-[var(--qg-accent)]" style={{ width: `${prog.percent ?? 0}%` }} />
-                          </div>
+                          <ProgressBar value={prog.percent ?? 0} />
                         </div>
                       )}
-                      {prog?.error && <p className="text-[11px] text-red-400">{prog.error}</p>}
+                      {prog?.error && <p className="text-[11px] text-[var(--qg-error)]">{prog.error}</p>}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
                       {isInstalled ? (
                         <>
-                          <button
-                            onClick={() =>
-                              onUpdateSettings({ aiProvider: 'ollama', selectedModelId: model.id })
-                            }
-                            className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
-                              isSelected
-                                ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)]'
-                                : 'border border-[var(--qg-border)] text-slate-200 hover:bg-[var(--qg-surface)]'
-                            }`}
+                          <Button
+                            variant={isSelected ? 'primary' : 'secondary'}
+                            size="xs"
+                            onClick={() => onUpdateSettings({ aiProvider: 'ollama', selectedModelId: model.id })}
                           >
-                            {isSelected ? (isKa ? 'არჩეულია' : 'Active') : (isKa ? 'არჩევა' : 'Use Ollama')}
-                          </button>
-                          <button
-                            onClick={() => void handleDelete(model.id)}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-400"
-                            aria-label={`Delete ${model.id}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                            {isSelected ? (isKa ? 'არჩეულია' : 'Active') : isKa ? 'არჩევა' : 'Use Ollama'}
+                          </Button>
+                          <IconButton size="xs" onClick={() => void handleDelete(model.id)} aria-label={`Delete ${model.id}`}>
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--qg-error)]" />
+                          </IconButton>
                         </>
                       ) : (
-                        <button
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          leftIcon={<Download className="h-3.5 w-3.5" />}
                           onClick={() => void handlePull(model.id)}
-                          className="flex items-center gap-1.5 rounded-lg bg-[var(--qg-surface)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]"
                         >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>{isKa ? 'ჩამოტვირთვა' : 'Download'}</span>
-                        </button>
+                          {isKa ? 'ჩამოტვირთვა' : 'Download'}
+                        </Button>
                       )}
                     </div>
                   </div>
                 );
               })}
             </div>
-          </div>
+          </Panel>
 
-          <div className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6">
+          <Panel className="space-y-4 p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-white">
+                <h2 className="text-base font-semibold text-[var(--qg-text)]">
                   {isKa ? 'Ollama-ს ლოკალური Benchmark' : 'Local Ollama Benchmark'}
                 </h2>
-                <p className="text-xs text-slate-400">
-                  {isKa
-                    ? 'ამოწმებს მხოლოდ რეალურად დაყენებულ Ollama მოდელებს.'
-                    : 'Runs live prompts against installed local Ollama models.'}
+                <p className="text-xs text-[var(--qg-text-muted)]">
+                  {isKa ? 'ამოწმებს მხოლოდ რეალურად დაყენებულ Ollama მოდელებს.' : 'Runs live prompts against installed local Ollama models.'}
                 </p>
               </div>
-              <button
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Play className="h-3.5 w-3.5" />}
                 onClick={() => void handleRunBenchmark()}
                 disabled={benchmarkRunning || activeModels.length === 0}
-                className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-4 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
               >
-                <Play className="h-3.5 w-3.5" />
-                <span>{benchmarkRunning ? (isKa ? 'მიმდინარეობს…' : 'Running…') : (isKa ? 'ტესტის გაშვება' : 'Run Benchmark')}</span>
-              </button>
+                {benchmarkRunning ? (isKa ? 'მიმდინარეობს…' : 'Running…') : isKa ? 'ტესტის გაშვება' : 'Run Benchmark'}
+              </Button>
             </div>
 
             <div className="space-y-4">
@@ -951,46 +896,46 @@ export function ModelsView({
                 return (
                   <div key={bc.id} className="space-y-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[var(--qg-accent)]">{bc.category}</span>
-                      <span className="text-slate-500">{bc.contextNote}</span>
+                      <span className="font-semibold text-[var(--qg-accent-soft)]">{bc.category}</span>
+                      <span className="text-[var(--qg-text-muted)]">{bc.contextNote}</span>
                     </div>
-                    <div className="text-sm text-slate-200">{bc.sourceText}</div>
+                    <div className="text-sm text-[var(--qg-text)]">{bc.sourceText}</div>
 
                     {caseResults.length > 0 && (
                       <div className="grid gap-3 pt-2 md:grid-cols-2">
                         {caseResults.map((res) => (
-                          <div key={res.model} className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] p-3 text-xs">
+                          <div key={res.model} className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] p-3 text-xs">
                             <div className="flex items-center justify-between font-mono text-[11px]">
-                              <span className="font-semibold text-white">{res.model}</span>
-                              <span className="tabular-nums text-slate-400">{res.durationMs} ms</span>
+                              <span className="font-semibold text-[var(--qg-text)]">{res.model}</span>
+                              <span className="text-[var(--qg-text-muted)] tabular-nums">{res.durationMs} ms</span>
                             </div>
                             {res.error ? (
-                              <div className="text-red-400">{res.error}</div>
+                              <div className="text-[var(--qg-error)]">{res.error}</div>
                             ) : (
-                              <div className="text-slate-100">{res.outputText}</div>
+                              <div className="text-[var(--qg-text)]">{res.outputText}</div>
                             )}
-                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
-                              <span className={res.tokensValid ? 'flex items-center gap-1 text-emerald-400' : 'flex items-center gap-1 text-red-400'}>
-                                {res.tokensValid ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--qg-text-muted)]">
+                              <StatusText
+                                tone={res.tokensValid ? 'success' : 'error'}
+                                icon={res.tokensValid ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
+                              >
                                 {res.tokensValid ? 'Tokens OK' : 'Token Issue'}
-                              </span>
-                              <span>KA: {res.georgianRatioPct}%</span>
-                              {res.cyrillicLeak && <span className="text-red-400">Cyrillic detected</span>}
+                              </StatusText>
+                              <span className="tabular-nums">KA: {res.georgianRatioPct}%</span>
+                              {res.cyrillicLeak && <span className="text-[var(--qg-error)]">Cyrillic detected</span>}
                             </div>
                             <div className="flex items-center gap-1.5 pt-1">
-                              <span className="text-[10px] text-slate-500">{isKa ? 'შეფასება:' : 'Human:'}</span>
+                              <span className="text-[10px] text-[var(--qg-text-muted)]">{isKa ? 'შეფასება:' : 'Human:'}</span>
                               {(['great', 'ok', 'poor'] as const).map((rating) => (
-                                <button
+                                <Button
                                   key={rating}
+                                  variant={res.humanRating === rating ? 'primary' : 'ghost'}
+                                  size="xs"
                                   onClick={() => rateResult(bc.id, res.model, rating)}
-                                  className={`rounded px-2 py-0.5 text-[10px] capitalize ${
-                                    res.humanRating === rating
-                                      ? 'bg-[var(--qg-accent)] font-semibold text-[var(--qg-accent-contrast)]'
-                                      : 'bg-[var(--qg-surface)] text-slate-400 hover:text-white'
-                                  }`}
+                                  className="capitalize"
                                 >
                                   {rating}
-                                </button>
+                                </Button>
                               ))}
                             </div>
                           </div>
@@ -1001,7 +946,7 @@ export function ModelsView({
                 );
               })}
             </div>
-          </div>
+          </Panel>
         </div>
       )}
     </div>

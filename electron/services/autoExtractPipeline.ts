@@ -56,8 +56,11 @@ export function selectArchiveLocalizationTargetsDetailed(
     const lower = cleanPath.toLowerCase();
     const ext = entry.extension.toLowerCase();
 
-    // Skip engine boilerplate unless explicitly localization/fonts
-    if (lower.startsWith('engine/') && !lower.includes('/localization/') && ext !== '.locres' && ext !== '.ttf') {
+    // Skip engine boilerplate unless explicitly localization or font assets (Slate/Settings UI relies on Engine fonts)
+    const isEngineFont =
+      profile !== 'localization_only' &&
+      (ext === '.ttf' || ext === '.otf' || ext === '.ufont' || lower.includes('/fonts/'));
+    if (lower.startsWith('engine/') && !lower.includes('/localization/') && ext !== '.locres' && !isEngineFont) {
       continue;
     }
 

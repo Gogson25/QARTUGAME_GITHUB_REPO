@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Archive,
   CheckCircle2,
   Download,
@@ -26,6 +25,15 @@ import type {
   RepakArchiveTestResult,
   ToolRegistryEntry,
 } from '../shared/types';
+import {
+  Button,
+  InlineNotice,
+  Input,
+  PageHeader,
+  Panel,
+  ProgressBar,
+  StatusText,
+} from '../components/ui/Primitives';
 
 interface ToolsViewProps {
   lang: InterfaceLang;
@@ -42,24 +50,27 @@ function formatBytes(bytes?: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-function statusLabel(status: DependencyStatus, isKa: boolean): { text: string; className: string } {
+function statusMeta(
+  status: DependencyStatus,
+  isKa: boolean,
+): { text: string; tone: 'success' | 'accent' | 'warning' | 'error' | 'neutral' } {
   switch (status) {
     case 'installed':
-      return { text: isKa ? 'დაყენებულია და შემოწმებულია' : 'Installed & Verified', className: 'text-emerald-400' };
+      return { text: isKa ? 'დაყენებულია და შემოწმებულია' : 'Installed & Verified', tone: 'success' };
     case 'update_available':
-      return { text: isKa ? 'განახლება ხელმისაწვდომია' : 'Update Available', className: 'text-[var(--qg-accent)]' };
+      return { text: isKa ? 'განახლება ხელმისაწვდომია' : 'Update Available', tone: 'accent' };
     case 'checking':
-      return { text: isKa ? 'მოწმდება...' : 'Checking...', className: 'text-sky-300' };
+      return { text: isKa ? 'მოწმდება...' : 'Checking...', tone: 'accent' };
     case 'downloading':
-      return { text: isKa ? 'იტვირთება...' : 'Downloading...', className: 'text-[var(--qg-accent)]' };
+      return { text: isKa ? 'იტვირთება...' : 'Downloading...', tone: 'accent' };
     case 'installing':
-      return { text: isKa ? 'ინსტალირდება...' : 'Installing...', className: 'text-violet-300' };
+      return { text: isKa ? 'ინსტალირდება...' : 'Installing...', tone: 'accent' };
     case 'verifying':
-      return { text: isKa ? 'მოწმდება ჰეში/ბინარი...' : 'Verifying...', className: 'text-violet-300' };
+      return { text: isKa ? 'მოწმდება ჰეში/ბინარი...' : 'Verifying...', tone: 'accent' };
     case 'failed':
-      return { text: isKa ? 'შეცდომა' : 'Failed', className: 'text-red-400' };
+      return { text: isKa ? 'შეცდომა' : 'Failed', tone: 'error' };
     default:
-      return { text: isKa ? 'არ არის დაყენებული' : 'Not Installed', className: 'text-amber-400' };
+      return { text: isKa ? 'არ არის დაყენებული' : 'Not Installed', tone: 'warning' };
   }
 }
 
@@ -77,7 +88,6 @@ export function ToolsView({
   const [verifyingAll, setVerifyingAll] = useState(false);
   const [progressMap, setProgressMap] = useState<Record<string, DependencyProgressEvent>>({});
 
-  // Oodle dependency state & real RePak PAK testing state
   const [oodleState, setOodleState] = useState<OodleConfigState>({
     configured: false,
     compatible: false,
@@ -213,7 +223,6 @@ export function ToolsView({
             : 'No oo2core_*.dll libraries found in searched folders. Use "Browse for Oodle DLL" to select one from your game.',
         );
       } else if (compatible.length === 1) {
-        // Exactly one compatible DLL found — auto-configure and require real PAK test
         const chosen = compatible[0];
         const cfg = await window.qartuAPI.oodleConfigureDll(chosen.filePath);
         await syncToolsAndOodle(cfg.state);
@@ -246,15 +255,6 @@ export function ToolsView({
     }
   };
 
-  const handleBrowseOodle = async () => {
-    if (!window.qartuAPI) return;
-    setOodleActionError(null);
-    setOodleActionInfo(null);
-    const chosenPath = await window.qartuAPI.oodleBrowseDll();
-    if (!chosenPath) return;
-    await handleSelectCandidate(chosenPath);
-  };
-
   const handleSelectCandidate = async (dllPath: string) => {
     if (!window.qartuAPI) return;
     setConfiguringOodle(true);
@@ -277,6 +277,15 @@ export function ToolsView({
     } finally {
       setConfiguringOodle(false);
     }
+  };
+
+  const handleBrowseOodle = async () => {
+    if (!window.qartuAPI) return;
+    setOodleActionError(null);
+    setOodleActionInfo(null);
+    const chosenPath = await window.qartuAPI.oodleBrowseDll();
+    if (!chosenPath) return;
+    await handleSelectCandidate(chosenPath);
   };
 
   const handleClearOodle = async () => {
@@ -314,72 +323,75 @@ export function ToolsView({
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">
-            {isKa ? 'დამოკიდებულებების მენეჯერი' : 'Dependency Manager'}
-          </h1>
-          <p className="mt-1 text-xs text-slate-400">
-            {isKa
-              ? 'ოფიციალური ღია კოდის ინსტრუმენტების ავტომატური ჩამოტვირთვა, SHA-256 შემოწმება და ვერიფიკაცია Windows-ზე (ადმინისტრატორის უფლების გარეშე).'
-              : 'Install, verify checksums, and update official open-source Unreal localization tools into your local user folder (no admin required).'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => void window.qartuAPI?.openToolsDirectory()}
-            disabled={!isDesktop}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 text-xs text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span>{isKa ? 'საქაღალდის გახსნა' : 'Open Folder'}</span>
-          </button>
-          <button
-            onClick={() => void handleVerifyAll()}
-            disabled={!isDesktop || verifyingAll}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-2 text-xs text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
-          >
-            {verifyingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
-            <span>{isKa ? 'ყველას შემოწმება' : 'Verify Installed'}</span>
-          </button>
-          <button
-            onClick={() => void handleCheckUpdates()}
-            disabled={!isDesktop || checkingUpdates}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
-          >
-            {checkingUpdates ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            <span>{isKa ? 'განახლებების შემოწმება' : 'Check Updates'}</span>
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title={isKa ? 'დამოკიდებულებების მენეჯერი' : 'Dependency Manager'}
+        subtitle={
+          isKa
+            ? 'ოფიციალური ღია კოდის ინსტრუმენტების ავტომატური ჩამოტვირთვა, SHA-256 შემოწმება და ვერიფიკაცია Windows-ზე (ადმინისტრატორის უფლების გარეშე).'
+            : 'Install, verify checksums, and update official open-source Unreal localization tools into your local user folder (no admin required).'
+        }
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<FolderOpen className="h-3.5 w-3.5" />}
+              onClick={() => void window.qartuAPI?.openToolsDirectory()}
+              disabled={!isDesktop}
+            >
+              {isKa ? 'საქაღალდის გახსნა' : 'Open Folder'}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={
+                verifyingAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--qg-success)]" />
+                )
+              }
+              onClick={() => void handleVerifyAll()}
+              disabled={!isDesktop || verifyingAll}
+            >
+              {isKa ? 'ყველას შემოწმება' : 'Verify Installed'}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={checkingUpdates ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              onClick={() => void handleCheckUpdates()}
+              disabled={!isDesktop || checkingUpdates}
+            >
+              {isKa ? 'განახლებების შემოწმება' : 'Check Updates'}
+            </Button>
+          </>
+        }
+      />
 
       {!isDesktop && (
-        <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            {isKa
-              ? 'ბრაუზერის პრევიუში ავტომატური ინსტალაცია გამორთულია. Windows დესკტოპ აპლიკაციაში ყველა ინსტრუმენტი იწერება და მოწმდება %LOCALAPPDATA%\\QartuGame\\tools\\ საქაღალდეში.'
-              : 'Automatic installation runs in the QartuGame Windows desktop app and installs verified binaries into %LOCALAPPDATA%\\QartuGame\\tools\\.'}
-          </span>
-        </div>
+        <InlineNotice tone="warning">
+          {isKa
+            ? 'ბრაუზერის პრევიუში ავტომატური ინსტალაცია გამორთულია. Windows დესკტოპ აპლიკაციაში ყველა ინსტრუმენტი იწერება და მოწმდება %LOCALAPPDATA%\\QartuGame\\tools\\ საქაღალდეში.'
+            : 'Automatic installation runs in the QartuGame Windows desktop app and installs verified binaries into %LOCALAPPDATA%\\QartuGame\\tools\\.'}
+        </InlineNotice>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-4 text-xs text-slate-300">
-        <div className="flex items-start gap-3">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-          <span>
+      <Panel className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-[var(--qg-text-secondary)]">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--qg-success)]" />
+          <span className="leading-relaxed">
             {isKa
               ? 'ყველა ბინარი იწერება მხოლოდ ოფიციალური GitHub Releases HTTPS მისამართებიდან, მოწმდება SHA-256 ჰეშით (არსებობისას) და ეშვება shell: false რეჟიმში. Oodle (oo2core_*.dll) არასდროს იწერება ინტერნეტიდან — იძებნება მხოლოდ მომხმარებლის თამაშის/UE საქაღალდეში.'
               : 'Binaries download strictly from allowlisted official GitHub Releases HTTPS URLs, verify SHA-256 digests when published, and execute with shell: false. Proprietary Oodle DLLs are never downloaded or bundled; only existing libraries from your game or Unreal Engine install are used.'}
           </span>
         </div>
         {toolsDir && (
-          <div className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1 font-mono text-[11px] text-slate-400">
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1 font-mono text-[11px] text-[var(--qg-text-muted)]">
             {toolsDir}
           </div>
         )}
-      </div>
+      </Panel>
 
       <div className="space-y-4">
         {tools.map((tool) => {
@@ -389,64 +401,70 @@ export function ToolsView({
               ? prog.status
               : tool.dependencyStatus;
           const isWorking = ['checking', 'downloading', 'installing', 'verifying'].includes(activeStatus);
-          const badge = statusLabel(activeStatus, isKa);
+          const badge = statusMeta(activeStatus, isKa);
           const isRepak = tool.id === 'repak';
           const effectiveOodle = isRepak ? (tool.oodleState ?? oodleState) : undefined;
-          const archiveVerified = isRepak && (tool.archiveVerified || effectiveOodle?.verificationState === 'verified_on_archive');
+          const archiveVerified =
+            isRepak && (tool.archiveVerified || effectiveOodle?.verificationState === 'verified_on_archive');
 
           return (
-            <div key={tool.id} className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+            <Panel key={tool.id} className="p-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <h2 className="text-sm font-bold text-white">{tool.name}</h2>
-                    <span className="font-mono text-[11px] text-slate-400">
+                    <h2 className="text-sm font-semibold text-[var(--qg-text)]">{tool.name}</h2>
+                    <span className="font-mono text-[11px] text-[var(--qg-text-muted)] tabular-nums">
                       v{tool.installedVersion ?? tool.version}
                       {tool.latestVersion && tool.latestVersion !== (tool.installedVersion ?? tool.version) && (
-                        <span className="ml-1.5 text-[var(--qg-accent)]">→ v{tool.latestVersion}</span>
+                        <span className="ml-1.5 text-[var(--qg-accent-soft)]">→ v{tool.latestVersion}</span>
                       )}
                     </span>
-                    <span className={`text-xs font-medium ${badge.className}`}>{badge.text}</span>
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <StatusText tone={badge.tone}>{badge.text}</StatusText>
                     {tool.required && (
-                      <span className="rounded border border-[var(--qg-accent)]/30 bg-[var(--qg-accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--qg-accent)]">
-                        {isKa ? 'საჭიროა .pak-ისთვის' : 'Required for .pak'}
-                      </span>
+                      <>
+                        <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                        <span className="text-[11px] font-medium text-[var(--qg-accent-soft)]">
+                          {isKa ? 'საჭიროა .pak-ისთვის' : 'Required for .pak'}
+                        </span>
+                      </>
                     )}
                     {isRepak && tool.installed && (
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                          archiveVerified
-                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                            : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-slate-300'
-                        }`}
-                      >
-                        {archiveVerified
-                          ? isKa
-                            ? 'რეალურ .pak-ზე შემოწმებულია'
-                            : 'Archive-Verified'
-                          : isKa
-                            ? 'CLI მზადაა · არქივზე ჯერ არ შემოწმებულა'
-                            : 'CLI Ready · Awaiting PAK Test'}
-                      </span>
+                      <>
+                        <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                        <StatusText tone={archiveVerified ? 'success' : 'neutral'}>
+                          {archiveVerified
+                            ? isKa
+                              ? 'რეალურ .pak-ზე შემოწმებულია'
+                              : 'Archive-Verified'
+                            : isKa
+                              ? 'CLI მზადაა · არქივზე ჯერ არ შემოწმებულა'
+                              : 'CLI Ready · Awaiting PAK Test'}
+                        </StatusText>
+                      </>
                     )}
                   </div>
 
-                  <p className="text-xs text-slate-300">{isKa ? tool.purposeKa : tool.purposeEn}</p>
+                  <p className="text-xs text-[var(--qg-text-secondary)]">{isKa ? tool.purposeKa : tool.purposeEn}</p>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--qg-text-muted)]">
                     <span className="font-mono">{tool.supportedFormats.join(', ')}</span>
+                    <span aria-hidden="true">·</span>
                     <span>
                       {isKa ? 'ლიცენზია:' : 'License:'}{' '}
                       <button
+                        type="button"
                         onClick={() => void openSource(tool.licenseUrl ?? tool.sourceUrl)}
-                        className="text-slate-300 underline-offset-2 hover:underline"
+                        className="text-[var(--qg-text-secondary)] underline-offset-2 hover:underline"
                       >
                         {tool.license}
                       </button>
                     </span>
+                    <span aria-hidden="true">·</span>
                     <button
+                      type="button"
                       onClick={() => void openSource(tool.sourceUrl)}
-                      className="inline-flex items-center gap-1 text-[var(--qg-accent)] hover:underline"
+                      className="inline-flex items-center gap-1 text-[var(--qg-accent-soft)] hover:underline"
                     >
                       <span>GitHub</span>
                       <ExternalLink className="h-3 w-3" />
@@ -454,128 +472,115 @@ export function ToolsView({
                   </div>
 
                   {tool.detectedPath && (
-                    <div className="truncate font-mono text-[10px] text-slate-500" title={tool.detectedPath}>
+                    <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={tool.detectedPath}>
                       {tool.detectedPath}
                     </div>
                   )}
 
                   {tool.healthCheckOutput && (
-                    <div className="font-mono text-[10px] text-emerald-400/90">
-                      ✓ {tool.healthCheckOutput}
-                    </div>
+                    <div className="font-mono text-[10px] text-[var(--qg-success)]">✓ {tool.healthCheckOutput}</div>
                   )}
 
                   {tool.checksumSha256 && (
-                    <div className="font-mono text-[10px] text-slate-500">
+                    <div className="font-mono text-[10px] text-[var(--qg-text-muted)]">
                       SHA-256: {tool.checksumSha256.slice(0, 20)}…
                     </div>
                   )}
 
                   {(tool.lastError || prog?.error) && (
-                    <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-200">
-                      {prog?.error ?? tool.lastError}
-                    </div>
+                    <InlineNotice tone="error">{prog?.error ?? tool.lastError}</InlineNotice>
                   )}
 
                   {isWorking && (
-                    <div className="space-y-1 pt-1">
-                      <div className="flex items-center justify-between text-[11px] text-sky-200">
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--qg-accent-soft)]">
                         <span>{prog?.message ?? badge.text}</span>
-                        <span className="tabular-nums">
+                        <span className="font-mono tabular-nums">
                           {prog?.downloadedBytes !== undefined ? formatBytes(prog.downloadedBytes) : ''}
                           {prog?.totalBytes ? ` / ${formatBytes(prog.totalBytes)}` : ''}
                           {prog?.percent !== undefined ? ` (${prog.percent}%)` : ''}
                         </span>
                       </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-[var(--qg-canvas)]">
-                        <div
-                          className="h-full bg-[var(--qg-accent)] transition-all"
-                          style={{ width: `${prog?.percent ?? 35}%` }}
-                        />
-                      </div>
+                      <ProgressBar value={prog?.percent ?? 35} />
                     </div>
                   )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
                   {isWorking ? (
-                    <button
+                    <Button
+                      variant="danger"
+                      size="xs"
+                      leftIcon={<XCircle className="h-3.5 w-3.5" />}
                       onClick={() => void handleCancel(tool.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs text-red-200 hover:bg-red-500/25"
                     >
-                      <XCircle className="h-3.5 w-3.5" />
-                      <span>{isKa ? 'გაუქმება' : 'Cancel'}</span>
-                    </button>
+                      {isKa ? 'გაუქმება' : 'Cancel'}
+                    </Button>
                   ) : (
                     <>
                       {tool.installed && (
-                        <button
+                        <Button
+                          variant="secondary"
+                          size="xs"
                           onClick={() => void handleVerify(tool.id)}
                           disabled={!isDesktop}
-                          className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-elevated)] disabled:opacity-40"
                         >
                           {isKa ? 'შემოწმება' : 'Verify'}
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
+                        variant={tool.updateStatus === 'update_available' || !tool.installed ? 'primary' : 'secondary'}
+                        size="xs"
+                        leftIcon={<Download className="h-3.5 w-3.5" />}
                         onClick={() => void handleInstall(tool.id)}
                         disabled={!isDesktop}
-                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40 ${
-                          tool.updateStatus === 'update_available' || !tool.installed
-                            ? 'bg-[var(--qg-accent)] text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)]'
-                            : 'border border-[var(--qg-border)] bg-[var(--qg-canvas)] text-slate-200 hover:bg-[var(--qg-surface)]'
-                        }`}
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>
-                          {tool.updateStatus === 'update_available'
+                        {tool.updateStatus === 'update_available'
+                          ? isKa
+                            ? 'განახლება'
+                            : 'Update'
+                          : tool.installed
                             ? isKa
-                              ? 'განახლება'
-                              : 'Update'
-                            : tool.installed
-                              ? isKa
-                                ? 'ხელახლა დაყენება'
-                                : 'Reinstall'
-                              : isKa
-                                ? 'დაყენება'
-                                : 'Install'}
-                        </span>
-                      </button>
+                              ? 'ხელახლა დაყენება'
+                              : 'Reinstall'
+                            : isKa
+                              ? 'დაყენება'
+                              : 'Install'}
+                      </Button>
                     </>
                   )}
                 </div>
               </div>
 
-              {/* RePak Oodle Dependency & Real PAK Archive Verification Panel */}
               {isRepak && (
                 <div className="mt-4 space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                        <Archive className="h-4 w-4 text-[var(--qg-accent)]" />
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
+                        <Archive className="h-4 w-4 text-[var(--qg-accent-soft)]" />
                         <span>
                           {isKa
                             ? 'Oodle კომპრესიის ბიბლიოთეკა (oo2core_*.dll) და არქივის ტესტი'
                             : 'Oodle Compression Library (oo2core_*.dll) & Real Archive Test'}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] text-slate-400">
+                      <p className="mt-1 text-[11px] text-[var(--qg-text-muted)]">
                         {isKa
                           ? 'საჭიროა მხოლოდ მაშინ, როცა .pak არქივი იყენებს Oodle კომპრესიას. QartuGame არასდროს ცვლის თამაშის ფაილებს და არ იწერს უცხო DLL-ებს.'
                           : 'Needed only when a .pak archive uses Oodle compression. QartuGame searches your game or Unreal Engine folder read-only, validates PE architecture, and stages cleanly in its own runtime folder.'}
                       </p>
                     </div>
 
-                    <span
-                      className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                    <StatusText
+                      tone={
                         effectiveOodle?.verificationState === 'verified_on_archive'
-                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          ? 'success'
                           : effectiveOodle?.verificationState === 'dll_configured_untested'
-                            ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                            ? 'accent'
                             : effectiveOodle?.verificationState === 'validation_failed'
-                              ? 'border-red-500/40 bg-red-500/15 text-red-300'
-                              : 'border-[var(--qg-border)] bg-[var(--qg-rail)] text-slate-400'
-                      }`}
+                              ? 'error'
+                              : 'neutral'
+                      }
                     >
                       {effectiveOodle?.verificationState === 'verified_on_archive'
                         ? isKa
@@ -592,179 +597,162 @@ export function ToolsView({
                             : isKa
                               ? 'არ არის კონფიგურირებული (არჩევითი)'
                               : 'Not Configured (Optional for Zlib/None)'}
-                    </span>
+                    </StatusText>
                   </div>
 
-                  {/* Game Directory + Auto Detect & Browse Actions */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <input
+                    <Input
                       value={scanGameDir}
                       onChange={(e) => setScanGameDir(e.target.value)}
-                      placeholder={isKa ? 'თამაშის საქაღალდე (სურვილისამებრ, ავტო-ძებნისთვის)' : 'Game folder path (for read-only oo2core_*.dll search)'}
+                      placeholder={
+                        isKa
+                          ? 'თამაშის საქაღალდე (სურვილისამებრ, ავტო-ძებნისთვის)'
+                          : 'Game folder path (for read-only oo2core_*.dll search)'
+                      }
                       disabled={!isDesktop}
-                      className="min-w-[240px] flex-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                      className="min-w-[240px] flex-1 font-mono"
                     />
-                    <button
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<FolderOpen className="h-3.5 w-3.5" />}
                       onClick={() => void handlePickGameDir()}
                       disabled={!isDesktop}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                     >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      <span>{isKa ? 'საქაღალდე' : 'Folder'}</span>
-                    </button>
-                    <button
+                      {isKa ? 'საქაღალდე' : 'Folder'}
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      leftIcon={detectingOodle ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderSearch className="h-3.5 w-3.5" />}
                       onClick={() => void handleDetectOodle()}
                       disabled={!isDesktop || detectingOodle || configuringOodle}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
                     >
-                      {detectingOodle ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderSearch className="h-3.5 w-3.5" />}
-                      <span>{isKa ? 'Oodle ბიბლიოთეკის ავტო-პოვნა' : 'Automatically Detect Oodle Library'}</span>
-                    </button>
-                    <button
+                      {isKa ? 'Oodle ბიბლიოთეკის ავტო-პოვნა' : 'Automatically Detect Oodle Library'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<FileSearch className="h-3.5 w-3.5" />}
                       onClick={() => void handleBrowseOodle()}
                       disabled={!isDesktop || configuringOodle}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                     >
-                      <FileSearch className="h-3.5 w-3.5" />
-                      <span>{isKa ? 'Oodle DLL-ის არჩევა' : 'Browse for Oodle DLL'}</span>
-                    </button>
+                      {isKa ? 'Oodle DLL-ის არჩევა' : 'Browse for Oodle DLL'}
+                    </Button>
                   </div>
 
-                  {/* Active Configured Oodle Details */}
                   {(effectiveOodle?.configured || effectiveOodle?.lastTestError) && (
                     <div
                       className={`space-y-1.5 rounded-lg border p-3 text-xs ${
                         effectiveOodle.verificationState === 'validation_failed'
-                          ? 'border-red-500/35 bg-red-500/10 text-red-100'
-                          : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-slate-200'
+                          ? 'border-[var(--qg-error)]/35 bg-[var(--qg-error)]/8 text-[var(--qg-text)]'
+                          : 'border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-secondary)]'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-semibold text-white">
+                          <span className="font-mono font-semibold text-[var(--qg-text)]">
                             {effectiveOodle.fileName ?? 'oo2core DLL'}
                           </span>
                           {effectiveOodle.architecture && (
-                            <span className="rounded bg-[var(--qg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--qg-accent)]">
-                              {effectiveOodle.architecture.toUpperCase()}
+                            <span className="font-mono text-[11px] text-[var(--qg-accent-soft)]">
+                              · {effectiveOodle.architecture.toUpperCase()}
                             </span>
                           )}
                           {effectiveOodle.fileVersion && (
-                            <span className="font-mono text-[11px] text-slate-400">
-                              v{effectiveOodle.fileVersion}
-                            </span>
+                            <span className="font-mono text-[11px] text-[var(--qg-text-muted)]">v{effectiveOodle.fileVersion}</span>
                           )}
                           {effectiveOodle.oodleMajorVersion && (
-                            <span className="font-mono text-[11px] text-slate-400">
+                            <span className="font-mono text-[11px] text-[var(--qg-text-muted)]">
                               (Oodle {effectiveOodle.oodleMajorVersion})
                             </span>
                           )}
                         </div>
-                        <button
+                        <Button
+                          variant="danger"
+                          size="xs"
+                          leftIcon={<Trash2 className="h-3 w-3" />}
                           onClick={() => void handleClearOodle()}
                           disabled={!isDesktop}
-                          className="inline-flex items-center gap-1 rounded border border-red-500/30 px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/15"
                         >
-                          <Trash2 className="h-3 w-3" />
-                          <span>{isKa ? 'გასუფთავება' : 'Clear'}</span>
-                        </button>
+                          {isKa ? 'გასუფთავება' : 'Clear'}
+                        </Button>
                       </div>
                       {effectiveOodle.dllPath && (
-                        <div className="truncate font-mono text-[10px] text-slate-400" title={effectiveOodle.dllPath}>
+                        <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={effectiveOodle.dllPath}>
                           Source: {effectiveOodle.dllPath}
                         </div>
                       )}
                       {effectiveOodle.stagedPath && (
-                        <div className="truncate font-mono text-[10px] text-slate-500" title={effectiveOodle.stagedPath}>
+                        <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={effectiveOodle.stagedPath}>
                           Runtime copy: {effectiveOodle.stagedPath}
                         </div>
                       )}
                       {effectiveOodle.sha256 && (
-                        <div className="font-mono text-[10px] text-slate-500">
+                        <div className="font-mono text-[10px] text-[var(--qg-text-muted)]">
                           SHA-256: {effectiveOodle.sha256.slice(0, 24)}…
                         </div>
                       )}
                       {effectiveOodle.lastTestedArchive && (
-                        <div className="truncate font-mono text-[10px] text-emerald-300/90">
+                        <div className="truncate font-mono text-[10px] text-[var(--qg-success)]">
                           Last tested: {effectiveOodle.lastTestedArchive}
                         </div>
                       )}
                       {effectiveOodle.lastTestError && (
-                        <div className="text-[11px] text-red-300">{effectiveOodle.lastTestError}</div>
+                        <div className="text-[11px] text-[var(--qg-error)]">{effectiveOodle.lastTestError}</div>
                       )}
                     </div>
                   )}
 
-                  {oodleActionInfo && (
-                    <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200">
-                      {oodleActionInfo}
-                    </div>
-                  )}
-                  {oodleActionError && (
-                    <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
-                      {oodleActionError}
-                    </div>
-                  )}
+                  {oodleActionInfo && <InlineNotice tone="info">{oodleActionInfo}</InlineNotice>}
+                  {oodleActionError && <InlineNotice tone="error">{oodleActionError}</InlineNotice>}
 
-                  {/* Discovered Candidates List (supports multiple versions cleanly) */}
                   {oodleCandidates && (
-                    <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--qg-text-muted)]">
                         <span>
                           {isKa
                             ? `ნაპოვნია ${oodleCandidates.length} DLL (${searchedDirs.length} საქაღალდეში)`
                             : `Found ${oodleCandidates.length} DLL candidate(s) across ${searchedDirs.length} searched directory(ies)`}
                         </span>
                         {searchedDirs.length > 0 && (
-                          <span className="truncate font-mono text-[10px] text-slate-500" title={searchedDirs.join(', ')}>
+                          <span className="truncate font-mono text-[10px]" title={searchedDirs.join(', ')}>
                             {searchedDirs.join(' · ')}
                           </span>
                         )}
                       </div>
 
                       {oodleCandidates.length > 0 && (
-                        <div className="divide-y divide-[var(--qg-elevated)]">
+                        <div className="divide-y divide-[var(--qg-border)]">
                           {oodleCandidates.map((cand) => {
                             const isActive =
                               effectiveOodle?.dllPath &&
                               effectiveOodle.dllPath.toLowerCase() === cand.filePath.toLowerCase();
                             return (
-                              <div
-                                key={cand.filePath}
-                                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-                              >
+                              <div key={cand.filePath} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
                                 <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-mono font-semibold text-white">{cand.fileName}</span>
-                                    <span
-                                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                        cand.compatible
-                                          ? 'bg-emerald-500/15 text-emerald-300'
-                                          : 'bg-red-500/15 text-red-300'
-                                      }`}
-                                    >
+                                    <span className="font-mono font-semibold text-[var(--qg-text)]">{cand.fileName}</span>
+                                    <StatusText tone={cand.compatible ? 'success' : 'error'}>
                                       {cand.architecture}
-                                    </span>
+                                    </StatusText>
                                     {cand.fileVersion && (
-                                      <span className="font-mono text-[10px] text-slate-400">v{cand.fileVersion}</span>
+                                      <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">v{cand.fileVersion}</span>
                                     )}
-                                    <span className="text-[10px] text-slate-400">{cand.sourceLabel}</span>
+                                    <span className="text-[10px] text-[var(--qg-text-muted)]">· {cand.sourceLabel}</span>
                                   </div>
-                                  <div className="truncate font-mono text-[10px] text-slate-500" title={cand.filePath}>
+                                  <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={cand.filePath}>
                                     {cand.filePath}
                                   </div>
                                   {cand.incompatibilityReason && (
-                                    <div className="text-[11px] text-red-300">{cand.incompatibilityReason}</div>
+                                    <div className="text-[11px] text-[var(--qg-error)]">{cand.incompatibilityReason}</div>
                                   )}
                                 </div>
-                                <button
+                                <Button
+                                  variant={isActive ? 'subtle' : 'secondary'}
+                                  size="xs"
                                   onClick={() => void handleSelectCandidate(cand.filePath)}
                                   disabled={!cand.compatible || !cand.valid || configuringOodle}
-                                  className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 ${
-                                    isActive
-                                      ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                      : 'border border-[var(--qg-border)] bg-[var(--qg-surface)] text-slate-200 hover:bg-[var(--qg-elevated)]'
-                                  }`}
                                 >
                                   {isActive
                                     ? isKa
@@ -777,7 +765,7 @@ export function ToolsView({
                                       : isKa
                                         ? 'არათავსებადი'
                                         : 'Incompatible'}
-                                </button>
+                                </Button>
                               </div>
                             );
                           })}
@@ -786,86 +774,77 @@ export function ToolsView({
                     </div>
                   )}
 
-                  {/* Real .pak Decompression & Encryption Test */}
-                  <div className="space-y-2 border-t border-[var(--qg-elevated)] pt-3">
-                    <div className="text-[11px] font-semibold text-slate-200">
+                  <div className="space-y-2.5 border-t border-[var(--qg-border)] pt-3">
+                    <div className="text-[11px] font-semibold text-[var(--qg-text-secondary)]">
                       {isKa
                         ? 'RePak-ის რეალური ტესტი .pak არქივზე (ინდექსი + 1 ფაილის დეკომპრესია)'
                         : 'Test RePak on a Real .pak Archive (info + list + single-entry unpack)'}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <input
+                      <Input
                         value={testArchivePath}
                         onChange={(e) => setTestArchivePath(e.target.value)}
                         placeholder={isKa ? 'აირჩიეთ .pak ფაილი ტესტისთვის...' : 'Select a .pak file to test...'}
                         disabled={!isDesktop}
-                        className="min-w-[220px] flex-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                        className="min-w-[220px] flex-1 font-mono"
                       />
-                      <button
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         onClick={() => void handlePickTestArchive()}
                         disabled={!isDesktop || testingArchive}
-                        className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
                       >
                         {isKa ? 'არჩევა (.pak)' : 'Select .pak'}
-                      </button>
-                      <input
+                      </Button>
+                      <Input
                         type="password"
                         value={testAesKey}
                         onChange={(e) => setTestAesKey(e.target.value)}
                         placeholder={isKa ? 'AES-256 გასაღები (მხოლოდ დაშიფრულზე)' : 'AES-256 key (if encrypted)'}
                         disabled={!isDesktop}
-                        className="w-52 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2.5 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                        className="w-52 font-mono"
                       />
-                      <button
+                      <Button
+                        variant="subtle"
+                        size="sm"
+                        leftIcon={testingArchive ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                         onClick={() => void handleRunArchiveTest()}
                         disabled={!isDesktop || !testArchivePath.trim() || testingArchive}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/15 px-3 py-1.5 text-xs font-semibold text-[var(--qg-accent)] hover:bg-[var(--qg-accent)]/25 disabled:opacity-40"
                       >
-                        {testingArchive ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                        <span>{isKa ? 'რეალური ტესტის გაშვება' : 'Run Real Archive Test'}</span>
-                      </button>
+                        {isKa ? 'რეალური ტესტის გაშვება' : 'Run Real Archive Test'}
+                      </Button>
                     </div>
 
                     {archiveTestResult && (
                       <div
                         className={`space-y-2 rounded-lg border p-3 text-xs ${
                           archiveTestResult.ok
-                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-100'
-                            : 'border-red-500/35 bg-red-500/10 text-red-100'
+                            ? 'border-[var(--qg-success)]/35 bg-[var(--qg-success)]/8 text-[var(--qg-text)]'
+                            : 'border-[var(--qg-error)]/35 bg-[var(--qg-error)]/8 text-[var(--qg-text)]'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2 font-semibold">
                             {archiveTestResult.ok ? (
-                              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                              <CheckCircle2 className="h-4 w-4 text-[var(--qg-success)]" />
                             ) : (
-                              <ShieldAlert className="h-4 w-4 text-red-400" />
+                              <ShieldAlert className="h-4 w-4 text-[var(--qg-error)]" />
                             )}
                             <span>{archiveTestResult.diagnosticReason}</span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                            <span className="rounded bg-[var(--qg-canvas)] px-1.5 py-0.5 font-mono text-slate-300">
-                              Compression: {archiveTestResult.compression ?? 'Unknown'}
-                            </span>
+                          <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--qg-text-secondary)]">
+                            <span className="font-mono">Compression: {archiveTestResult.compression ?? 'Unknown'}</span>
                             {archiveTestResult.requiresAesKey && (
-                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200">
-                                AES Encryption Key Required
-                              </span>
+                              <StatusText tone="warning">AES Encryption Key Required</StatusText>
                             )}
-                            {archiveTestResult.requiresOodle ? (
-                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-medium text-sky-200">
-                                Oodle Required
-                              </span>
-                            ) : (
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-medium text-slate-300">
-                                Oodle Not Required
-                              </span>
-                            )}
+                            <StatusText tone={archiveTestResult.requiresOodle ? 'accent' : 'neutral'}>
+                              {archiveTestResult.requiresOodle ? 'Oodle Required' : 'Oodle Not Required'}
+                            </StatusText>
                           </div>
                         </div>
 
-                        <div className="grid gap-1 font-mono text-[10px] text-slate-300 sm:grid-cols-2">
-                          <div>Entries listed: {archiveTestResult.entryCount.toLocaleString()}</div>
+                        <div className="grid gap-1 font-mono text-[10px] text-[var(--qg-text-secondary)] sm:grid-cols-2">
+                          <div className="tabular-nums">Entries listed: {archiveTestResult.entryCount.toLocaleString()}</div>
                           <div>Tested entry: {archiveTestResult.testedEntryPath ?? '—'}</div>
                           {archiveTestResult.command && (
                             <div className="truncate sm:col-span-2" title={archiveTestResult.command}>
@@ -875,7 +854,7 @@ export function ToolsView({
                         </div>
 
                         {(archiveTestResult.stderrTail || archiveTestResult.stdoutTail) && (
-                          <pre className="max-h-28 overflow-auto rounded bg-[var(--qg-canvas)] p-2 font-mono text-[10px] text-slate-300">
+                          <pre className="max-h-28 overflow-auto rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px] text-[var(--qg-text-secondary)]">
                             {archiveTestResult.stderrTail || archiveTestResult.stdoutTail}
                           </pre>
                         )}
@@ -884,7 +863,7 @@ export function ToolsView({
                   </div>
                 </div>
               )}
-            </div>
+            </Panel>
           );
         })}
       </div>

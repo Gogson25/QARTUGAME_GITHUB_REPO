@@ -292,31 +292,31 @@ export function EditorContextMenu({
   };
 
   const itemCls =
-    'flex w-full items-center justify-between gap-4 rounded px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-[var(--qg-surface)] hover:text-white disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent';
+    'flex w-full items-center justify-between gap-4 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent';
 
   return (
     <div
       ref={menuRef}
       style={{ left: pos.left, top: pos.top }}
       role="menu"
-      className="fixed z-50 w-60 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-1.5 shadow-2xl"
+      className="fixed z-50 w-60 rounded-xl border border-[var(--qg-border-strong)] bg-[var(--qg-elevated)] p-1.5 shadow-[var(--qg-shadow-elevated)]"
       onContextMenu={(ev) => ev.preventDefault()}
     >
       {isEditable && (
         <>
           <button type="button" onClick={handleUndo} className={itemCls}>
             <span className="flex items-center gap-2">
-              <Undo2 className="h-3.5 w-3.5 text-slate-400" />
+              <Undo2 className="h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
               <span>{isKa ? 'დაბრუნება (Undo)' : 'Undo'}</span>
             </span>
-            <span className="font-mono text-[10px] text-slate-500">Ctrl+Z</span>
+            <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Ctrl+Z</span>
           </button>
           <button type="button" onClick={handleRedo} className={itemCls}>
             <span className="flex items-center gap-2">
-              <Redo2 className="h-3.5 w-3.5 text-slate-400" />
+              <Redo2 className="h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
               <span>{isKa ? 'გამეორება (Redo)' : 'Redo'}</span>
             </span>
-            <span className="font-mono text-[10px] text-slate-500">Ctrl+Y</span>
+            <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Ctrl+Y</span>
           </button>
           <div className="my-1 border-t border-[var(--qg-border)]" />
         </>
@@ -330,10 +330,10 @@ export function EditorContextMenu({
           className={itemCls}
         >
           <span className="flex items-center gap-2">
-            <Scissors className="h-3.5 w-3.5 text-slate-400" />
+            <Scissors className="h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
             <span>{isKa ? 'ამოჭრა (Cut)' : 'Cut'}</span>
           </span>
-          <span className="font-mono text-[10px] text-slate-500">Ctrl+X</span>
+          <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Ctrl+X</span>
         </button>
       )}
 
@@ -344,10 +344,10 @@ export function EditorContextMenu({
         className={itemCls}
       >
         <span className="flex items-center gap-2">
-          <Copy className="h-3.5 w-3.5 text-slate-400" />
+          <Copy className="h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
           <span>{isKa ? 'კოპირება (Copy)' : 'Copy'}</span>
         </span>
-        <span className="font-mono text-[10px] text-slate-500">Ctrl+C</span>
+        <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Ctrl+C</span>
       </button>
 
       {isEditable && (
@@ -359,10 +359,10 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <ClipboardPaste className="h-3.5 w-3.5 text-slate-400" />
+              <ClipboardPaste className="h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
               <span>{isKa ? 'ჩასმა (Paste)' : 'Paste'}</span>
             </span>
-            <span className="font-mono text-[10px] text-slate-500">Ctrl+V</span>
+            <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Ctrl+V</span>
           </button>
           <button
             type="button"
@@ -371,23 +371,23 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <Trash2 className="h-3.5 w-3.5 text-slate-400" />
+              <Trash2 className="h-3.5 w-3.5 text-[var(--qg-text-muted)]" />
               <span>{isKa ? 'წაშლა (Delete)' : 'Delete'}</span>
             </span>
-            <span className="font-mono text-[10px] text-slate-500">Del</span>
+            <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Del</span>
           </button>
         </>
       )}
 
       <button type="button" onClick={handleSelectAll} className={itemCls}>
         <span className="pl-5">{isKa ? 'ყველას მონიშვნა' : 'Select All'}</span>
-        <span className="font-mono text-[10px] text-slate-500">Ctrl+A</span>
+        <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">Ctrl+A</span>
       </button>
 
       {menu.entry && onEntryAction && (
         <>
           <div className="my-1 border-t border-[var(--qg-border)]" />
-          <div className="px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+          <div className="px-2.5 py-0.5 text-[10px] font-medium text-[var(--qg-text-muted)]">
             {isKa ? 'ლოკალიზაცია' : 'Localization'}
           </div>
           <button
@@ -400,7 +400,7 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <Copy className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+              <Copy className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
               <span>{isKa ? 'ორიგინალი ტექსტის კოპირება' : 'Copy Original Text'}</span>
             </span>
           </button>
@@ -415,7 +415,7 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <Copy className="h-3.5 w-3.5 text-emerald-400" />
+              <Copy className="h-3.5 w-3.5 text-[var(--qg-success)]" />
               <span>{isKa ? 'ქართული თარგმანის კოპირება' : 'Copy Georgian Translation'}</span>
             </span>
           </button>
@@ -431,7 +431,7 @@ export function EditorContextMenu({
             className={itemCls}
           >
             <span className="flex items-center gap-2">
-              <ClipboardPaste className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+              <ClipboardPaste className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
               <span>{isKa ? 'თარგმანში ჩასმა' : 'Paste into Translation'}</span>
             </span>
           </button>
@@ -444,8 +444,8 @@ export function EditorContextMenu({
             }}
             className={itemCls}
           >
-            <span className="flex items-center gap-2 text-red-300">
-              <Eraser className="h-3.5 w-3.5 text-red-400" />
+            <span className="flex items-center gap-2 text-[var(--qg-error)]">
+              <Eraser className="h-3.5 w-3.5 text-[var(--qg-error)]" />
               <span>{isKa ? 'თარგმანის გასუფთავება' : 'Clear Translation'}</span>
             </span>
           </button>

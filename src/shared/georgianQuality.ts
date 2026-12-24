@@ -413,3 +413,82 @@ export const GEORGIAN_BENCHMARK_CASES: BenchmarkCase[] = [
     expectedTokens: [],
   },
 ];
+
+export interface ConflictingTranslationGroup {
+  normalizedSource: string;
+  sampleSource: string;
+  variants: Array<{
+    translatedText: string;
+    entryIds: string[];
+    keys: string[];
+  }>;
+  totalEntries: number;
+}
+
+/**
+ * Pure read-only QA helper: detects identical normalized source texts that have
+ * 2+ distinct non-empty translations across distinct (namespace, key) entries.
+ * Never collapses keys or auto-modifies translation records.
+ */
+export function detectConflictingTranslations(
+  entries: ReadonlyArray<{
+    id: string;
+    namespace?: string;
+    sourceKey: string;
+    sourceText: string;
+    translatedText: string;
+  }>,
+): ConflictingTranslationGroup[] {
+  const bySource = new Map<
+    string,
+    {
+      sampleSource: string;
+      distinctKeySet: Set<string>;
+      variants: Map<string, { translatedText: string; entryIds: string[]; keys: string[] }>;
+    }
+  >();
+
+  for (const entry of entries) {
+    const trimmedTarget = entry.translatedText.trim();
+    if (!trimmedTarget) continue;
+    const normalizedSource = entry.sourceText.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!normalizedSource) continue;
+
+    let bucket = bySource.get(normalizedSource);
+    if (!bucket) {
+      bucket = {
+        sampleSource: entry.sourceText,
+        distinctKeySet: new Set<string>(),
+        variants: new Map(),
+      };
+      bySource.set(normalizedSource, bucket);
+    }
+
+    const nsKey = `${entry.namespace ?? ''}::${entry.sourceKey}`;
+    bucket.distinctKeySet.add(nsKey);
+
+    let variant = bucket.variants.get(trimmedTarget);
+    if (!variant) {
+      variant = { translatedText: trimmedTarget, entryIds: [], keys: [] };
+      bucket.variants.set(trimmedTarget, variant);
+    }
+    variant.entryIds.push(entry.id);
+    variant.keys.push(nsKey);
+  }
+
+  const conflicts: ConflictingTranslationGroup[] = [];
+  for (const [normalizedSource, bucket] of bySource.entries()) {
+    if (bucket.variants.size < 2 || bucket.distinctKeySet.size < 2) continue;
+    const variants = Array.from(bucket.variants.values());
+    const totalEntries = variants.reduce((sum, v) => sum + v.entryIds.length, 0);
+    conflicts.push({
+      normalizedSource,
+      sampleSource: bucket.sampleSource,
+      variants,
+      totalEntries,
+    });
+  }
+
+  conflicts.sort((a, b) => b.totalEntries - a.totalEntries || a.normalizedSource.localeCompare(b.normalizedSource));
+  return conflicts;
+}

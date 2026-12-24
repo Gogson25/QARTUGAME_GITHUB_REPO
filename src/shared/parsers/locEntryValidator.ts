@@ -104,8 +104,8 @@ export function isGenuineLocalizationTextFile(relPath: string): boolean {
     return false;
   }
 
-  // Must explicitly reside under a localization/dialogue/subtitle path or have explicit localization naming
-  return /(?:^|\/)(?:localization|localisation|locales|subtitles|dialogue|dialog|lang)\/|_(?:en|ka|de|fr|es|ru|ja|loc)\.(?:csv|json|xml|ini)$/i.test(
+  // Must explicitly reside under a localization/dialogue/subtitle/table path or have explicit localization naming
+  return /(?:^|\/)(?:localization|localisation|locales|translations|i18n|subtitles|dialogue|dialog|lang|stringtables?|datatables?)\/|_(?:en|ka|de|fr|es|ru|ja|loc|strings?)\.(?:csv|json|xml|ini)$/i.test(
     lower,
   );
 }

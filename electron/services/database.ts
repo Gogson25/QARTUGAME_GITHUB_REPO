@@ -355,6 +355,7 @@ export class QartuDatabase {
       this.sqliteDb = db;
       this.activeDriver = 'sqlite';
       this.driverError = undefined;
+      this.migrateFromJsonIfNeeded();
       if (this.getKnowledgeBase().length === 0) {
         for (const entry of DEFAULT_KNOWLEDGE_BASE) {
           this.saveKnowledgeBaseEntry(entry);
@@ -530,6 +531,152 @@ export class QartuDatabase {
     const tmp = `${this.jsonPath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf-8');
     fs.renameSync(tmp, this.jsonPath);
+  }
+
+  private migrateFromJsonIfNeeded(): void {
+    if (!this.sqliteDb || !fs.existsSync(this.jsonPath)) return;
+
+    try {
+      const projectCount = Number(
+        (this.sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt?: number } | undefined)?.cnt ?? 0,
+      );
+      const tmCount = Number(
+        (this.sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM translation_memory').get() as { cnt?: number } | undefined)
+          ?.cnt ?? 0,
+      );
+      const userFontCount = Number(
+        (this.sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM user_fonts').get() as { cnt?: number } | undefined)?.cnt ??
+          0,
+      );
+      if (projectCount > 0 || tmCount > 0 || userFontCount > 0) {
+        return;
+      }
+
+      const rawText = fs.readFileSync(this.jsonPath, 'utf-8');
+      const parsed = JSON.parse(rawText) as Partial<JsonStoreShape>;
+      const projects = Object.values(parsed.projects ?? {});
+      const hasData =
+        projects.length > 0 ||
+        (parsed.tm?.length ?? 0) > 0 ||
+        (parsed.userFonts?.length ?? 0) > 0 ||
+        Object.keys(parsed.settings ?? {}).length > 0;
+      if (!hasData) {
+        return;
+      }
+
+      // Always keep a timestamped backup copy of the JSON store before migrating
+      try {
+        const backupDir = path.join(this.dataDir, 'backups');
+        fs.mkdirSync(backupDir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        fs.copyFileSync(this.jsonPath, path.join(backupDir, `pre-sqlite-migration-${stamp}.json`));
+      } catch {
+        // Best-effort backup copy; never discard original JSON file
+      }
+
+      const validProjectIds = new Set(projects.map((p) => p.id));
+      const runMigration = this.sqliteDb.transaction(() => {
+        for (const project of projects) {
+          this.saveProject(project);
+        }
+        for (const [projectId, entries] of Object.entries(parsed.entries ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(entries) && entries.length > 0) {
+            this.saveEntries(projectId, entries);
+          }
+        }
+        for (const [projectId, terms] of Object.entries(parsed.glossary ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(terms) && terms.length > 0) {
+            this.saveGlossary(projectId, terms);
+          }
+        }
+        for (const [projectId, chars] of Object.entries(parsed.characters ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(chars) && chars.length > 0) {
+            this.saveCharacters(projectId, chars);
+          }
+        }
+        for (const [projectId, fonts] of Object.entries(parsed.fonts ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(fonts) && fonts.length > 0) {
+            this.saveFonts(projectId, fonts);
+          }
+        }
+        for (const userFont of parsed.userFonts ?? []) {
+          this.saveUserFont(userFont);
+        }
+        for (const [projectId, assignments] of Object.entries(parsed.fontAssignments ?? {})) {
+          if (!validProjectIds.has(projectId) || !assignments) continue;
+          for (const [gameFontId, replacementFontId] of Object.entries(assignments)) {
+            this.setFontAssignment(projectId, gameFontId, replacementFontId || null);
+          }
+        }
+        for (const [projectId, assets] of Object.entries(parsed.audioAssets ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(assets) && assets.length > 0) {
+            this.saveAudioAssets(projectId, assets);
+          }
+        }
+        for (const [projectId, cues] of Object.entries(parsed.subtitles ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(cues) && cues.length > 0) {
+            this.saveSubtitles(projectId, cues);
+          }
+        }
+        for (const [projectId, checkpoint] of Object.entries(parsed.checkpoints ?? {})) {
+          if (validProjectIds.has(projectId) && checkpoint) {
+            this.saveCheckpoint(projectId, checkpoint);
+          }
+        }
+        for (const [projectId, artwork] of Object.entries(parsed.artworkCache ?? {})) {
+          if (validProjectIds.has(projectId) && artwork) {
+            this.saveArtworkCache(projectId, artwork);
+          }
+        }
+        for (const [projectId, fps] of Object.entries(parsed.resourceFingerprints ?? {})) {
+          if (validProjectIds.has(projectId) && Array.isArray(fps) && fps.length > 0) {
+            this.saveResourceFingerprints(projectId, fps);
+          }
+        }
+        if (Array.isArray(parsed.tm) && parsed.tm.length > 0) {
+          this.saveTm(parsed.tm);
+        }
+        for (const evt of parsed.tmUsageEvents ?? []) {
+          this.saveTmUsageEvent(evt);
+        }
+        for (const build of Object.values(parsed.builds ?? {})) {
+          if (build && validProjectIds.has(build.projectId)) {
+            this.saveBuild(build);
+          }
+        }
+        for (const rp of Object.values(parsed.restorePoints ?? {})) {
+          if (rp && validProjectIds.has(rp.projectId)) {
+            this.saveRestorePoint(rp);
+          }
+        }
+        for (const rec of parsed.recoveryPoints ?? []) {
+          this.saveRecoveryPoint(rec);
+        }
+        for (const bkp of parsed.projectBackups ?? []) {
+          this.saveProjectBackup(bkp);
+        }
+        for (const log of parsed.logs ?? []) {
+          this.saveLog(log);
+        }
+        for (const usage of parsed.geminiUsageHistory ?? []) {
+          this.saveUsageRecord(usage);
+        }
+        for (const kb of parsed.knowledgeBase ?? []) {
+          this.saveKnowledgeBaseEntry(kb);
+        }
+        if (parsed.settings && Object.keys(parsed.settings).length > 0) {
+          this.saveAppSettings(parsed.settings);
+        }
+      });
+
+      runMigration();
+      console.info(
+        `[QartuDatabase] Migrated ${projects.length} project(s) and ${(parsed.tm ?? []).length} TM record(s) from JSON store to SQLite.`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[QartuDatabase] JSON-to-SQLite migration skipped due to error: ${msg}`);
+    }
   }
 
   /* ---- Projects ---- */

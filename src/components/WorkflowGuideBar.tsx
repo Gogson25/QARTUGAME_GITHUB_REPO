@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Circle, Hammer, SlidersHorizontal } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Circle, SlidersHorizontal } from 'lucide-react';
 import type {
   GameFontAsset,
   GameProject,
@@ -12,6 +12,7 @@ import { WORKFLOW_STAGE_LABELS } from '../shared/i18n';
 interface WorkflowGuideBarProps {
   lang: InterfaceLang;
   currentSection: NavSection;
+  activeSubTab?: string;
   project: GameProject | null;
   entries: TranslationEntry[];
   fonts: GameFontAsset[];
@@ -31,13 +32,13 @@ interface StageDef {
 export function WorkflowGuideBar({
   lang,
   currentSection,
+  activeSubTab,
   project,
   entries,
   fonts,
   hasExtractedArchive,
   advancedMode,
   onNavigate,
-  onOpenTestBuild,
   onToggleMode,
 }: WorkflowGuideBarProps) {
   const isKa = lang === 'ka';
@@ -50,10 +51,10 @@ export function WorkflowGuideBar({
   const reviewReady = hasEntries && translatedCount > 0 && errorCount === 0 && fontsReady;
 
   const stages: StageDef[] = [
-    { stage: 'scan', section: 'games', done: hasProject },
+    { stage: 'scan', section: 'overview', done: hasProject },
     { stage: 'extract', section: 'archives', done: hasExtractedArchive || hasEntries },
     { stage: 'translate', section: 'translation', done: hasEntries && translatedCount > 0 },
-    { stage: 'review', section: 'fonts', done: reviewReady },
+    { stage: 'review', section: 'review', done: reviewReady },
     {
       stage: 'build',
       section: 'build',
@@ -64,37 +65,38 @@ export function WorkflowGuideBar({
     },
   ];
 
-  const currentIdx = stages.findIndex(
-    (s) =>
-      s.section === currentSection ||
-      (s.stage === 'extract' && currentSection === 'resources'),
-  );
+  const isStageActive = (item: StageDef) => {
+    if (item.stage === 'scan') return currentSection === 'overview' || currentSection === 'games';
+    if (item.stage === 'extract') return currentSection === 'resources' && activeSubTab !== 'fonts' && activeSubTab !== 'audio';
+    if (item.stage === 'review') return currentSection === 'review';
+    return item.section === currentSection;
+  };
+
+  const currentIdx = stages.findIndex(isStageActive);
   const nextStage =
     currentIdx >= 0 && currentIdx < stages.length - 1
       ? stages[currentIdx + 1]
       : stages.find((s) => !s.done) ?? null;
 
   return (
-    <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-canvas)]/95 px-5 py-2">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5">
-        {/* 5-Stage Pipeline Steps */}
+    <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* 5-Stage Localization Pipeline */}
         <div className="flex flex-wrap items-center gap-1">
           {stages.map((item, idx) => {
             const meta = WORKFLOW_STAGE_LABELS[item.stage];
-            const isCurrent =
-              item.section === currentSection ||
-              (item.stage === 'extract' && currentSection === 'resources');
+            const isCurrent = isStageActive(item);
             return (
               <div key={item.stage} className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => onNavigate(item.section)}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  className={`inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     isCurrent
-                      ? 'border-[var(--qg-accent)]/60 bg-[var(--qg-accent)]/15 text-[var(--qg-accent-soft)]'
+                      ? 'border-[var(--qg-accent)]/55 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
                       : item.done
-                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                        : 'border-[var(--qg-border)] bg-[var(--qg-rail)] text-[var(--qg-text-muted)] hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text)]'
+                        ? 'border-[var(--qg-success)]/25 bg-[var(--qg-success)]/8 text-[var(--qg-success)] hover:bg-[var(--qg-success)]/14'
+                        : 'border-transparent bg-transparent text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
                   }`}
                 >
                   {item.done ? (
@@ -102,55 +104,41 @@ export function WorkflowGuideBar({
                   ) : (
                     <Circle className="h-3 w-3 shrink-0 opacity-60" />
                   )}
-                  <span className="font-mono text-[10px] opacity-80">{meta.code}</span>
-                  {!advancedMode && <span className="hidden sm:inline">{isKa ? meta.ka : meta.en}</span>}
+                  <span className="font-mono text-[10px] tracking-tight">{meta.code}</span>
+                  {!advancedMode && <span className="hidden xl:inline">{isKa ? meta.ka : meta.en}</span>}
                 </button>
                 {idx < stages.length - 1 && (
-                  <ArrowRight className="h-3 w-3 text-[var(--qg-text-muted)]/60" />
+                  <ChevronRight className="h-3 w-3 text-[var(--qg-text-muted)]/45" />
                 )}
               </div>
             );
           })}
         </div>
 
-        {/* Context-Aware Continue + Permanent Create Test Build + Mode Toggle */}
-        <div className="flex flex-wrap items-center gap-2">
-          {project && (
-            <button
-              type="button"
-              onClick={onOpenTestBuild}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/22"
-            >
-              <Hammer className="h-3 w-3" />
-              <span>{isKa ? 'ტესტ ბილდი' : 'Create Test Build'}</span>
-            </button>
-          )}
-
+        {/* Context-Aware Continue + Density/Complexity Toggle */}
+        <div className="flex items-center gap-2 shrink-0">
           {nextStage && (
             <button
               type="button"
               onClick={() => onNavigate(nextStage.section)}
-              className="qg-btn-ghost inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/45 hover:text-[var(--qg-text)] whitespace-nowrap shrink-0"
             >
               <span>
-                {isKa ? 'გაგრძელება:' : 'Continue:'}{' '}
-                {WORKFLOW_STAGE_LABELS[nextStage.stage].code}
+                {isKa ? 'შემდეგი:' : 'Next:'} {isKa ? WORKFLOW_STAGE_LABELS[nextStage.stage].ka : WORKFLOW_STAGE_LABELS[nextStage.stage].en}
               </span>
-              <ArrowRight className="h-3 w-3 text-[var(--qg-accent)]" />
+              <ChevronRight className="h-3 w-3 text-[var(--qg-accent-soft)]" />
             </button>
           )}
 
           <button
             type="button"
             onClick={onToggleMode}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2 py-1 text-[11px] text-[var(--qg-text-secondary)] hover:bg-[var(--qg-surface)] hover:text-[var(--qg-text)]"
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 text-[11px] text-[var(--qg-text-muted)] transition-colors hover:text-[var(--qg-text)] whitespace-nowrap shrink-0"
             title={isKa ? 'მარტივი / გამოცდილი რეჟიმის გადართვა' : 'Switch Simplified / Advanced Mode'}
           >
             <SlidersHorizontal className="h-3 w-3" />
             <span>
-              {advancedMode
-                ? isKa ? 'გამოცდილი' : 'Advanced'
-                : isKa ? 'მარტივი' : 'Simplified'}
+              {advancedMode ? (isKa ? 'გამოცდილი' : 'Advanced') : isKa ? 'მარტივი' : 'Simple'}
             </span>
           </button>
         </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowRight,
@@ -10,12 +10,14 @@ import {
   Hammer,
   History,
   Image as ImageIcon,
-  ShieldCheck,
-  Sparkles,
+  Languages,
+  PackageCheck,
+  ShieldAlert,
   Stethoscope,
-  Zap,
+  Type,
 } from 'lucide-react';
 import type {
+  BuildHistoryEntry,
   DiagnosticReportSummary,
   GameProject,
   InterfaceLang,
@@ -26,9 +28,9 @@ import type {
 } from '../shared/types';
 import { PROJECT_STATUS_LABELS, t } from '../shared/i18n';
 import { CoverImage } from '../components/CoverImage';
-import { MountainArt } from '../components/MountainArt';
 import { ArtworkPickerModal } from '../components/ArtworkPickerModal';
 import { buildNotReadyRelease, type WindowsReleaseInfo } from '../shared/releaseConfig';
+import { Button, EmptyState, InlineNotice, Panel, ProgressBar } from '../components/ui/Primitives';
 
 interface DashboardViewProps {
   lang: InterfaceLang;
@@ -38,6 +40,7 @@ interface DashboardViewProps {
   tmEntries?: TranslationMemoryEntry[];
   geminiModelId?: string;
   backups?: ProjectBackupRecord[];
+  builds?: BuildHistoryEntry[];
   recoveryPoints?: RecoveryPoint[];
   diagnosticReport?: DiagnosticReportSummary | null;
   onSelectProject: (id: string) => void;
@@ -61,6 +64,7 @@ export function DashboardView({
   tmEntries = [],
   geminiModelId,
   backups = [],
+  builds = [],
   recoveryPoints = [],
   diagnosticReport = null,
   onSelectProject,
@@ -90,426 +94,550 @@ export function DashboardView({
     };
   }, [isDesktop]);
 
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
   const totalStrings = projects.reduce((sum, p) => sum + p.stats.totalStrings, 0);
   const translatedStrings = projects.reduce((sum, p) => sum + p.stats.translatedStrings, 0);
   const totalErrors = projects.reduce((sum, p) => sum + p.stats.errorStrings, 0);
-  const fontsNeedingFix = projects.reduce(
-    (sum, p) => sum + Math.max(0, p.stats.totalFonts - p.stats.replacedFonts),
-    0,
-  );
+  const totalFonts = projects.reduce((sum, p) => sum + p.stats.totalFonts, 0);
+  const replacedFonts = projects.reduce((sum, p) => sum + p.stats.replacedFonts, 0);
+  const fontsNeedingFix = Math.max(0, totalFonts - replacedFonts);
   const approvedTmCount = tmEntries.filter((r) => r.approvalStatus === 'approved' || r.approved).length;
   const overallPct = totalStrings > 0 ? Math.round((translatedStrings / totalStrings) * 100) : 0;
 
+  const recentActivity = useMemo(() => {
+    const items: Array<{
+      id: string;
+      timestamp: string;
+      kind: 'build' | 'backup' | 'recovery' | 'diagnostics';
+      title: string;
+      detail: string;
+      nav: NavSection;
+    }> = [];
+
+    for (const b of builds.slice(0, 4)) {
+      items.push({
+        id: `build_${b.id}`,
+        timestamp: b.builtAt,
+        kind: 'build',
+        title: isKa ? `ბილდი ${b.version}` : `Build ${b.version}`,
+        detail: `${b.outputFormat.toUpperCase()} · ${b.textCoveragePct}% · ${b.status}`,
+        nav: 'build',
+      });
+    }
+    for (const bk of backups.slice(0, 3)) {
+      items.push({
+        id: `bk_${bk.id}`,
+        timestamp: bk.createdAt,
+        kind: 'backup',
+        title: isKa ? `ასლი: ${bk.projectName}` : `Backup: ${bk.projectName}`,
+        detail: `${bk.translatedCount}/${bk.entryCount} · ${bk.trigger}`,
+        nav: 'backups',
+      });
+    }
+    for (const rp of recoveryPoints.slice(0, 2)) {
+      items.push({
+        id: `rp_${rp.id}`,
+        timestamp: rp.createdAt,
+        kind: 'recovery',
+        title: isKa ? `აღდგენის წერტილი` : `Recovery Snapshot`,
+        detail: `${rp.projectName} · ${rp.translatedCount}/${rp.totalEntries}`,
+        nav: 'backups',
+      });
+    }
+    if (diagnosticReport) {
+      items.push({
+        id: `diag_${diagnosticReport.generatedAt}`,
+        timestamp: diagnosticReport.generatedAt,
+        kind: 'diagnostics',
+        title: isKa ? 'სისტემის დიაგნოსტიკა' : 'System Diagnostics',
+        detail: `${diagnosticReport.passedCount}/${diagnosticReport.totalChecks} ${isKa ? 'გავლილი' : 'passed'}`,
+        nav: 'diagnostics',
+      });
+    }
+
+    return items
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 6);
+  }, [builds, backups, recoveryPoints, diagnosticReport, isKa]);
+
+  const activePct =
+    activeProject && activeProject.stats.totalStrings > 0
+      ? Math.round((activeProject.stats.translatedStrings / activeProject.stats.totalStrings) * 100)
+      : 0;
+
   return (
-    <div className="qg-fade-in mx-auto max-w-[1320px] space-y-7 p-6 lg:p-8">
-      {/* Hero Section */}
-      <section className="relative overflow-hidden rounded-2xl border border-[var(--qg-border)] bg-[var(--qg-surface)] shadow-[0_24px_64px_-24px_rgba(6,6,14,0.85)]">
-        <MountainArt
-          variant="banner"
-          className="absolute inset-0 h-full w-full opacity-70"
-        />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#101119]/92 via-[#151522]/78 to-[#191A27]/35" />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#191A27]/85 via-transparent to-transparent" />
-
-        <div className="relative flex flex-col gap-6 px-8 py-11 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl space-y-3.5">
-            <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--qg-accent)]/25 bg-[var(--qg-accent)]/10 px-2.5 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)]">
-              <Zap className="h-3 w-3 text-[var(--qg-accent)]" />
-              <span>
-                {isDesktop
-                  ? isKa ? 'QartuGame · Windows დესკტოპ სტუდია' : 'QartuGame · Windows Desktop Studio'
-                  : isKa ? 'QartuGame · ლოკალური ვებ სტუდია' : 'QartuGame · Local Web Studio'}
-              </span>
-              {geminiModelId && (
-                <>
-                  <span className="text-[var(--qg-accent)]/40">·</span>
-                  <span className="font-mono text-[10px] text-slate-200">{geminiModelId}</span>
-                </>
-              )}
-            </div>
-
-            <h1 className="text-balance font-[var(--font-display)] text-3xl font-bold tracking-tight text-white sm:text-[38px] leading-[1.12]">
-              {t('heroTitle', lang)}
-            </h1>
-            <p className="max-w-xl text-sm leading-relaxed text-slate-300/95">
-              {t('heroSubtitle', lang)}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              {!isDesktop && (
-                release?.available && release.setupUrl ? (
-                  <>
-                    <a
-                      href={release.setupUrl}
-                      rel="noopener noreferrer"
-                      className="qg-btn-primary inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
-                    >
-                      <Download className="h-4 w-4" />
-                      <span>
-                        {isKa ? 'ჩამოტვირთე QartuGame Windows-ისთვის' : 'Download QartuGame for Windows'}{' '}
-                        {formatMb(release.setupSizeBytes)}
-                      </span>
-                    </a>
-                    {release.portableUrl && (
-                      <a
-                        href={release.portableUrl}
-                        rel="noopener noreferrer"
-                        className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-medium whitespace-nowrap shrink-0"
-                      >
-                        <Download className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
-                        <span>
-                          QartuGame-Portable.exe {formatMb(release.portableSizeBytes)}
-                        </span>
-                      </a>
-                    )}
-                  </>
-                ) : (
-                  <button
-                    disabled
-                    className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-medium opacity-70 whitespace-nowrap shrink-0"
-                  >
-                    <Download className="h-4 w-4 text-slate-400" />
-                    <span>
-                      {isKa ? 'Windows ინსტალერი ჯერ მზად არ არის.' : 'Windows installer is not ready yet.'}
+    <div className="qg-fade-in mx-auto max-w-[1360px] space-y-6 p-6 lg:p-8">
+      {/* Control Center Header + Active Workspace Strip */}
+      <div className="grid gap-4 lg:grid-cols-[1.55fr_1fr] lg:items-stretch">
+        <Panel className="flex flex-col justify-between p-5">
+          {activeProject ? (
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+              <div className="flex min-w-0 items-start gap-4">
+                <div className="relative h-24 w-18 shrink-0 overflow-hidden rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
+                  <CoverImage
+                    src={activeProject.coverUrl}
+                    alt={activeProject.name}
+                    title={activeProject.name}
+                    className="h-full w-full"
+                  />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--qg-text-muted)]">
+                    <span className="font-mono font-medium text-[var(--qg-accent-soft)]">
+                      {activeProject.engine} {activeProject.engineVersion}
                     </span>
-                  </button>
-                )
-              )}
-
-              <button
-                onClick={onOpenWizard}
-                className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm whitespace-nowrap shrink-0 ${
-                  isDesktop || !release?.available ? 'qg-btn-primary' : 'qg-btn-ghost font-medium'
-                }`}
-              >
-                <FolderPlus className="h-4 w-4" />
-                <span>{t('addGame', lang)}</span>
-              </button>
-
-              <button
-                onClick={() => onNavigate('tm')}
-                className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
-              >
-                <Database className="h-4 w-4 text-[var(--qg-accent)]" />
-                <span>{isKa ? 'თარგმანის მეხსიერება' : 'Translation Memory'}</span>
-              </button>
-
-              <button
-                onClick={() => onNavigate('setup')}
-                className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="h-4 w-4 text-[var(--qg-accent)]" />
-                <span>{isKa ? 'ინსტალაციის ცენტრი' : 'Setup Center'}</span>
-              </button>
-
-              {projects.length > 0 && (
-                <>
-                  <button
-                    onClick={() => onNavigate('translation')}
-                    className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
-                  >
-                    <span>{isKa ? 'თარგმანის გახსნა' : 'Open Translation'}</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                  {onOpenTestBuild && (
-                    <button
-                      onClick={onOpenTestBuild}
-                      className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg border-[var(--qg-accent)]/40 px-4 py-2.5 text-sm font-medium text-[var(--qg-accent-soft)] whitespace-nowrap shrink-0"
-                    >
-                      <Hammer className="h-4 w-4" />
-                      <span>{t('createTestBuild', lang)}</span>
-                    </button>
-                  )}
-                </>
-              )}
-              {onRunDiagnostics && (
-                <button
-                  onClick={onRunDiagnostics}
-                  className="qg-btn-ghost inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
-                >
-                  <Stethoscope className="h-4 w-4 text-[var(--qg-accent)]" />
-                  <span>{isKa ? 'სისტემის დიაგნოსტიკა' : 'Run Diagnostics'}</span>
-                </button>
-              )}
-            </div>
-
-            {!isDesktop && release && !release.available && (
-              <p className="text-[11px] text-slate-400">
-                {isKa
-                  ? 'როგორც კი Windows ბილდი გამოქვეყნდება, „Download QartuGame for Windows“ ავტომატურად გააქტიურდება.'
-                  : 'Once the real Windows GitHub Release is published, this button will automatically download QartuGame-Setup.exe.'}
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-col items-start gap-2 rounded-xl border border-[var(--qg-border)]/80 bg-[var(--qg-canvas)]/75 px-4 py-3 text-xs text-slate-300 backdrop-blur-md lg:items-end">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
-              <span>{t('zeroCostLocal', lang)}</span>
-            </div>
-            {totalStrings > 0 && (
-              <div className="flex items-center gap-2.5 text-[11px] text-slate-400">
-                <span>{isKa ? 'საერთო პროგრესი' : 'Overall progress'}</span>
-                <span className="font-mono font-semibold tabular-nums text-[var(--qg-accent-soft)]">{overallPct}%</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {activeProject.sourceLanguage.toUpperCase()} → {activeProject.targetLanguage.toUpperCase()}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{PROJECT_STATUS_LABELS[activeProject.status][lang]}</span>
+                  </div>
+                  <h1 className="font-[var(--font-display)] text-xl font-bold tracking-tight text-[var(--qg-text)]">
+                    {activeProject.name}
+                  </h1>
+                  <p className="truncate font-mono text-[11px] text-[var(--qg-text-muted)]">
+                    {activeProject.gameDir}
+                  </p>
+                </div>
               </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Languages className="h-3.5 w-3.5" />}
+                  rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+                  onClick={() => onNavigate('translation')}
+                >
+                  {isKa ? 'თარგმნის გაგრძელება' : 'Resume Translation'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onNavigate('overview')}
+                >
+                  {isKa ? 'მიმოხილვა' : 'Overview'}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="text-xs font-medium text-[var(--qg-accent-soft)]">
+                {isDesktop
+                  ? isKa
+                    ? 'QartuGame · Windows ლოკალიზაციის სტუდია'
+                    : 'QartuGame · Windows Localization Workstation'
+                  : isKa
+                    ? 'QartuGame · ლოკალური ვებ-სამუშაო სივრცე'
+                    : 'QartuGame · Local Localization Workstation'}
+              </div>
+              <h1 className="font-[var(--font-display)] text-2xl font-bold tracking-tight text-[var(--qg-text)]">
+                {t('heroTitle', lang)}
+              </h1>
+              <p className="max-w-xl text-xs leading-relaxed text-[var(--qg-text-secondary)]">
+                {t('heroSubtitle', lang)}
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <Button variant="primary" leftIcon={<FolderPlus className="h-4 w-4" />} onClick={onOpenWizard}>
+                  {t('addGame', lang)}
+                </Button>
+                {!isDesktop && release?.available && release.setupUrl && (
+                  <a
+                    href={release.setupUrl}
+                    rel="noopener noreferrer"
+                    className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--qg-border-strong)] bg-[var(--qg-elevated)] px-4 text-xs font-medium text-[var(--qg-text)] transition-colors hover:bg-[var(--qg-hover)] whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>
+                      {isKa ? 'Windows ვერსია' : 'Windows App'} {formatMb(release.setupSizeBytes)}
+                    </span>
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeProject && (
+            <div className="mt-5 space-y-2 border-t border-[var(--qg-border)] pt-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[var(--qg-text-secondary)]">
+                  {isKa ? 'აქტიური პროექტის პროგრესი' : 'Active Project Completion'}
+                </span>
+                <span className="font-mono tabular-nums font-semibold text-[var(--qg-text)]">
+                  {activePct}% · {activeProject.stats.translatedStrings.toLocaleString()}/
+                  {activeProject.stats.totalStrings.toLocaleString()}
+                </span>
+              </div>
+              <ProgressBar
+                value={activePct}
+                tone={activeProject.stats.errorStrings > 0 ? 'warning' : 'accent'}
+              />
+            </div>
+          )}
+        </Panel>
+
+        {/* Quick Actions Panel */}
+        <Panel className="flex flex-col justify-between p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold text-[var(--qg-text)]">
+              {isKa ? 'სწრაფი მოქმედებები' : 'Workstation Actions'}
+            </h2>
+            {geminiModelId && (
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                className="font-mono text-[11px] text-[var(--qg-text-muted)] hover:text-[var(--qg-accent-soft)]"
+              >
+                {geminiModelId}
+              </button>
             )}
           </div>
-        </div>
-      </section>
 
-      {/* Live Stats Strip */}
-      <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5">
-        <div className="qg-card rounded-xl p-4.5">
-          <div className="text-[11px] font-medium text-slate-400">{isKa ? 'პროექტები' : 'Projects'}</div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-white">{projects.length}</div>
-        </div>
-
-        <div className="qg-card rounded-xl p-4.5">
-          <div className="text-[11px] font-medium text-slate-400">{isKa ? 'ნათარგმნი სტრიქონები' : 'Translated Strings'}</div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[var(--qg-accent)]">
-            {translatedStrings}
-            <span className="ml-1 text-xs font-normal text-slate-500">/ {totalStrings}</span>
+          <div className="my-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onOpenWizard}
+              className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-left text-xs font-medium text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]/45"
+            >
+              <FolderPlus className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />
+              <span className="truncate">{t('addGame', lang)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (activeProject && onOpenTestBuild ? onOpenTestBuild() : onNavigate('build'))}
+              className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-left text-xs font-medium text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]/45"
+            >
+              <Hammer className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />
+              <span className="truncate">{t('createTestBuild', lang)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('tm')}
+              className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-left text-xs font-medium text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]/45"
+            >
+              <Database className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />
+              <span className="truncate">{isKa ? 'მეხსიერება (TM)' : 'Memory (TM)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (onRunDiagnostics ? onRunDiagnostics() : onNavigate('diagnostics'))}
+              className="flex items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-left text-xs font-medium text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]/45"
+            >
+              <Stethoscope className="h-3.5 w-3.5 shrink-0 text-[var(--qg-success)]" />
+              <span className="truncate">{isKa ? 'დიაგნოსტიკა' : 'Diagnostics'}</span>
+            </button>
           </div>
-        </div>
+
+          <div className="flex items-center justify-between border-t border-[var(--qg-border)] pt-3 text-[11px] text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'ყველა მონაცემი ინახება ლოკალურად' : 'All projects stored strictly locally'}</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('backups')}
+              className="font-medium text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]"
+            >
+              {isKa ? `${backups.length} ასლი` : `${backups.length} backups`}
+            </button>
+          </div>
+        </Panel>
+      </div>
+
+      {/* 4-Column Progress Visualizations */}
+      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        <Panel className="p-4 space-y-2">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'ნათარგმნი სტრიქონები' : 'Translated Strings'}</span>
+            <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">{overallPct}%</span>
+          </div>
+          <div className="font-mono text-2xl font-bold tabular-nums text-[var(--qg-text)]">
+            {translatedStrings.toLocaleString()}
+            <span className="ml-1.5 text-xs font-normal text-[var(--qg-text-muted)]">
+              / {totalStrings.toLocaleString()}
+            </span>
+          </div>
+          <ProgressBar value={overallPct} heightClass="h-1" />
+        </Panel>
 
         <button
           type="button"
           onClick={() => onNavigate('tm')}
-          className="qg-card-interactive rounded-xl p-4.5 text-left"
+          className="qg-card-interactive rounded-xl p-4 text-left space-y-2"
         >
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
-            <span>{isKa ? 'TM ჩანაწერები' : 'TM Records'}</span>
-            <Database className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+          <div className="flex items-center justify-between text-[11px] font-medium text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'თარგმანის მეხსიერება' : 'Translation Memory'}</span>
+            <Database className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
           </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[var(--qg-accent-soft)]">
-            {tmEntries.length}
-            <span className="ml-1.5 text-[11px] font-normal text-emerald-400">
-              {approvedTmCount} {isKa ? 'დამტ.' : 'appr.'}
-            </span>
+          <div className="font-mono text-2xl font-bold tabular-nums text-[var(--qg-text)]">
+            {tmEntries.length.toLocaleString()}
+          </div>
+          <div className="text-[11px] text-[var(--qg-text-secondary)] tabular-nums">
+            {approvedTmCount.toLocaleString()} {isKa ? 'დამტკიცებული ჩანაწერი' : 'approved records'}
           </div>
         </button>
 
-        <div className="qg-card rounded-xl p-4.5">
-          <div className="text-[11px] font-medium text-slate-400">{isKa ? 'ცვლადების შეცდომები' : 'Token Errors'}</div>
-          <div className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${totalErrors > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+        <button
+          type="button"
+          onClick={() => onNavigate('fonts')}
+          className="qg-card-interactive rounded-xl p-4 text-left space-y-2"
+        >
+          <div className="flex items-center justify-between text-[11px] font-medium text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'ფონტების მზადყოფნა' : 'Georgian Fonts'}</span>
+            <Type className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
+          </div>
+          <div className="font-mono text-2xl font-bold tabular-nums text-[var(--qg-text)]">
+            {replacedFonts}
+            <span className="ml-1 text-xs font-normal text-[var(--qg-text-muted)]">/ {totalFonts}</span>
+          </div>
+          <div className={`text-[11px] tabular-nums ${fontsNeedingFix > 0 ? 'text-[var(--qg-warning)]' : 'text-[var(--qg-success)]'}`}>
+            {fontsNeedingFix > 0
+              ? isKa
+                ? `${fontsNeedingFix} საჭიროებს ჩანაცვლებას`
+                : `${fontsNeedingFix} need replacement`
+              : totalFonts > 0
+                ? isKa
+                  ? 'ყველა ფონტი მზადაა'
+                  : 'All fonts ready'
+                : isKa
+                  ? 'ფონტები არ არის'
+                  : 'No fonts scanned'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('review')}
+          className="qg-card-interactive rounded-xl p-4 text-left space-y-2"
+        >
+          <div className="flex items-center justify-between text-[11px] font-medium text-[var(--qg-text-muted)]">
+            <span>{isKa ? 'ხარისხის შემოწმება' : 'QA & Validation'}</span>
+            <CheckCircle2
+              className={`h-3.5 w-3.5 ${totalErrors > 0 ? 'text-[var(--qg-error)]' : 'text-[var(--qg-success)]'}`}
+            />
+          </div>
+          <div
+            className={`font-mono text-2xl font-bold tabular-nums ${
+              totalErrors > 0 ? 'text-[var(--qg-error)]' : 'text-[var(--qg-success)]'
+            }`}
+          >
             {totalErrors}
           </div>
-        </div>
-
-        <div className="qg-card rounded-xl p-4.5 col-span-2 sm:col-span-1">
-          <div className="text-[11px] font-medium text-slate-400">{isKa ? 'ჩასანაცვლებელი ფონტები' : 'Fonts Needing Fix'}</div>
-          <div className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${fontsNeedingFix > 0 ? 'text-amber-400' : 'text-slate-200'}`}>
-            {fontsNeedingFix}
+          <div className="text-[11px] text-[var(--qg-text-secondary)]">
+            {diagnosticReport
+              ? isKa
+                ? `${diagnosticReport.passedCount}/${diagnosticReport.totalChecks} სისტ. შემოწმება`
+                : `${diagnosticReport.passedCount}/${diagnosticReport.totalChecks} checks passed`
+              : isKa
+                ? 'ცვლადების და ტექსტის შეცდომები'
+                : 'Blocking placeholder errors'}
           </div>
-        </div>
-      </section>
+        </button>
+      </div>
 
-      {/* Crash Recovery Alert + System Reliability Strip */}
+      {/* Recovery Snapshot Alert if available */}
       {recoveryPoints.length > 0 && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
-          <div className="flex items-center gap-2.5">
-            <History className="h-4 w-4 shrink-0 text-amber-400" />
-            <div>
-              <span className="font-semibold">
-                {isKa ? 'ხელმისაწვდომია ავარიული აღდგენის წერტილი:' : 'Session Recovery Snapshot Available:'}
-              </span>{' '}
-              <span className="text-amber-200/90">
-                {recoveryPoints[0].projectName} · {recoveryPoints[0].translatedCount}/{recoveryPoints[0].totalEntries}{' '}
-                {isKa ? 'სტრიქონი' : 'strings'} ({new Date(recoveryPoints[0].createdAt).toLocaleTimeString()})
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('backups')}
-            className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
-          >
-            {isKa ? 'აღდგენის ცენტრის გახსნა →' : 'Open Recovery Center →'}
-          </button>
-        </section>
+        <InlineNotice
+          tone="warning"
+          title={isKa ? 'აღდგენის წერტილი ხელმისაწვდომია' : 'Recovery Snapshot Available'}
+          action={
+            <Button size="xs" variant="secondary" onClick={() => onNavigate('backups')}>
+              {isKa ? 'აღდგენის ცენტრი' : 'Open Backups'}
+            </Button>
+          }
+        >
+          {recoveryPoints[0].projectName} · {recoveryPoints[0].translatedCount}/{recoveryPoints[0].totalEntries}{' '}
+          {isKa ? 'სტრიქონი' : 'strings'} ({new Date(recoveryPoints[0].createdAt).toLocaleTimeString()})
+        </InlineNotice>
       )}
 
-      <section className="grid gap-3.5 md:grid-cols-2">
-        <button
-          type="button"
-          onClick={() => onNavigate('backups')}
-          className="qg-card-interactive flex items-center justify-between gap-3 rounded-xl p-4 text-left"
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--qg-accent)]/25 bg-[var(--qg-accent)]/10">
-              <Archive className="h-5 w-5 text-[var(--qg-accent)]" />
-            </div>
-            <div>
-              <div className="text-xs font-semibold text-white">
-                {isKa ? 'სარეზერვო ასლები და აღდგენა' : 'Project Backups & Recovery'}
-              </div>
-              <div className="mt-0.5 text-[11px] text-slate-400">
-                {isKa
-                  ? `${backups.length} დადასტურებული ასლი · ${recoveryPoints.length} აღდგენის წერტილი`
-                  : `${backups.length} verified backup(s) · ${recoveryPoints.length} recovery point(s)`}
-              </div>
-            </div>
+      {/* Main Lower Grid: Recent Games & Recent Local Activity */}
+      <div className="grid gap-6 lg:grid-cols-[1.5fr_1fr]">
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[var(--qg-text)]">
+              {isKa ? 'ბოლო პროექტები' : 'Recent Games'}
+            </h2>
+            {projects.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('games')}
+                className="text-xs font-medium text-[var(--qg-accent-soft)] hover:underline"
+              >
+                {isKa ? 'ყველა თამაში →' : 'View Library →'}
+              </button>
+            )}
           </div>
-          <ArrowRight className="h-4 w-4 text-slate-400" />
-        </button>
 
-        <button
-          type="button"
-          onClick={() => (onRunDiagnostics ? onRunDiagnostics() : onNavigate('diagnostics'))}
-          className="qg-card-interactive flex items-center justify-between gap-3 rounded-xl p-4 text-left"
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10">
-              <Stethoscope className="h-5 w-5 text-emerald-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <span>{isKa ? 'ერთ-კლიკიანი დიაგნოსტიკა' : 'One-Click System Diagnostics'}</span>
-                {diagnosticReport && (
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-400">
-                    <CheckCircle2 className="h-3 w-3" />
-                    {diagnosticReport.passedCount}/{diagnosticReport.totalChecks}
-                  </span>
-                )}
-              </div>
-              <div className="mt-0.5 text-[11px] text-slate-400">
-                {diagnosticReport
-                  ? isKa
-                    ? `${diagnosticReport.passedCount} გავლილი · ${diagnosticReport.warningCount} გაფრთხილება · ${diagnosticReport.failedCount} შეცდომა`
-                    : `${diagnosticReport.passedCount} passed · ${diagnosticReport.warningCount} warning · ${diagnosticReport.failedCount} failed`
-                  : isKa
-                    ? 'ბაზის, დისკის, ხელსაწყოების, ფონტების და AI-ს შემოწმება'
-                    : 'Inspect DB, disk permissions, tools, fonts, and Gemini readiness'}
-              </div>
-            </div>
-          </div>
-          <ArrowRight className="h-4 w-4 text-slate-400" />
-        </button>
-      </section>
-
-      {/* Projects or Clean Empty State */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold tracking-tight text-white">
-            {isKa ? 'ჩემი პროექტები' : 'Project Library'}
-          </h2>
-          {projects.length > 0 && (
-            <button
-              onClick={() => onNavigate('games')}
-              className="text-xs font-medium text-[var(--qg-accent)] hover:text-[var(--qg-accent-soft)] hover:underline whitespace-nowrap shrink-0"
-            >
-              {isKa ? 'ყველას ნახვა' : 'View all'}
-            </button>
-          )}
-        </div>
-
-        {projects.length === 0 ? (
-          <div className="qg-card flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--qg-border)] px-6 py-16 text-center">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--qg-accent)]/25 bg-[var(--qg-accent)]/10">
-              <FolderOpen className="h-7 w-7 text-[var(--qg-accent)]" />
-            </div>
-            <h3 className="text-base font-semibold text-white">{t('emptyLibraryTitle', lang)}</h3>
-            <p className="mt-2 max-w-md text-xs leading-relaxed text-slate-400">
-              {t('emptyLibrarySubtitle', lang)}
-            </p>
-            <button
-              onClick={onOpenWizard}
-              className="qg-btn-primary mt-6 inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-xs"
-            >
-              <FolderPlus className="h-4 w-4" />
-              <span>{t('addGame', lang)}</span>
-            </button>
-          </div>
-        ) : (
-          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-            {projects.map((project) => {
-              const pct =
-                project.stats.totalStrings > 0
-                  ? Math.round((project.stats.translatedStrings / project.stats.totalStrings) * 100)
-                  : 0;
-              const isActive = project.id === activeProjectId;
-              return (
-                <div
-                  key={project.id}
-                  onClick={() => {
-                    onSelectProject(project.id);
-                    onNavigate('translation');
-                  }}
-                  className={`qg-card-interactive group flex cursor-pointer flex-col overflow-hidden rounded-2xl ${
-                    isActive ? 'ring-1 ring-[var(--qg-accent)]/55 border-[var(--qg-accent)]/55' : ''
-                  }`}
-                >
-                  <div className="relative h-44 w-full overflow-hidden bg-[var(--qg-canvas)]">
-                    <CoverImage
-                      src={project.coverUrl}
-                      alt={`${project.name} cover`}
-                      title={project.name}
-                      className="h-full w-full transition-transform duration-500 ease-out group-hover:scale-[1.05]"
-                    />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[var(--qg-rail)] via-[var(--qg-rail)]/20 to-transparent" />
-                    <button
-                      type="button"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setCoverPickerProject(project);
-                      }}
-                      title={isKa ? 'ოფიციალური ქავერის შეცვლა / ძებნა' : 'Fetch / Change Official Cover'}
-                      className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-lg border border-[var(--qg-border)]/90 bg-[var(--qg-canvas)]/85 px-2.5 py-1 text-[10px] font-medium text-slate-200 backdrop-blur-md transition-colors hover:border-[var(--qg-accent)] hover:text-[var(--qg-accent)]"
-                    >
-                      <ImageIcon className="h-3 w-3" />
-                      <span>{isKa ? 'ქავერი' : 'Cover'}</span>
-                    </button>
-                    {isActive && (
-                      <div className="absolute left-2.5 top-2.5 rounded-md border border-[var(--qg-accent)]/40 bg-[var(--qg-canvas)]/85 px-2 py-0.5 text-[10px] font-semibold text-[var(--qg-accent-soft)] backdrop-blur-md">
-                        {isKa ? 'აქტიური' : 'Active'}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-1 flex-col justify-between p-5">
-                    <div>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                        <span className="font-mono font-medium text-[var(--qg-accent)]">
-                          {project.engine} {project.engineVersion}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-600">·</span>
-                        <span>
-                          {project.sourceLanguage.toUpperCase()} → {project.targetLanguage.toUpperCase()}
-                        </span>
-                      </div>
-                      <h3 className="mt-1.5 text-base font-semibold text-white group-hover:text-[var(--qg-accent-soft)] transition-colors">
-                        {project.name}
-                      </h3>
-                      <p className="mt-1 text-xs text-slate-400">
-                        {PROJECT_STATUS_LABELS[project.status][lang]}
-                        {project.antiCheatDetected && ` · ${project.antiCheatName}`}
-                        {project.encryptionDetected && !project.aesKeyConfigured
-                          ? isKa ? ' · დაშიფრულია (AES)' : ' · Encrypted (AES)'
-                          : ''}
-                      </p>
-                    </div>
-
-                    <div className="mt-5 space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-400">{isKa ? 'პროგრესი' : 'Progress'}</span>
-                        <span className="font-mono tabular-nums text-slate-200">
-                          {pct}% · {project.stats.translatedStrings}/{project.stats.totalStrings}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--qg-elevated)]">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-[var(--qg-accent)] to-[var(--qg-accent-hover)] transition-all duration-300"
-                          style={{ width: `${pct}%` }}
+          {projects.length === 0 ? (
+            <EmptyState
+              icon={<FolderOpen className="h-6 w-6" />}
+              title={t('emptyLibraryTitle', lang)}
+              description={t('emptyLibrarySubtitle', lang)}
+              action={
+                <Button variant="primary" leftIcon={<FolderPlus className="h-4 w-4" />} onClick={onOpenWizard}>
+                  {t('addGame', lang)}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {projects.slice(0, 6).map((project) => {
+                const pct =
+                  project.stats.totalStrings > 0
+                    ? Math.round((project.stats.translatedStrings / project.stats.totalStrings) * 100)
+                    : 0;
+                const isActive = project.id === activeProject?.id;
+                return (
+                  <Panel
+                    key={project.id}
+                    className={`flex flex-col justify-between overflow-hidden transition-colors hover:border-[var(--qg-accent)]/45 ${
+                      isActive ? 'border-[var(--qg-accent)]/45' : ''
+                    }`}
+                  >
+                    <div className="flex gap-3.5 p-4">
+                      <div className="group relative h-24 w-18 shrink-0 overflow-hidden rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
+                        <CoverImage
+                          src={project.coverUrl}
+                          alt={project.name}
+                          title={project.name}
+                          className="h-full w-full"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setCoverPickerProject(project)}
+                          title={isKa ? 'ქავერის შეცვლა' : 'Change Cover'}
+                          className="absolute inset-x-1 bottom-1 flex items-center justify-center rounded bg-black/75 py-0.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100"
+                        >
+                          <ImageIcon className="h-3 w-3" />
+                        </button>
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-mono text-[var(--qg-text-muted)]">
+                          <span className="text-[var(--qg-accent-soft)]">{project.engine}</span>
+                          <span>·</span>
+                          <span>
+                            {project.sourceLanguage.toUpperCase()}→{project.targetLanguage.toUpperCase()}
+                          </span>
+                          {isActive && (
+                            <>
+                              <span>·</span>
+                              <span className="text-[var(--qg-success)]">{isKa ? 'აქტიური' : 'Active'}</span>
+                            </>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectProject(project.id);
+                            onNavigate('overview');
+                          }}
+                          className="block w-full truncate text-left text-sm font-semibold text-[var(--qg-text)] hover:text-[var(--qg-accent-soft)]"
+                        >
+                          {project.name}
+                        </button>
+
+                        <div className="text-[11px] text-[var(--qg-text-secondary)]">
+                          {PROJECT_STATUS_LABELS[project.status][lang]}
+                          {project.antiCheatDetected && (
+                            <span className="ml-1.5 inline-flex items-center gap-1 text-[var(--qg-warning)]">
+                              <ShieldAlert className="h-3 w-3" />
+                              {project.antiCheatName}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+
+                    <div className="border-t border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-[var(--qg-text-secondary)]">
+                        <span>
+                          {project.stats.translatedStrings}/{project.stats.totalStrings}
+                        </span>
+                        <span>{pct}%</span>
+                      </div>
+                      <ProgressBar value={pct} heightClass="h-1" />
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          className="flex-1"
+                          onClick={() => {
+                            onSelectProject(project.id);
+                            onNavigate('translation');
+                          }}
+                        >
+                          {isKa ? 'თარგმნა' : 'Translate'}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => {
+                            onSelectProject(project.id);
+                            onNavigate('overview');
+                          }}
+                        >
+                          {isKa ? 'მიმოხილვა' : 'Overview'}
+                        </Button>
+                      </div>
+                    </div>
+                  </Panel>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Recent Local Activity */}
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-[var(--qg-text)]">
+            {isKa ? 'ბოლო ლოკალური აქტივობა' : 'Recent Activity'}
+          </h2>
+          <Panel className="overflow-hidden">
+            {recentActivity.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[var(--qg-text-muted)]">
+                {isKa
+                  ? 'ბილდები, სარეზერვო ასლები და დიაგნოსტიკის შედეგები გამოჩნდება აქ.'
+                  : 'Builds, verified backups, recovery snapshots, and diagnostics will appear here.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--qg-border)]">
+                {recentActivity.map((item) => {
+                  const Icon =
+                    item.kind === 'build'
+                      ? PackageCheck
+                      : item.kind === 'backup'
+                        ? Archive
+                        : item.kind === 'recovery'
+                          ? History
+                          : Stethoscope;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onNavigate(item.nav)}
+                      className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--qg-elevated)]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-accent-soft)]">
+                          <Icon className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-[var(--qg-text)]">{item.title}</div>
+                          <div className="truncate font-mono text-[11px] text-[var(--qg-text-muted)]">{item.detail}</div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                        {new Date(item.timestamp).toLocaleDateString()}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+        </section>
+      </div>
 
       <ArtworkPickerModal
         open={Boolean(coverPickerProject)}

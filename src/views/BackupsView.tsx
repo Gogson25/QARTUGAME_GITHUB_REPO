@@ -17,6 +17,15 @@ import type {
   ProjectBackupRecord,
   RecoveryPoint,
 } from '../shared/types';
+import {
+  Button,
+  IconButton,
+  InlineNotice,
+  PageHeader,
+  Panel,
+  Select,
+  StatusText,
+} from '../components/ui/Primitives';
 
 interface BackupsViewProps {
   lang: InterfaceLang;
@@ -163,8 +172,12 @@ export function BackupsView({
       setMsg({
         ok: Boolean(pt),
         text: pt
-          ? isKa ? 'აღდგენის წერტილი შენახულია.' : 'Recovery point saved cleanly.'
-          : isKa ? 'აღდგენის წერტილის შენახვა ვერ მოხერხდა.' : 'Could not save recovery point.',
+          ? isKa
+            ? 'აღდგენის წერტილი შენახულია.'
+            : 'Recovery point saved cleanly.'
+          : isKa
+            ? 'აღდგენის წერტილის შენახვა ვერ მოხერხდა.'
+            : 'Could not save recovery point.',
       });
     } finally {
       setBusy(false);
@@ -180,7 +193,9 @@ export function BackupsView({
       setMsg({
         ok: res.ok,
         text: res.ok
-          ? isKa ? 'აღდგენის წერტილი დაბრუნებულია სამუშაო სივრცეში.' : 'Recovery point restored to active workspace.'
+          ? isKa
+            ? 'აღდგენის წერტილი დაბრუნებულია სამუშაო სივრცეში.'
+            : 'Recovery point restored to active workspace.'
           : res.error || 'Recovery restore failed.',
       });
     } finally {
@@ -193,62 +208,50 @@ export function BackupsView({
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 p-6 lg:p-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-[var(--qg-text)]">
-            {isKa ? 'სარეზერვო ასლები და აღდგენის ცენტრი' : 'Project Backups & Recovery Center'}
-          </h1>
-          <p className="mt-1 text-xs text-[var(--qg-text-muted)]">
-            {project
-              ? `${project.name} · ${isKa ? 'ავტომატური დაცვა რისკიანი ოპერაციების წინ' : 'Automatic snapshots before risky operations & SHA-256 verification'}`
-              : isKa ? 'აირჩიეთ პროექტი სარეზერვო ასლების მართვისთვის' : 'Select a project to manage backups and recovery points'}
-          </p>
-        </div>
-        {project && (
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => void handleSaveRecovery()}
-              disabled={busy}
-              className="qg-btn-ghost inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
-            >
-              <History className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
-              <span>{isKa ? 'აღდგენის წერტილი' : 'Save Recovery Point'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleManualBackup()}
-              disabled={busy}
-              className="qg-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{isKa ? 'სარეზერვო ასლის შექმნა' : 'Create Project Backup'}</span>
-            </button>
-          </div>
-        )}
-      </div>
+      <PageHeader
+        title={isKa ? 'სარეზერვო ასლები და აღდგენის ცენტრი' : 'Project Backups & Recovery Center'}
+        subtitle={
+          project
+            ? `${project.name} · ${isKa ? 'ავტომატური დაცვა რისკიანი ოპერაციების წინ' : 'Automatic snapshots before risky operations & SHA-256 verification'}`
+            : isKa
+              ? 'აირჩიეთ პროექტი სარეზერვო ასლების მართვისთვის'
+              : 'Select a project to manage backups and recovery points'
+        }
+        actions={
+          project ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<History className="h-3.5 w-3.5" />}
+                onClick={() => void handleSaveRecovery()}
+                disabled={busy}
+              >
+                {isKa ? 'აღდგენის წერტილი' : 'Save Recovery Point'}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Plus className="h-3.5 w-3.5" />}
+                onClick={() => void handleManualBackup()}
+                disabled={busy}
+              >
+                {isKa ? 'სარეზერვო ასლის შექმნა' : 'Create Project Backup'}
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
 
-      {msg && (
-        <div
-          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs ${
-            msg.ok
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-              : 'border-red-500/40 bg-red-500/10 text-red-200'
-          }`}
-        >
-          {msg.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertTriangle className="h-4 w-4 shrink-0" />}
-          <span>{msg.text}</span>
-        </div>
-      )}
+      {msg && <InlineNotice tone={msg.ok ? 'success' : 'error'}>{msg.text}</InlineNotice>}
 
-      {/* Automatic Backup Policy */}
-      <section className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
-        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--qg-text)]">
+      <Panel className="p-5">
+        <div className="mb-3.5 flex items-center gap-2 text-sm font-semibold text-[var(--qg-text)]">
           <ShieldCheck className="h-4 w-4 text-[var(--qg-accent-soft)]" />
           <span>{isKa ? 'ავტომატური დაცვის პოლიტიკა' : 'Automatic Backup Policy'}</span>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-xs">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-xs text-[var(--qg-text)]">
             <input
               type="checkbox"
               checked={backupCfg.autoBackupEnabled}
@@ -257,7 +260,7 @@ export function BackupsView({
             />
             <span>{isKa ? 'ავტომატური პერიოდული ასლი' : 'Periodic Auto-Backups'}</span>
           </label>
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-xs">
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-xs text-[var(--qg-text)]">
             <input
               type="checkbox"
               checked={backupCfg.backupBeforeRiskOps}
@@ -266,43 +269,42 @@ export function BackupsView({
             />
             <span>{isKa ? 'ასლი რისკიან ოპერაციამდე' : 'Pre-Patch / Batch Snapshot'}</span>
           </label>
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2 text-xs">
-            <div className="text-[10px] text-[var(--qg-text-muted)]">{isKa ? 'ინტერვალი (წთ)' : 'Interval (min)'}</div>
-            <select
+          <div className="space-y-1">
+            <div className="text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'ინტერვალი (წთ)' : 'Interval (min)'}</div>
+            <Select
               value={backupCfg.autoBackupIntervalMinutes}
               onChange={(e) => updateBackupCfg({ autoBackupIntervalMinutes: Number(e.target.value) })}
-              className="mt-0.5 w-full bg-transparent text-xs font-medium text-[var(--qg-text)] focus:outline-none"
+              className="w-full"
             >
               <option value={5}>5 min</option>
               <option value={15}>15 min</option>
               <option value={30}>30 min</option>
               <option value={60}>60 min</option>
-            </select>
+            </Select>
           </div>
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2 text-xs">
-            <div className="text-[10px] text-[var(--qg-text-muted)]">{isKa ? 'შენახვის ლიმიტი' : 'Max Backups Retained'}</div>
-            <select
+          <div className="space-y-1">
+            <div className="text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'შენახვის ლიმიტი' : 'Max Backups Retained'}</div>
+            <Select
               value={backupCfg.maxBackupsPerProject}
               onChange={(e) => updateBackupCfg({ maxBackupsPerProject: Number(e.target.value) })}
-              className="mt-0.5 w-full bg-transparent text-xs font-medium text-[var(--qg-text)] focus:outline-none"
+              className="w-full"
             >
               <option value={5}>5 backups</option>
               <option value={10}>10 backups</option>
               <option value={20}>20 backups</option>
               <option value={50}>50 backups</option>
-            </select>
+            </Select>
           </div>
         </div>
-      </section>
+      </Panel>
 
-      {/* Recovery Points */}
-      <section className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+      <Panel className="space-y-3 p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--qg-text)]">
             <History className="h-4 w-4 text-[var(--qg-accent-soft)]" />
             <span>{isKa ? 'ავარიული აღდგენის წერტილები (Recovery Center)' : 'Crash Recovery Center'}</span>
           </div>
-          <span className="font-mono text-xs text-[var(--qg-text-muted)]">{projectRecovery.length}</span>
+          <span className="font-mono text-xs text-[var(--qg-text-muted)] tabular-nums">{projectRecovery.length}</span>
         </div>
 
         {projectRecovery.length === 0 ? (
@@ -315,63 +317,61 @@ export function BackupsView({
           <div className="divide-y divide-[var(--qg-border)] rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
             {projectRecovery.map((rp) => (
               <div key={rp.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-[var(--qg-text)]">{rp.projectName}</span>
-                    <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--qg-accent-soft)]">
-                      {rp.trigger}
-                    </span>
+                    <span className="font-semibold text-[var(--qg-text)]">{rp.projectName}</span>
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <span className="font-mono text-[11px] uppercase text-[var(--qg-accent-soft)]">{rp.trigger}</span>
                     {rp.workflowStage && (
-                      <span className="rounded border border-[var(--qg-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--qg-text-muted)]">
-                        {rp.workflowStage.toUpperCase()}
-                      </span>
+                      <>
+                        <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                        <span className="font-mono text-[11px] text-[var(--qg-text-muted)]">
+                          {rp.workflowStage.toUpperCase()}
+                        </span>
+                      </>
                     )}
-                    <span className="text-[var(--qg-text-muted)]">
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <span className="font-mono text-[11px] text-[var(--qg-text-muted)] tabular-nums">
                       {new Date(rp.createdAt).toLocaleString()}
                     </span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--qg-text-secondary)]">
-                    {rp.summary} · {rp.translatedCount}/{rp.totalEntries} {isKa ? 'ნათარგმნი' : 'translated'}
+                  <div className="text-[11px] text-[var(--qg-text-secondary)]">
+                    {rp.summary} ·{' '}
+                    <span className="font-mono tabular-nums">
+                      {rp.translatedCount}/{rp.totalEntries}
+                    </span>{' '}
+                    {isKa ? 'ნათარგმნი' : 'translated'}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {confirmRestoreRecoveryId === rp.id ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => void handleConfirmRestoreRecovery(rp.id)}
-                        className="rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-[#101119]"
-                      >
+                      <Button variant="primary" size="xs" onClick={() => void handleConfirmRestoreRecovery(rp.id)}>
                         {isKa ? 'დადასტურება' : 'Confirm'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRestoreRecoveryId(null)}
-                        className="qg-btn-ghost rounded px-2.5 py-1 text-[11px]"
-                      >
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={() => setConfirmRestoreRecoveryId(null)}>
                         {isKa ? 'გაუქმება' : 'Cancel'}
-                      </button>
+                      </Button>
                     </>
                   ) : (
                     <>
-                      <button
-                        type="button"
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        leftIcon={<RotateCcw className="h-3 w-3" />}
                         onClick={() => setConfirmRestoreRecoveryId(rp.id)}
                         disabled={busy}
-                        className="qg-btn-ghost inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] text-[var(--qg-accent-soft)]"
                       >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>{isKa ? 'აღდგენა' : 'Restore'}</span>
-                      </button>
-                      <button
-                        type="button"
+                        {isKa ? 'აღდგენა' : 'Restore'}
+                      </Button>
+                      <IconButton
+                        size="xs"
                         onClick={() => void onDeleteRecovery(rp.id)}
                         disabled={busy}
-                        className="rounded-md p-1.5 text-[var(--qg-text-muted)] hover:bg-red-500/15 hover:text-red-300"
                         title={isKa ? 'წაშლა' : 'Discard'}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--qg-error)]" />
+                      </IconButton>
                     </>
                   )}
                 </div>
@@ -379,16 +379,15 @@ export function BackupsView({
             ))}
           </div>
         )}
-      </section>
+      </Panel>
 
-      {/* Full Verified Backups List */}
-      <section className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+      <Panel className="space-y-3 p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--qg-text)]">
             <Archive className="h-4 w-4 text-[var(--qg-accent-soft)]" />
             <span>{isKa ? 'პროექტის სრული სარეზერვო ასლები' : 'Verified Project Backups'}</span>
           </div>
-          <span className="font-mono text-xs text-[var(--qg-text-muted)]">{projectBackups.length}</span>
+          <span className="font-mono text-xs text-[var(--qg-text-muted)] tabular-nums">{projectBackups.length}</span>
         </div>
 
         {projectBackups.length === 0 ? (
@@ -401,27 +400,26 @@ export function BackupsView({
           <div className="divide-y divide-[var(--qg-border)] rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
             {projectBackups.map((b) => (
               <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[var(--qg-text)]">{b.projectName}</span>
-                    <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 font-mono text-[10px]">
-                      {b.trigger}
-                    </span>
-                    <span
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                        b.integrityVerified
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                      }`}
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <span className="font-mono text-[11px] uppercase text-[var(--qg-text-secondary)]">{b.trigger}</span>
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <StatusText
+                      tone={b.integrityVerified ? 'success' : 'warning'}
+                      icon={b.integrityVerified ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
                     >
                       {b.integrityVerified ? 'SHA-256 OK' : 'Unverified'}
+                    </StatusText>
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <span className="font-mono text-[11px] text-[var(--qg-text-muted)]">{b.contentHash.slice(0, 10)}</span>
+                    <span aria-hidden="true" className="text-[var(--qg-text-muted)]">·</span>
+                    <span className="font-mono text-[11px] text-[var(--qg-text-muted)] tabular-nums">
+                      {new Date(b.createdAt).toLocaleString()}
                     </span>
-                    <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">
-                      {b.contentHash.slice(0, 10)}
-                    </span>
-                    <span className="text-[var(--qg-text-muted)]">{new Date(b.createdAt).toLocaleString()}</span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--qg-text-muted)]">
+                  <div className="text-[11px] text-[var(--qg-text-secondary)] tabular-nums">
                     {b.translatedCount}/{b.entryCount} {isKa ? 'ნათარგმნი' : 'translated'} ·{' '}
                     {(b.sizeBytes / 1024).toFixed(1)} KB
                     {b.notes ? ` · ${b.notes}` : ''}
@@ -430,49 +428,35 @@ export function BackupsView({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {confirmRestoreBackupId === b.id ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => void handleConfirmRestoreBackup(b.id)}
-                        className="rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-[#101119]"
-                      >
+                      <Button variant="primary" size="xs" onClick={() => void handleConfirmRestoreBackup(b.id)}>
                         {isKa ? 'აღდგენის დადასტურება' : 'Confirm Restore'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRestoreBackupId(null)}
-                        className="qg-btn-ghost rounded px-2.5 py-1 text-[11px]"
-                      >
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={() => setConfirmRestoreBackupId(null)}>
                         {isKa ? 'გაუქმება' : 'Cancel'}
-                      </button>
+                      </Button>
                     </>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => void handleValidate(b.id)}
-                        disabled={busy}
-                        className="qg-btn-ghost rounded-md px-2.5 py-1 text-[11px]"
-                      >
+                      <Button variant="secondary" size="xs" onClick={() => void handleValidate(b.id)} disabled={busy}>
                         {isKa ? 'შემოწმება' : 'Verify'}
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        leftIcon={<RotateCcw className="h-3 w-3" />}
                         onClick={() => setConfirmRestoreBackupId(b.id)}
                         disabled={busy}
-                        className="qg-btn-ghost inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] text-[var(--qg-accent-soft)]"
                       >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>{isKa ? 'აღდგენა' : 'Restore'}</span>
-                      </button>
-                      <button
-                        type="button"
+                        {isKa ? 'აღდგენა' : 'Restore'}
+                      </Button>
+                      <IconButton
+                        size="xs"
                         onClick={() => void handleDelete(b.id)}
                         disabled={busy}
-                        className="rounded-md p-1.5 text-[var(--qg-text-muted)] hover:bg-red-500/15 hover:text-red-300"
                         title={isKa ? 'წაშლა' : 'Delete backup'}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--qg-error)]" />
+                      </IconButton>
                     </>
                   )}
                 </div>
@@ -480,7 +464,7 @@ export function BackupsView({
             ))}
           </div>
         )}
-      </section>
+      </Panel>
     </div>
   );
 }

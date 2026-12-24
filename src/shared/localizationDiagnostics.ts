@@ -540,6 +540,7 @@ export function diagnoseLocalizationActivation(params: {
   runtimeLogHints?: string[];
   cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
+  extraIniHints?: string[];
 }): LocalizationActivationReport {
   const targetCulture = (params.targetCulture || 'ka').trim() || 'ka';
   const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_all';
@@ -571,9 +572,14 @@ export function diagnoseLocalizationActivation(params: {
 
   const issuesKa: string[] = [];
   const issuesEn: string[] = [];
-  const iniConfigHints = [
-    `[Internationalization]\n+LocalizationPaths=../../../${projectRoot}/Content/Localization/${targetName}`,
-  ];
+  const iniConfigHints = Array.from(
+    new Set(
+      [
+        `[Internationalization]\n+LocalizationPaths=../../../${projectRoot}/Content/Localization/${targetName}`,
+        ...(params.extraIniHints ?? []).map((h) => h.trim()).filter(Boolean),
+      ],
+    ),
+  );
 
   const culturePathValid =
     stagedLocresPaths.length > 0 &&

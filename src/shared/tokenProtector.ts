@@ -196,8 +196,62 @@ export function validateTokenPreservation(source: string, target: string): Token
     });
   }
 
+  // ICU plural / select / selectordinal validation: headers like `{count, plural,` must survive unchanged
+  const icuHeaders = (str: string): string[] => {
+    const out: string[] = [];
+    const re = /\{([a-zA-Z0-9_]+)\s*,\s*(plural|select|selectordinal)\s*,/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(str)) !== null) {
+      out.push(`{${m[1]}, ${m[2].toLowerCase()},`);
+    }
+    return out;
+  };
+  const srcIcu = icuHeaders(source);
+  if (srcIcu.length > 0) {
+    const dstIcu = icuHeaders(target);
+    const missingIcu = srcIcu.filter((h) => !dstIcu.includes(h));
+    if (missingIcu.length > 0) {
+      issues.push({
+        code: 'missing_token',
+        severity: 'error',
+        messageKa: `დაკარგულია ICU plural/select კონსტრუქცია: ${missingIcu.join(', ')}`,
+        messageEn: `Missing ICU plural/select construct: ${missingIcu.join(', ')}`,
+        detail: missingIcu.join(', '),
+      });
+    }
+    const braceBalance = (str: string) => {
+      let depth = 0;
+      for (const ch of str) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') depth -= 1;
+      }
+      return depth;
+    };
+    if (braceBalance(source) === 0 && braceBalance(target) !== 0) {
+      issues.push({
+        code: 'broken_markup',
+        severity: 'error',
+        messageKa: 'ICU plural/select ფიგურული ფრჩხილები არ არის დაბალანსებული.',
+        messageEn: 'ICU plural/select curly braces are unbalanced.',
+      });
+    }
+  }
+
+  // Check actual newline count parity (in addition to literal \n escape tokens checked above)
+  const srcRealNewlines = (source.match(/\r?\n/g) ?? []).length;
+  const dstRealNewlines = (target.match(/\r?\n/g) ?? []).length;
+  if (srcRealNewlines !== dstRealNewlines) {
+    issues.push({
+      code: 'altered_token',
+      severity: 'warning',
+      messageKa: `ხაზის გადატანების რაოდენობა შეიცვალა (${srcRealNewlines} → ${dstRealNewlines}).`,
+      messageEn: `Line break count changed (${srcRealNewlines} → ${dstRealNewlines}).`,
+      detail: `${srcRealNewlines} -> ${dstRealNewlines}`,
+    });
+  }
+
   return {
-    valid: issues.length === 0,
+    valid: !issues.some((i) => i.severity === 'error'),
     sourceTokens,
     targetTokens,
     missing,

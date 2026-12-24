@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
 import type { InterfaceLang, UpdaterState } from '../shared/types';
 import { formatUpdateBytes, formatUpdateSpeed } from '../shared/updaterUtils';
+import { Button, InlineNotice, ProgressBar } from './ui/Primitives';
 
 interface UpdateToastBannerProps {
   lang: InterfaceLang;
@@ -51,7 +52,7 @@ export function UpdateToastBanner({
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-40 w-[min(420px,calc(100vw-2rem))] rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]/95 p-3.5 shadow-2xl backdrop-blur-md"
+      className="qg-slide-up fixed bottom-4 right-4 z-40 w-[min(420px,calc(100vw-2rem))] rounded-xl border border-[var(--qg-border-strong)] bg-[var(--qg-elevated)] p-3.5 shadow-[var(--qg-shadow-elevated)]"
       role="status"
       aria-live="polite"
     >
@@ -60,8 +61,8 @@ export function UpdateToastBanner({
           <div
             className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
               state.stage === 'downloaded'
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                : 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/15 text-[var(--qg-accent)]'
+                ? 'border-[var(--qg-success)]/35 bg-[var(--qg-success)]/12 text-[var(--qg-success)]'
+                : 'border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
             }`}
           >
             {state.stage === 'downloaded' ? (
@@ -73,7 +74,7 @@ export function UpdateToastBanner({
             )}
           </div>
           <div className="min-w-0">
-            <div className="truncate text-xs font-semibold text-white">
+            <div className="truncate text-xs font-semibold text-[var(--qg-text)]">
               {state.stage === 'downloaded'
                 ? isKa
                   ? `განახლება v${release?.version ?? ''} მზადაა`
@@ -90,7 +91,7 @@ export function UpdateToastBanner({
                       ? `ხელმისაწვდომია QartuGame v${release?.version ?? ''}`
                       : `QartuGame v${release?.version ?? ''} available`}
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-400">
+            <p className="mt-0.5 text-[11px] text-[var(--qg-text-muted)]">
               {state.stage === 'downloading' ? (
                 <span className="font-mono tabular-nums">
                   {formatUpdateBytes(state.progress?.transferred)}
@@ -110,7 +111,7 @@ export function UpdateToastBanner({
         <button
           type="button"
           onClick={onLater}
-          className="rounded-md p-1 text-slate-500 transition-colors hover:bg-white/5 hover:text-slate-200"
+          className="rounded-md p-1 text-[var(--qg-text-muted)] transition-colors hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]"
           aria-label={isKa ? 'მოგვიანებით' : 'Later'}
         >
           <X className="h-3.5 w-3.5" />
@@ -118,23 +119,17 @@ export function UpdateToastBanner({
       </div>
 
       {state.stage === 'downloading' && (
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-          <div
-            className="h-full rounded-full bg-[var(--qg-accent)] transition-all duration-150"
-            style={{ width: `${percent}%` }}
-          />
+        <div className="mt-2.5">
+          <ProgressBar value={percent} />
         </div>
       )}
 
       {confirmUnsaved && unsavedCount > 0 && (
-        <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-          <span>
-            {isKa
-              ? `${unsavedCount} შეუნახავი ცვლილება ავტომატურად შეინახება გადატვირთვამდე. გავაგრძელოთ?`
-              : `${unsavedCount} unsaved change(s) will be flushed before restarting. Continue?`}
-          </span>
-        </div>
+        <InlineNotice tone="warning" className="mt-2.5 px-3 py-2 text-[11px]">
+          {isKa
+            ? `${unsavedCount} შეუნახავი ცვლილება ავტომატურად შეინახება გადატვირთვამდე. გავაგრძელოთ?`
+            : `${unsavedCount} unsaved change(s) will be flushed before restarting. Continue?`}
+        </InlineNotice>
       )}
 
       {state.stage !== 'downloading' && state.stage !== 'verifying' && (
@@ -143,53 +138,49 @@ export function UpdateToastBanner({
             <button
               type="button"
               onClick={() => onSkipVersion(release.version)}
-              className="mr-auto text-[11px] text-slate-400 transition-colors hover:text-slate-200"
+              className="mr-auto text-[11px] text-[var(--qg-text-muted)] transition-colors hover:text-[var(--qg-text)]"
             >
               {isKa ? 'გამოტოვება' : 'Skip'}
             </button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={() => {
               setConfirmUnsaved(false);
               onLater();
             }}
-            className="rounded-lg border border-[var(--qg-border)] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/5"
           >
             {isKa ? 'მოგვიანებით' : 'Update later'}
-          </button>
+          </Button>
 
           {state.stage === 'downloaded' && (
-            <button
-              type="button"
-              onClick={handleRestartClick}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-500"
-            >
+            <Button variant="primary" size="xs" onClick={handleRestartClick}>
               {confirmUnsaved
-                ? isKa ? 'დიახ, გადატვირთვა' : 'Save & restart'
-                : isKa ? 'გადატვირთვა ახლავე' : 'Restart now'}
-            </button>
+                ? isKa
+                  ? 'დიახ, გადატვირთვა'
+                  : 'Save & restart'
+                : isKa
+                  ? 'გადატვირთვა ახლავე'
+                  : 'Restart now'}
+            </Button>
           )}
 
           {state.stage === 'available' && state.supportsAutoInstall && (
-            <button
-              type="button"
-              onClick={onDownload}
-              className="rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
-            >
+            <Button variant="primary" size="xs" onClick={onDownload}>
               {isKa ? 'ჩამოტვირთვა' : 'Download'}
-            </button>
+            </Button>
           )}
 
           {state.stage === 'available' && !state.supportsAutoInstall && (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="xs"
+              leftIcon={<ExternalLink className="h-3 w-3" />}
               onClick={() => onOpenReleasePage(release?.releaseUrl)}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--qg-accent)] px-3 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
             >
-              <ExternalLink className="h-3 w-3" />
               {isKa ? 'გახსნა' : 'Open release'}
-            </button>
+            </Button>
           )}
         </div>
       )}

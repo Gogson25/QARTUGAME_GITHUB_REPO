@@ -21,6 +21,7 @@ import {
   QARTUGAME_RELEASES_HTML_URL,
 } from '../shared/updaterUtils';
 import { QartuLogo } from '../components/QartuLogo';
+import { Button, InlineNotice, Panel, ProgressBar, Select, StatusText } from '../components/ui/Primitives';
 
 interface AboutViewProps {
   lang: InterfaceLang;
@@ -117,130 +118,143 @@ export function AboutView({
 
   return (
     <div className="mx-auto max-w-[820px] space-y-6 p-6 lg:p-10">
-      <div className="flex flex-col items-center rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] px-8 py-12 text-center">
+      <Panel className="flex flex-col items-center px-8 py-11 text-center">
         <QartuLogo size={72} />
-        <h1 className="mt-5 font-[var(--font-display)] text-3xl font-bold tracking-tight text-white">
+        <h1 className="mt-5 font-[var(--font-display)] text-3xl font-bold tracking-tight text-[var(--qg-text)]">
           QartuGame
         </h1>
-        <p className="mt-3 text-base font-semibold text-[var(--qg-accent)]">
+        <p className="mt-3 text-base font-semibold text-[var(--qg-accent-soft)]">
           Created by Gogson25 — Goga Otarashvili
         </p>
-        <p className="mt-1.5 text-sm font-medium text-slate-200">
+        <p className="mt-1.5 text-sm font-medium text-[var(--qg-text-secondary)]">
           Founder &amp; Developer: Gogson25 (გოგა ოთარაშვილი)
         </p>
-        <p className="mt-4 max-w-lg text-xs leading-relaxed text-slate-400">
+        <p className="mt-4 max-w-lg text-xs leading-relaxed text-[var(--qg-text-muted)]">
           {isKa
             ? 'პერსონალური Windows დესკტოპ სტუდია Unreal Engine 4 და 5 თამაშების ქართულად სრული, ბუნებრივი ლოკალიზაციისთვის Google Gemini-ს მხარდაჭერით (Ollama — სურვილისამებრ, ოფლაინ რეჟიმისთვის).'
             : 'Personal Windows desktop studio for natural Georgian localization of Unreal Engine 4 & 5 games, powered by Google Gemini with optional local Ollama support.'}
         </p>
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-400">
-          <span className="font-mono text-slate-300 tabular-nums">Version {currentVersion}</span>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--qg-text-muted)]">
+          <span className="font-mono text-[var(--qg-text-secondary)] tabular-nums">Version {currentVersion}</span>
           <span aria-hidden="true">·</span>
           <span>Windows 10 / 11 (x64)</span>
           <span aria-hidden="true">·</span>
-          <span>{edition === 'portable' ? 'Portable Edition' : edition === 'nsis' ? 'Installer Edition' : edition === 'browser' ? 'Browser Preview' : 'Dev Build'}</span>
+          <span>
+            {edition === 'portable'
+              ? 'Portable Edition'
+              : edition === 'nsis'
+                ? 'Installer Edition'
+                : edition === 'browser'
+                  ? 'Browser Preview'
+                  : 'Dev Build'}
+          </span>
         </div>
-      </div>
+      </Panel>
 
-      {/* Automatic Application Update Center */}
-      <section className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6 space-y-5">
+      <Panel className="space-y-5 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-white">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-[var(--qg-text)]">
               {isKa ? 'აპლიკაციის განახლებები' : 'Application Updates'}
             </h2>
-            <p className="mt-1 text-xs text-slate-400">
+            <p className="mt-1 text-xs text-[var(--qg-text-muted)]">
               {isKa
                 ? `ოფიციალური წყარო: GitHub Releases (${QARTUGAME_GITHUB_REPO_SLUG}). ეს ანახლებს თავად QartuGame-ს და არა თამაშის პატჩს.`
                 : `Official source: GitHub Releases (${QARTUGAME_GITHUB_REPO_SLUG}). Updates QartuGame itself, not game translation patches.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${updaterState?.checkInProgress ? 'animate-spin' : ''}`} />}
               onClick={onCheckUpdates}
-              disabled={updaterState?.checkInProgress || stage === 'downloading' || stage === 'installing' || stage === 'restarting'}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-50"
+              disabled={
+                updaterState?.checkInProgress ||
+                stage === 'downloading' ||
+                stage === 'installing' ||
+                stage === 'restarting'
+              }
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${updaterState?.checkInProgress ? 'animate-spin' : ''}`} />
               {isKa ? 'განახლებების შემოწმება' : 'Check for Updates'}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
               onClick={() => onOpenReleasePage?.(latestRelease?.releaseUrl || QARTUGAME_RELEASES_HTML_URL)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-border)] px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-white/5 hover:text-white"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
               {isKa ? 'რელიზები' : 'Releases'}
-            </button>
+            </Button>
           </div>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] p-3.5">
-            <div className="text-[11px] text-slate-400">
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5">
+            <div className="text-[11px] text-[var(--qg-text-muted)]">
               {isKa ? 'დაყენებული ვერსია' : 'Installed Version'}
             </div>
-            <div className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
+            <div className="mt-1 font-mono text-sm font-semibold text-[var(--qg-text)] tabular-nums">
               v{currentVersion}
             </div>
           </div>
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] p-3.5">
-            <div className="text-[11px] text-slate-400">
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5">
+            <div className="text-[11px] text-[var(--qg-text-muted)]">
               {isKa ? 'ბოლო ხელმისაწვდომი' : 'Latest Available'}
             </div>
-            <div className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
-              {latestRelease ? `v${latestRelease.version}` : '—'}
+            <div className="mt-1 flex items-center gap-2 font-mono text-sm font-semibold text-[var(--qg-text)] tabular-nums">
+              <span>{latestRelease ? `v${latestRelease.version}` : '—'}</span>
               {latestRelease && latestRelease.channel !== 'stable' ? (
-                <span className="ml-2 text-[10px] font-sans font-medium uppercase text-amber-300">
+                <StatusText tone="warning" className="font-sans text-[10px] uppercase">
                   {latestRelease.channel}
-                </span>
+                </StatusText>
               ) : null}
             </div>
           </div>
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] p-3.5">
-            <div className="text-[11px] text-slate-400">
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5">
+            <div className="text-[11px] text-[var(--qg-text-muted)]">
               {isKa ? 'ბოლო შემოწმება' : 'Last Check'}
             </div>
-            <div className="mt-1 text-xs font-medium text-slate-200 tabular-nums">
+            <div className="mt-1 text-xs font-medium text-[var(--qg-text-secondary)] tabular-nums">
               {formatCheckedAt(updaterState?.lastCheckedAt, isKa)}
             </div>
           </div>
         </div>
 
-        {/* Status banner */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
             stage === 'error'
-              ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
-              : stage === 'downloaded'
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-                : stage === 'up_to_date'
-                  ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-200'
-                  : stage === 'available'
-                    ? 'border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/10 text-white'
-                    : 'border-[var(--qg-border)] bg-[var(--qg-panel)] text-slate-300'
+              ? 'border-[var(--qg-error)]/35 bg-[var(--qg-error)]/8 text-[var(--qg-text)]'
+              : stage === 'downloaded' || stage === 'up_to_date'
+                ? 'border-[var(--qg-success)]/35 bg-[var(--qg-success)]/8 text-[var(--qg-text)]'
+                : stage === 'available'
+                  ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/10 text-[var(--qg-text)]'
+                  : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-text-secondary)]'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             {stage === 'error' ? (
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--qg-error)]" />
             ) : stage === 'up_to_date' || stage === 'downloaded' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-            ) : stage === 'checking' || stage === 'downloading' || stage === 'verifying' || stage === 'installing' || stage === 'restarting' ? (
-              <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-[var(--qg-accent)]" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--qg-success)]" />
+            ) : stage === 'checking' ||
+              stage === 'downloading' ||
+              stage === 'verifying' ||
+              stage === 'installing' ||
+              stage === 'restarting' ? (
+              <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-[var(--qg-accent-soft)]" />
             ) : (
-              <ShieldCheck className="h-4 w-4 shrink-0 text-slate-400" />
+              <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--qg-text-muted)]" />
             )}
-            <div>
-              <div className="font-semibold">{stageLabel}</div>
+            <div className="min-w-0">
+              <div className="font-semibold text-[var(--qg-text)]">{stageLabel}</div>
               {(isKa ? updaterState?.lastCheckMessageKa : updaterState?.lastCheckMessage) && (
-                <div className="mt-0.5 text-[11px] opacity-85">
+                <div className="mt-0.5 text-[11px] text-[var(--qg-text-secondary)]">
                   {isKa ? updaterState?.lastCheckMessageKa : updaterState?.lastCheckMessage}
                 </div>
               )}
               {stage === 'error' && updaterState?.error && (
-                <div className="mt-0.5 text-[11px] opacity-90">{updaterState.error}</div>
+                <div className="mt-0.5 text-[11px] text-[var(--qg-error)]">{updaterState.error}</div>
               )}
             </div>
           </div>
@@ -248,87 +262,74 @@ export function AboutView({
           <div className="flex flex-wrap items-center gap-2">
             {stage === 'available' && updaterState?.supportsAutoInstall && (
               <>
-                <button
-                  type="button"
-                  onClick={onDownloadUpdate}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90"
-                >
-                  <Download className="h-3.5 w-3.5" />
+                <Button variant="primary" size="xs" leftIcon={<Download className="h-3.5 w-3.5" />} onClick={onDownloadUpdate}>
                   {isKa ? 'განახლების ჩამოტვირთვა' : 'Download Update'}
-                </button>
-                <button
-                  type="button"
-                  onClick={onDeferUpdate}
-                  className="rounded-lg border border-[var(--qg-border)] px-3 py-1.5 text-xs text-slate-200 transition-colors hover:bg-white/5"
-                >
+                </Button>
+                <Button variant="secondary" size="xs" onClick={onDeferUpdate}>
                   {isKa ? 'მოგვიანებით' : 'Update Later'}
-                </button>
+                </Button>
               </>
             )}
 
             {stage === 'available' && !updaterState?.supportsAutoInstall && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="xs"
+                leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
                 onClick={() => onOpenReleasePage?.(availableRelease?.releaseUrl || QARTUGAME_RELEASES_HTML_URL)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qg-accent)] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90"
               >
-                <ExternalLink className="h-3.5 w-3.5" />
                 {isKa ? 'GitHub-დან გადმოწერა' : 'Download from GitHub'}
-              </button>
+              </Button>
             )}
 
             {stage === 'downloaded' && (
               <>
-                <button
-                  type="button"
-                  onClick={onDeferUpdate}
-                  className="rounded-lg border border-[var(--qg-border)] px-3 py-1.5 text-xs text-slate-200 transition-colors hover:bg-white/5"
-                >
+                <Button variant="secondary" size="xs" onClick={onDeferUpdate}>
                   {isKa ? 'მოგვიანებით' : 'Update Later'}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  leftIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
                   onClick={handleRestartClick}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
                   {confirmRestartUnsaved
-                    ? isKa ? 'შენახვა და გადატვირთვა' : 'Save & Restart'
-                    : isKa ? 'გადატვირთვა და განახლება' : 'Restart & Update'}
-                </button>
+                    ? isKa
+                      ? 'შენახვა და გადატვირთვა'
+                      : 'Save & Restart'
+                    : isKa
+                      ? 'გადატვირთვა და განახლება'
+                      : 'Restart & Update'}
+                </Button>
               </>
             )}
           </div>
         </div>
 
         {confirmRestartUnsaved && unsavedCount > 0 && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <span>
-              {isKa
-                ? `გაქვთ ${unsavedCount} შეუნახავი ცვლილება. გადატვირთვამდე QartuGame ავტომატურად შეინახავს მონაცემებს. დააწკაპუნეთ ხელახლა დასადასტურებლად.`
-                : `You have ${unsavedCount} unsaved change(s). QartuGame will flush autosaves before restarting. Click again to confirm.`}
-            </span>
-          </div>
+          <InlineNotice tone="warning">
+            {isKa
+              ? `გაქვთ ${unsavedCount} შეუნახავი ცვლილება. გადატვირთვამდე QartuGame ავტომატურად შეინახავს მონაცემებს. დააწკაპუნეთ ხელახლა დასადასტურებლად.`
+              : `You have ${unsavedCount} unsaved change(s). QartuGame will flush autosaves before restarting. Click again to confirm.`}
+          </InlineNotice>
         )}
 
         {(stage === 'downloading' || stage === 'verifying') && (
-          <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] p-4">
+          <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300">
+              <span className="text-[var(--qg-text-secondary)]">
                 {stage === 'verifying'
-                  ? isKa ? 'SHA-256 და PE მთლიანობის შემოწმება...' : 'Checking SHA-256 checksum & executable header...'
-                  : isKa ? 'მიმდინარეობს ჩამოტვირთვა...' : 'Downloading update package...'}
+                  ? isKa
+                    ? 'SHA-256 და PE მთლიანობის შემოწმება...'
+                    : 'Checking SHA-256 checksum & executable header...'
+                  : isKa
+                    ? 'მიმდინარეობს ჩამოტვირთვა...'
+                    : 'Downloading update package...'}
               </span>
-              <span className="font-mono font-semibold text-white tabular-nums">{percent}%</span>
+              <span className="font-mono font-semibold text-[var(--qg-text)] tabular-nums">{percent}%</span>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full rounded-full bg-[var(--qg-accent)] transition-all duration-150"
-                style={{ width: `${percent}%` }}
-              />
-            </div>
-            <div className="flex items-center justify-between font-mono text-[11px] text-slate-400 tabular-nums">
+            <ProgressBar value={percent} heightClass="h-2" />
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--qg-text-muted)] tabular-nums">
               <span>
                 {formatUpdateBytes(updaterState?.progress?.transferred)}
                 {updaterState?.progress?.total ? ` / ${formatUpdateBytes(updaterState.progress.total)}` : ''}
@@ -338,13 +339,12 @@ export function AboutView({
           </div>
         )}
 
-        {/* Channel & Auto-update Preferences */}
         <div className="grid gap-4 border-t border-[var(--qg-border)] pt-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="qg-update-channel" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="qg-update-channel" className="mb-1.5 block text-xs font-medium text-[var(--qg-text-secondary)]">
               {isKa ? 'განახლების არხი' : 'Release Channel'}
             </label>
-            <select
+            <Select
               id="qg-update-channel"
               value={activeChannel}
               onChange={(e) => {
@@ -355,13 +355,13 @@ export function AboutView({
                   onUpdateSettings({ updateSettings: { ...updateSettings, channel: next, skippedVersion: undefined } });
                 }
               }}
-              className="mt-1.5 w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] px-3 py-2 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+              className="w-full"
             >
               <option value="stable">{isKa ? 'Stable (რეკომენდებული)' : 'Stable (recommended)'}</option>
               <option value="beta">{isKa ? 'Beta (წინასწარი ვერსიები)' : 'Beta (pre-releases)'}</option>
               <option value="dev">{isKa ? 'Dev (დეველოპერული ბილდები)' : 'Dev (development builds)'}</option>
-            </select>
-            <p className="mt-1 text-[11px] text-slate-500">
+            </Select>
+            <p className="mt-1.5 text-[11px] text-[var(--qg-text-muted)]">
               {isKa
                 ? 'Stable არხი არასდროს აყენებს Dev ან Beta ვერსიას ავტომატურად.'
                 : 'Stable never installs dev or beta builds unless you explicitly switch.'}
@@ -369,7 +369,7 @@ export function AboutView({
           </div>
 
           <div className="space-y-2.5">
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] px-3 py-2 text-xs text-slate-200">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-xs text-[var(--qg-text)]">
               <span>{isKa ? 'შემოწმება გაშვებისას' : 'Check automatically on startup'}</span>
               <input
                 type="checkbox"
@@ -382,7 +382,7 @@ export function AboutView({
                 className="h-4 w-4 accent-[var(--qg-accent)]"
               />
             </label>
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] px-3 py-2 text-xs text-slate-200">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-xs text-[var(--qg-text)]">
               <span>{isKa ? 'ფონური ჩამოტვირთვა' : 'Download updates in background'}</span>
               <input
                 type="checkbox"
@@ -398,9 +398,8 @@ export function AboutView({
           </div>
         </div>
 
-        {/* Portable / Browser honest explanation */}
         {!updaterState?.supportsAutoInstall && (
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)]/70 px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-400">
+          <InlineNotice tone="info">
             {edition === 'browser'
               ? isKa
                 ? 'ბრაუზერის რეჟიმში განახლებების შემოწმება რეალურად უკავშირდება GitHub Releases API-ს. ავტომატური ინსტალაცია და გადატვირთვა მუშაობს Windows დესკტოპ აპლიკაციაში (Installer ან Portable).'
@@ -412,23 +411,23 @@ export function AboutView({
                 : isKa
                   ? 'თუ Portable ვერსია გაშვებულია დესკტოპის სტანდარტული wrapper-ის გარეშე, გამოიყენეთ GitHub Releases ბმული უახლესი ფაილის ჩამოსატვირთად — თქვენი მონაცემები უცვლელი რჩება.'
                   : 'If this portable build lacks the electron-builder portable wrapper path, download the latest executable from GitHub Releases manually—your user data stays untouched.'}
-          </div>
+          </InlineNotice>
         )}
 
         {latestRelease?.releaseNotes && (
           <div className="space-y-1.5 border-t border-[var(--qg-border)] pt-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--qg-text-muted)]">
               {isKa ? `ცვლილებები (v${latestRelease.version})` : `Release Notes (v${latestRelease.version})`}
             </div>
-            <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--qg-border)] bg-[var(--qg-panel)] p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-slate-300">
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--qg-text-secondary)]">
               {latestRelease.releaseNotes}
             </div>
           </div>
         )}
-      </section>
+      </Panel>
 
-      <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-6 space-y-3 text-xs text-slate-300">
-        <h2 className="text-sm font-semibold text-white">
+      <Panel className="space-y-3 p-6 text-xs text-[var(--qg-text-secondary)]">
+        <h2 className="text-sm font-semibold text-[var(--qg-text)]">
           {isKa ? 'ლიცენზიები და მადლობა' : 'Licenses & Credits'}
         </h2>
         <p>
@@ -436,7 +435,7 @@ export function AboutView({
             ? 'QartuGame აგებულია Electron, React, TypeScript, Vite, Tailwind CSS, SQLite, Lucide Icons და Google Gemini (@google/genai) ტექნოლოგიებზე.'
             : 'Built with Electron, React, TypeScript, Vite, Tailwind CSS, SQLite, Lucide Icons, and Google Gemini (@google/genai).'}
         </p>
-        <div className="grid gap-2 pt-2 text-[11px] text-slate-400 sm:grid-cols-2">
+        <div className="grid gap-2 pt-2 text-[11px] text-[var(--qg-text-muted)] sm:grid-cols-2">
           <div>· Google Gemini (@google/genai) — Primary AI Engine</div>
           <div>· React / Vite / Tailwind CSS — MIT License</div>
           <div>· Lucide Icons — ISC License</div>
@@ -449,7 +448,7 @@ export function AboutView({
           <div>· Noto Sans / Serif Georgian — SIL OFL 1.1</div>
           <div>· Ollama — MIT (optional local fallback)</div>
         </div>
-      </div>
+      </Panel>
     </div>
   );
 }

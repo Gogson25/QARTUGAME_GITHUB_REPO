@@ -2,18 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
-  ArrowRight,
+  BookOpen,
   CheckCircle2,
-  Cpu,
   Database,
   FolderKanban,
+  FolderPlus,
   Hammer,
   HelpCircle,
   Home,
   Info,
   Languages,
-  Layers,
+  LayoutDashboard,
   Menu,
+  Mic,
   PackageCheck,
   Palette,
   PanelLeftClose,
@@ -21,6 +22,7 @@ import {
   Play,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Sparkles,
   Stethoscope,
   Type,
@@ -82,7 +84,6 @@ import {
 } from './shared/browserReliability';
 import { CANDIDATE_OLLAMA_MODELS, INITIAL_CHECKLIST, INITIAL_TOOL_REGISTRY } from './data/catalog';
 import { QartuLogo } from './components/QartuLogo';
-import { MountainArt } from './components/MountainArt';
 import { CoverImage } from './components/CoverImage';
 import { CircularProgress } from './components/CircularProgress';
 import { ImportWizardModal, type ImportCompletePayload } from './components/ImportWizardModal';
@@ -91,11 +92,14 @@ import { WorkflowGuideBar } from './components/WorkflowGuideBar';
 import { DashboardView } from './views/DashboardView';
 import { SetupCenterView } from './views/SetupCenterView';
 import { GamesLibraryView } from './views/GamesLibraryView';
+import { GameOverviewView } from './views/GameOverviewView';
 import { type ArchiveImportPayload } from './views/ArchiveExplorerView';
 import { ResourcesView, type ResourceTab } from './views/ResourcesView';
 import { TranslationWorkspaceView } from './views/TranslationWorkspaceView';
+import { GlossaryView } from './views/GlossaryView';
 import { TranslationMemoryView } from './views/TranslationMemoryView';
 import { ModelsView } from './views/ModelsView';
+import { ReviewView } from './views/ReviewView';
 import { BuildTestView } from './views/BuildTestView';
 import { BackupsView } from './views/BackupsView';
 import { DiagnosticsView } from './views/DiagnosticsView';
@@ -157,37 +161,45 @@ const DEFAULT_SETTINGS: AppSettings = {
   updateSettings: getDefaultUpdateSettings(),
 };
 
+interface NavGroupItem {
+  id: NavSection | 'add_game';
+  icon: React.ComponentType<{ className?: string }>;
+}
+
 const NAV_GROUPS: Array<{
-  id: 'studio' | 'tools' | 'system';
+  id: 'main' | 'workspace' | 'system';
   label: { ka: string; en: string };
-  items: Array<{ id: NavSection; icon: React.ComponentType<{ className?: string }> }>;
+  items: NavGroupItem[];
 }> = [
   {
-    id: 'studio',
-    label: { ka: 'სტუდია', en: 'Studio' },
+    id: 'main',
+    label: { ka: 'მთავარი', en: 'Main' },
     items: [
       { id: 'dashboard', icon: Home },
       { id: 'games', icon: FolderKanban },
-      { id: 'translation', icon: Languages },
-      { id: 'tm', icon: Database },
+      { id: 'add_game', icon: FolderPlus },
     ],
   },
   {
-    id: 'tools',
-    label: { ka: 'რესურსები და AI', en: 'Resources & AI' },
+    id: 'workspace',
+    label: { ka: 'სამუშაო სივრცე', en: 'Workspace' },
     items: [
-      { id: 'resources', icon: Layers },
+      { id: 'overview', icon: LayoutDashboard },
+      { id: 'translation', icon: Languages },
+      { id: 'tm', icon: Database },
+      { id: 'glossary', icon: BookOpen },
       { id: 'fonts', icon: Type },
-      { id: 'models', icon: Cpu },
+      { id: 'audio', icon: Mic },
+      { id: 'review', icon: ShieldCheck },
+      { id: 'build', icon: PackageCheck },
     ],
   },
   {
     id: 'system',
-    label: { ka: 'ბილდი და უსაფრთხოება', en: 'Build & Safety' },
+    label: { ka: 'სისტემა', en: 'System' },
     items: [
-      { id: 'build', icon: PackageCheck },
-      { id: 'backups', icon: Archive },
       { id: 'diagnostics', icon: Stethoscope },
+      { id: 'backups', icon: Archive },
       { id: 'settings', icon: Settings },
     ],
   },
@@ -1686,11 +1698,11 @@ export default function App() {
 
   /* ---- Backups, Crash Recovery & Diagnostics Handlers ---- */
   const currentWorkflowStage: WorkflowStage = useMemo(() => {
-    if (section === 'games') return 'scan';
+    if (section === 'games' || section === 'overview') return 'scan';
     if (section === 'resources' || section === 'archives') {
       return resourceTab === 'fonts' ? 'review' : 'extract';
     }
-    if (section === 'fonts') return 'review';
+    if (section === 'fonts' || section === 'review') return 'review';
     if (section === 'build') return 'build';
     return 'translate';
   }, [section, resourceTab]);
@@ -1952,30 +1964,34 @@ export default function App() {
     activeProject && activeProject.stats.totalStrings > 0
       ? Math.round((activeProject.stats.translatedStrings / activeProject.stats.totalStrings) * 100)
       : 0;
-  const approvedTmCount = useMemo(
-    () => tmEntries.filter((rec) => rec.approvalStatus === 'approved' || rec.approved).length,
-    [tmEntries],
-  );
-  const activeReviewCount = useMemo(
-    () =>
-      activeEntries.filter(
-        (e) => e.status === 'needs_review' || e.status === 'ai_draft' || e.reviewSuggestion?.hasIssue,
-      ).length,
-    [activeEntries],
-  );
 
   // Sync Theme Studio tokens immediately whenever theme preferences change
   useEffect(() => {
     applyThemeToDocument(settings.theme);
   }, [settings.theme]);
 
-  const showStatsStrip =
+  const showWorkspaceSubHeader =
     Boolean(activeProject) &&
-    ['translation', 'resources', 'build', 'tm'].includes(section);
+    ['overview', 'translation', 'glossary', 'review', 'resources', 'build'].includes(section);
 
-  const isNavItemActive = (id: NavSection): boolean => {
+  const effectiveNavSection: NavSection =
+    section === 'resources'
+      ? resourceTab === 'fonts'
+        ? 'fonts'
+        : resourceTab === 'audio'
+          ? 'audio'
+          : resourceTab === 'archives'
+            ? 'archives'
+            : 'resources'
+      : section === 'settings' && settingsTab === 'models'
+        ? 'models'
+        : section;
+
+  const isNavItemActive = (id: NavSection | 'add_game'): boolean => {
+    if (id === 'add_game') return wizardOpen;
     if (id === 'fonts') return section === 'resources' && resourceTab === 'fonts';
-    if (id === 'resources') return section === 'resources' && resourceTab !== 'fonts';
+    if (id === 'audio') return section === 'resources' && resourceTab === 'audio';
+    if (id === 'resources') return section === 'resources' && resourceTab !== 'fonts' && resourceTab !== 'audio';
     if (id === 'models') return section === 'settings' && settingsTab === 'models';
     if (id === 'settings') return section === 'settings' && settingsTab !== 'models' && settingsTab !== 'about';
     return section === id;
@@ -1983,48 +1999,99 @@ export default function App() {
 
   return (
     <div className="qg-ambient-bg flex h-screen w-full overflow-hidden text-[var(--qg-text)]">
-      {/* Permanent Left Sidebar with Untouched Dusk Mountain Artwork */}
+      {/* Permanent Left Navigation Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden border-r border-[var(--qg-border)] bg-[var(--qg-rail)] transition-[width,transform] duration-200 ease-out lg:static lg:translate-x-0 ${
-          sidebarCollapsed ? 'lg:w-[68px] w-[248px]' : 'w-[248px]'
+          sidebarCollapsed ? 'lg:w-[64px] w-[248px]' : 'w-[248px]'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        {/* Top brand lockup */}
-        <div
-          className={`relative z-10 flex h-14 shrink-0 items-center border-b border-[var(--qg-border)]/70 ${
-            sidebarCollapsed ? 'justify-between px-4 lg:justify-center lg:px-2' : 'justify-between px-4'
-          }`}
-        >
-          <button
-            onClick={() => setSection('dashboard')}
-            title="QartuGame"
-            className="flex items-center gap-2.5 text-left"
+        {/* Brand + Active Project Context Switcher */}
+        <div className="shrink-0 border-b border-[var(--qg-border)] px-3 py-3 space-y-2.5">
+          <div
+            className={`flex items-center ${
+              sidebarCollapsed ? 'justify-between lg:justify-center' : 'justify-between'
+            }`}
           >
-            <QartuLogo size={30} />
-            <div className={sidebarCollapsed ? 'lg:hidden' : ''}>
-              <div className="font-[var(--font-display)] text-[15px] font-bold tracking-tight text-[var(--qg-text)] leading-tight">
-                QartuGame
+            <button
+              onClick={() => setSection('dashboard')}
+              title="QartuGame"
+              className="flex items-center gap-2.5 text-left"
+            >
+              <QartuLogo size={28} />
+              <div className={sidebarCollapsed ? 'lg:hidden' : ''}>
+                <div className="font-[var(--font-display)] text-sm font-bold tracking-tight text-[var(--qg-text)] leading-none">
+                  QartuGame
+                </div>
+                <div className="mt-1 text-[10px] text-[var(--qg-text-muted)] leading-none">
+                  {lang === 'ka' ? 'ლოკალიზაციის სტუდია' : 'Localization Workstation'}
+                </div>
               </div>
-              <div className="text-[10px] font-medium text-[var(--qg-accent-soft)]">
-                {lang === 'ka' ? 'ლოკალიზაციის სტუდია' : 'Localization Studio'}
+            </button>
+            <button
+              onClick={() => setSidebarOpen(false)}
+              className="rounded-lg p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
+              aria-label="Close navigation"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {!sidebarCollapsed && activeProject && (
+            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] p-2">
+              <div className="flex items-center gap-2">
+                <div className="h-7 w-7 shrink-0 overflow-hidden rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
+                  <CoverImage
+                    src={activeProject.coverUrl}
+                    alt={activeProject.name}
+                    title={activeProject.name}
+                    className="h-full w-full"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  {projectsWithStats.length > 1 ? (
+                    <select
+                      value={activeProject.id}
+                      onChange={(e) => handleSelectProject(e.target.value)}
+                      aria-label={lang === 'ka' ? 'პროექტის არჩევა' : 'Select project'}
+                      className="w-full truncate bg-transparent text-xs font-semibold text-[var(--qg-text)] focus:outline-none"
+                    >
+                      {projectsWithStats.map((p) => (
+                        <option key={p.id} value={p.id} className="bg-[var(--qg-surface)] text-[var(--qg-text)]">
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setSection('overview')}
+                      className="block w-full truncate text-left text-xs font-semibold text-[var(--qg-text)] hover:text-[var(--qg-accent-soft)]"
+                    >
+                      {activeProject.name}
+                    </button>
+                  )}
+                  <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                    <span>{activeProject.engine}</span>
+                    <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--qg-canvas)]">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{ width: `${activePct}%`, backgroundColor: 'var(--qg-accent)' }}
+                />
               </div>
             </div>
-          </button>
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="rounded-lg p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
-            aria-label="Close navigation"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          )}
         </div>
 
-        {/* Navigation groups */}
-        <nav className="relative z-10 flex-1 space-y-4 overflow-y-auto px-2.5 py-3.5">
+        {/* Navigation Groups */}
+        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
           {NAV_GROUPS.map((group) => (
             <div key={group.id} className="space-y-0.5">
               <div
-                className={`px-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] text-[var(--qg-text-muted)] ${
+                className={`px-2.5 pb-1 text-[10px] font-semibold tracking-wider text-[var(--qg-text-muted)] ${
                   sidebarCollapsed ? 'lg:hidden' : ''
                 }`}
               >
@@ -2032,38 +2099,49 @@ export default function App() {
               </div>
               {group.items.map(({ id, icon: Icon }) => {
                 const active = isNavItemActive(id);
-                const badgeCount = id === 'tm' ? tmEntries.length : null;
+                const label = id === 'add_game' ? t('addGame', lang) : NAV_LABELS[id][lang];
+                const badgeCount =
+                  id === 'tm'
+                    ? tmEntries.length
+                    : id === 'glossary'
+                      ? activeGlossary.length
+                      : id === 'review' && activeProject
+                        ? activeProject.stats.errorStrings
+                        : null;
                 return (
                   <button
                     key={id}
+                    type="button"
                     onClick={() => {
-                      setSection(id);
+                      if (id === 'add_game') {
+                        setWizardOpen(true);
+                      } else {
+                        setSection(id);
+                      }
                       setSidebarOpen(false);
                     }}
-                    title={NAV_LABELS[id][lang]}
-                    className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all whitespace-nowrap ${
+                    title={label}
+                    className={`group flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
                       sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
                     } ${
                       active
                         ? 'qg-nav-active'
-                        : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]/65 hover:text-[var(--qg-text)]'
+                        : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
                     }`}
                   >
                     <Icon
-                      className={`h-[16px] w-[16px] shrink-0 transition-colors ${
+                      className={`h-4 w-4 shrink-0 transition-colors ${
                         active
-                          ? 'text-[var(--qg-accent)]'
+                          ? 'text-[var(--qg-accent-soft)]'
                           : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
                       }`}
                     />
-                    <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                      {NAV_LABELS[id][lang]}
-                    </span>
+                    <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{label}</span>
                     {badgeCount !== null && badgeCount > 0 && (
                       <span
-                        className={`ml-auto font-mono text-[10px] tabular-nums text-[var(--qg-accent-soft)] ${
-                          sidebarCollapsed ? 'lg:hidden' : ''
-                        }`}
+                        className={`ml-auto font-mono text-[10px] tabular-nums ${
+                          id === 'review' ? 'text-[var(--qg-error)]' : 'text-[var(--qg-text-muted)]'
+                        } ${sidebarCollapsed ? 'lg:hidden' : ''}`}
                       >
                         {badgeCount}
                       </span>
@@ -2073,134 +2151,79 @@ export default function App() {
               })}
             </div>
           ))}
-
-          {/* Active Project Summary Card inside Sidebar */}
-          {activeProject && (
-            <div className={sidebarCollapsed ? 'hidden' : 'pt-2'}>
-              <button
-                type="button"
-                onClick={() => {
-                  setSection('translation');
-                  setSidebarOpen(false);
-                }}
-                className="group w-full overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)]/92 text-left transition-colors hover:border-[var(--qg-accent)]/50"
-              >
-                <div className="flex items-center gap-2.5 p-2.5">
-                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
-                    <CoverImage
-                      src={activeProject.coverUrl}
-                      alt={activeProject.name}
-                      title={activeProject.name}
-                      className="h-full w-full"
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-[var(--qg-text)] group-hover:text-[var(--qg-accent-soft)]">
-                      {activeProject.name}
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums text-[var(--qg-text-muted)]">
-                      <span>
-                        {activeProject.stats.translatedStrings}/{activeProject.stats.totalStrings}
-                      </span>
-                      <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
-                    </div>
-                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--qg-secondary)]">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{ width: `${activePct}%`, backgroundColor: 'var(--qg-accent)' }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </button>
-            </div>
-          )}
         </nav>
 
-        {/* Bottom area with integrated untouched dusk mountain artwork */}
-        <div className="relative mt-auto shrink-0 border-t border-[var(--qg-border)]/70 overflow-hidden">
-          <div className="pointer-events-none absolute inset-0">
-            <MountainArt variant="sidebar" className="h-full w-full object-bottom opacity-60" />
-            <div className="absolute inset-0 bg-gradient-to-b from-[var(--qg-rail)] via-[var(--qg-rail)]/55 to-[var(--qg-rail)]/88" />
-          </div>
-
-          <div className="relative z-10 space-y-1 p-2.5">
+        {/* Bottom System & Quick Utilities */}
+        <div className="mt-auto shrink-0 border-t border-[var(--qg-border)] bg-[var(--qg-rail)] p-2.5 space-y-1">
+          <div className={`flex items-center gap-1 ${sidebarCollapsed ? 'lg:flex-col' : ''}`}>
             <button
+              type="button"
               onClick={() => {
                 setSettingsTab('theme');
                 setSectionRaw('settings');
                 setSidebarOpen(false);
               }}
               title={lang === 'ka' ? 'თემების სტუდია' : 'Theme Studio'}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+              className={`flex h-7 flex-1 items-center gap-2 rounded-lg px-2 text-[11px] font-medium transition-colors ${
+                sidebarCollapsed ? 'lg:w-full lg:justify-center lg:px-0' : ''
               } ${
                 section === 'settings' && settingsTab === 'theme'
                   ? 'qg-nav-active'
-                  : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]/50 hover:text-[var(--qg-text)]'
+                  : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
               }`}
             >
               <Palette className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />
               <span className={sidebarCollapsed ? 'lg:hidden' : ''}>
-                {lang === 'ka' ? 'თემების სტუდია' : 'Theme Studio'}
+                {lang === 'ka' ? 'თემები' : 'Themes'}
               </span>
             </button>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => {
-                  setSection('help');
-                  setSidebarOpen(false);
-                }}
-                title={NAV_LABELS.help[lang]}
-                className={`flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-hover)]/50 hover:text-[var(--qg-text)] ${
-                  sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
-                }`}
-              >
-                <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>{NAV_LABELS.help[lang]}</span>
-              </button>
-              <button
-                onClick={() => {
-                  setSection('about');
-                  setSidebarOpen(false);
-                }}
-                title={NAV_LABELS.about[lang]}
-                className={`flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-hover)]/50 hover:text-[var(--qg-text)] ${
-                  sidebarCollapsed ? 'lg:hidden' : ''
-                }`}
-              >
-                <Info className="h-3.5 w-3.5 shrink-0" />
-                <span>{NAV_LABELS.about[lang]}</span>
-              </button>
-            </div>
-
-            <div
-              className={`flex items-center justify-between gap-2 px-2 pt-2 text-[10px] text-[var(--qg-text-secondary)] ${
-                sidebarCollapsed ? 'lg:flex-col lg:px-0' : ''
+            <button
+              type="button"
+              onClick={() => {
+                setSection('about');
+                setSidebarOpen(false);
+              }}
+              title={NAV_LABELS.about[lang]}
+              className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)] ${
+                sidebarCollapsed ? 'lg:hidden' : ''
               }`}
             >
-              <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                <div className="truncate font-medium text-[var(--qg-text)]/90">
-                  Created by Gogson25 — Goga Otarashvili
-                </div>
-                <div className="font-mono text-[9px] text-[var(--qg-text-muted)]">QartuGame v1.0</div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  onClick={() => setSettings((s) => ({ ...s, interfaceLang: s.interfaceLang === 'ka' ? 'en' : 'ka' }))}
-                  title={lang === 'ka' ? 'ენის შეცვლა' : 'Switch Language'}
-                  className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)]/85 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]"
-                >
-                  {lang === 'ka' ? 'KA' : 'EN'}
-                </button>
-                <button
-                  onClick={() => setSidebarCollapsed((c) => !c)}
-                  title={sidebarCollapsed ? (lang === 'ka' ? 'გაშლა' : 'Expand sidebar') : (lang === 'ka' ? 'ჩაკეცვა' : 'Collapse sidebar')}
-                  className="hidden rounded border border-[var(--qg-border)] bg-[var(--qg-surface)]/85 p-1 text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)] lg:inline-flex"
-                >
-                  {sidebarCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
-                </button>
-              </div>
+              <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{NAV_LABELS.help[lang]}</span>
+            </button>
+          </div>
+
+          <div
+            className={`flex items-center justify-between gap-2 px-1.5 pt-1 text-[10px] text-[var(--qg-text-muted)] ${
+              sidebarCollapsed ? 'lg:flex-col lg:px-0' : ''
+            }`}
+          >
+            <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>QartuGame · Gogson25</span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSettings((s) => ({ ...s, interfaceLang: s.interfaceLang === 'ka' ? 'en' : 'ka' }))}
+                title={lang === 'ka' ? 'ენის შეცვლა' : 'Switch Language'}
+                className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]"
+              >
+                {lang === 'ka' ? 'KA' : 'EN'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((c) => !c)}
+                title={
+                  sidebarCollapsed
+                    ? lang === 'ka'
+                      ? 'გაშლა'
+                      : 'Expand sidebar'
+                    : lang === 'ka'
+                      ? 'ჩაკეცვა'
+                      : 'Collapse sidebar'
+                }
+                className="hidden rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)] lg:inline-flex"
+              >
+                {sidebarCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
+              </button>
             </div>
           </div>
         </div>
@@ -2212,54 +2235,40 @@ export default function App() {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar with subtle untouched mountain atmosphere */}
-        <header className="relative flex h-14 shrink-0 items-center justify-between gap-4 overflow-hidden border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5">
-          <div className="pointer-events-none absolute inset-0">
-            <MountainArt variant="banner" className="h-full w-full object-center opacity-22" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[var(--qg-rail)]/96 via-[var(--qg-rail)]/80 to-[var(--qg-rail)]/92" />
-          </div>
-
-          <div className="relative z-10 flex min-w-0 items-center gap-3">
+        {/* Clean 3-Zone Top Workstation Header */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setSidebarOpen(true)}
               className="rounded-lg p-1.5 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
               aria-label="Open navigation"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-4 w-4" />
             </button>
             <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--qg-text-muted)]">
-              <span className="whitespace-nowrap font-semibold text-[var(--qg-text)]">
-                {NAV_LABELS[section][lang]}
-              </span>
-              {projectsWithStats.length > 1 && activeProject ? (
+              <span className="hidden sm:inline whitespace-nowrap">QartuGame</span>
+              {activeProject && (
                 <>
-                  <span aria-hidden="true">/</span>
-                  <select
-                    value={activeProject.id}
-                    onChange={(e) => handleSelectProject(e.target.value)}
-                    aria-label={lang === 'ka' ? 'პროექტის არჩევა' : 'Select project'}
-                    className="max-w-[200px] truncate rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2 py-1 text-xs font-medium text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
+                  <span className="hidden sm:inline" aria-hidden="true">
+                    /
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSection('overview')}
+                    className="max-w-[200px] truncate text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]"
                   >
-                    {projectsWithStats.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                    {activeProject.name}
+                  </button>
                 </>
-              ) : (
-                activeProject && (
-                  <>
-                    <span aria-hidden="true">/</span>
-                    <span className="truncate text-[var(--qg-text-secondary)]">{activeProject.name}</span>
-                  </>
-                )
               )}
+              <span aria-hidden="true">/</span>
+              <span className="truncate font-semibold text-[var(--qg-text)]">
+                {NAV_LABELS[effectiveNavSection]?.[lang] ?? NAV_LABELS[section][lang]}
+              </span>
             </div>
           </div>
 
-          <div className="relative z-10 flex shrink-0 items-center gap-2">
-            {/* Honest Async Autosave Indicator */}
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setSection('backups')}
@@ -2267,14 +2276,14 @@ export default function App() {
                 saveState.error ||
                 (lang === 'ka' ? 'ავტოშენახვის და აღდგენის სტატუსი' : 'Autosave & Recovery Status')
               }
-              className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors sm:inline-flex ${
+              className={`hidden h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors sm:inline-flex whitespace-nowrap ${
                 saveState.status === 'error'
-                  ? 'border-[var(--qg-error)]/50 bg-[var(--qg-error)]/12 text-[var(--qg-error)]'
+                  ? 'border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 text-[var(--qg-error)]'
                   : saveState.status === 'saving'
-                    ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                    ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/10 text-[var(--qg-accent-soft)]'
                     : saveState.status === 'unsaved' || saveState.status === 'recovery_available'
-                      ? 'border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/12 text-[var(--qg-warning)]'
-                      : 'border-[var(--qg-border)] bg-[var(--qg-surface)]/85 text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)]/40'
+                      ? 'border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/10 text-[var(--qg-warning)]'
+                      : 'border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-secondary)] hover:border-[var(--qg-border-strong)]'
               }`}
             >
               {saveState.status === 'saving' ? (
@@ -2286,23 +2295,45 @@ export default function App() {
               )}
               <span>
                 {saveState.status === 'saving'
-                  ? lang === 'ka' ? 'ინახება…' : 'Saving…'
+                  ? lang === 'ka'
+                    ? 'ინახება…'
+                    : 'Saving…'
                   : saveState.status === 'unsaved'
-                    ? lang === 'ka' ? 'შეუნახავი' : `Unsaved (${saveState.dirtyCount})`
+                    ? lang === 'ka'
+                      ? 'შეუნახავი'
+                      : `Unsaved (${saveState.dirtyCount})`
                     : saveState.status === 'recovery_available'
-                      ? lang === 'ka' ? 'აღდგენა ხელმისაწვ.' : 'Recovery Ready'
+                      ? lang === 'ka'
+                        ? 'აღდგენა მზადაა'
+                        : 'Recovery Ready'
                       : saveState.status === 'error'
-                        ? lang === 'ka' ? 'შენახვის შეცდ.' : 'Save Failed'
-                        : lang === 'ka' ? 'შენახულია' : 'Saved'}
+                        ? lang === 'ka'
+                          ? 'შენახვის შეცდ.'
+                          : 'Save Failed'
+                        : lang === 'ka'
+                          ? 'შენახულია'
+                          : 'Saved'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsTab('ai');
+                setSectionRaw('settings');
+              }}
+              className="hidden h-7 items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/50 hover:text-[var(--qg-text)] xl:inline-flex whitespace-nowrap"
+              title={lang === 'ka' ? 'Gemini და AI მოდელების პარამეტრები' : 'AI Provider & Model Settings'}
+            >
+              <Sparkles className="h-3 w-3 text-[var(--qg-accent-soft)]" />
+              <span className="font-mono">{settings.geminiModelId}</span>
             </button>
 
             {activeProject && (
               <button
                 type="button"
                 onClick={() => setTestBuildOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/22"
-                title={lang === 'ka' ? 'ტესტ ბილდის შექმნა ნებისმიერ ეტაპზე' : 'Create Test Build at any stage'}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-2.5 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/20 whitespace-nowrap shrink-0"
               >
                 <Hammer className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">{t('createTestBuild', lang)}</span>
@@ -2311,122 +2342,102 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => {
-                setSettingsTab('ai');
-                setSectionRaw('settings');
-              }}
-              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] lg:inline-flex"
-              title={lang === 'ka' ? 'Gemini პარამეტრები' : 'Gemini Settings'}
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
-              <span className="font-mono text-[11px]">{settings.geminiModelId}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSection('tm')}
-              className="hidden items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)] xl:inline-flex"
-              title={lang === 'ka' ? 'თარგმანის მეხსიერების გახსნა' : 'Open Translation Memory'}
-            >
-              <Database className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
-              <span>TM</span>
-              <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">{approvedTmCount}</span>
-            </button>
-
-            <button
               onClick={() => setWizardOpen(true)}
-              className="qg-btn-primary shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs"
+              className="qg-btn-primary h-7 shrink-0 whitespace-nowrap rounded-lg px-3 text-[11px]"
             >
               {t('addGame', lang)}
             </button>
           </div>
         </header>
 
-        {/* Compact Project Statistics Strip */}
-        {showStatsStrip && activeProject && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--qg-border)] bg-[var(--qg-surface)]/75 px-5 py-2">
-            <div className="flex flex-wrap items-center gap-5">
+        {/* Persistent Game Workspace Sub-Header */}
+        {showWorkspaceSubHeader && activeProject && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-surface)] px-5 py-2">
+            <div className="flex min-w-0 items-center gap-4">
               <div className="flex items-center gap-2.5">
-                <CircularProgress value={activePct} size={36} strokeWidth={3} />
-                <div>
-                  <div className="text-[11px] font-semibold text-[var(--qg-text)]">
-                    {activeProject.name}
+                <CircularProgress value={activePct} size={30} strokeWidth={3} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
+                    <span className="max-w-[180px] truncate">{activeProject.name}</span>
+                    <span className="font-mono text-[10px] font-normal text-[var(--qg-text-muted)]">
+                      {activeProject.engine} · {activeProject.sourceLanguage.toUpperCase()}→{activeProject.targetLanguage.toUpperCase()}
+                    </span>
                   </div>
-                  <div className="text-[10px] text-[var(--qg-text-muted)]">
-                    {activeProject.engine} {activeProject.engineVersion}
-                  </div>
-                </div>
-              </div>
-
-              <div className="hidden h-7 w-px bg-[var(--qg-border)] sm:block" />
-
-              <div className="flex flex-wrap items-center gap-5 text-xs">
-                <div>
-                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'სულ' : 'Total'}</span>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-[var(--qg-text)]">
-                    {activeProject.stats.totalStrings}
-                  </div>
-                </div>
-                <div>
-                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'ნათარგმნი' : 'Translated'}</span>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-[var(--qg-success)]">
-                    {activeProject.stats.translatedStrings}
-                  </div>
-                </div>
-                <div>
-                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'გადასახ.' : 'Review'}</span>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-[var(--qg-warning)]">
-                    {activeReviewCount}
-                  </div>
-                </div>
-                <div>
-                  <span className="text-[10px] text-[var(--qg-text-muted)]">{lang === 'ka' ? 'შეცდ.' : 'Errors'}</span>
-                  <div
-                    className={`font-mono text-xs font-semibold tabular-nums ${
-                      activeProject.stats.errorStrings > 0 ? 'text-[var(--qg-error)]' : 'text-[var(--qg-success)]'
-                    }`}
-                  >
-                    {activeProject.stats.errorStrings}
+                  <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                    <span>
+                      {activeProject.stats.translatedStrings}/{activeProject.stats.totalStrings}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className={activeProject.stats.errorStrings > 0 ? 'text-[var(--qg-error)]' : 'text-[var(--qg-success)]'}>
+                      {activeProject.stats.errorStrings} {lang === 'ka' ? 'შეცდ.' : 'err'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {activeProject.stats.replacedFonts}/{activeProject.stats.totalFonts}{' '}
+                      {lang === 'ka' ? 'ფონტი' : 'fonts'}
+                    </span>
                   </div>
                 </div>
               </div>
+
+              <div className="hidden h-6 w-px bg-[var(--qg-border)] xl:block" />
+
+              <nav className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { id: 'overview', label: NAV_LABELS.overview[lang] },
+                    { id: 'translation', label: NAV_LABELS.translation[lang] },
+                    { id: 'glossary', label: NAV_LABELS.glossary[lang] },
+                    { id: 'fonts', label: NAV_LABELS.fonts[lang] },
+                    { id: 'audio', label: lang === 'ka' ? 'აუდიო' : 'Audio' },
+                    { id: 'archives', label: lang === 'ka' ? 'არქივები' : 'Archives' },
+                    { id: 'review', label: NAV_LABELS.review[lang] },
+                    { id: 'build', label: NAV_LABELS.build[lang] },
+                  ] as Array<{ id: NavSection; label: string }>
+                ).map((tab) => {
+                  const active = isNavItemActive(tab.id);
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSection(tab.id)}
+                      className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-[var(--qg-elevated)] text-[var(--qg-accent-soft)]'
+                          : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)]/60 hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </nav>
             </div>
 
-            <div className="flex items-center gap-2">
-              {isDesktop && (
-                <button
-                  type="button"
-                  onClick={() => setTestBuildOpen(true)}
-                  className="qg-btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
-                >
-                  <Play className="h-3 w-3 text-emerald-400" />
-                  <span>{lang === 'ka' ? 'ტესტი / გაშვება' : 'Test & Launch'}</span>
-                </button>
-              )}
-              {section !== 'translation' && (
-                <button
-                  type="button"
-                  onClick={() => setSection('translation')}
-                  className="qg-btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium whitespace-nowrap"
-                >
-                  <span>{lang === 'ka' ? 'თარგმანის გაგრძელება' : 'Continue Translation'}</span>
-                  <ArrowRight className="h-3 w-3 text-[var(--qg-accent)]" />
-                </button>
-              )}
-            </div>
+            {isDesktop && (
+              <button
+                type="button"
+                onClick={() => setTestBuildOpen(true)}
+                className="qg-btn-ghost hidden h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap md:inline-flex"
+              >
+                <Play className="h-3 w-3 text-[var(--qg-success)]" />
+                <span>{lang === 'ka' ? 'ტესტი / გაშვება' : 'Test & Launch'}</span>
+              </button>
+            )}
           </div>
         )}
 
         {!isDesktop && section === 'dashboard' && (
-          <div className="border-b border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-5 py-1.5 text-[11px] text-[var(--qg-text-muted)]">
+          <div className="border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-1.5 text-[11px] text-[var(--qg-text-muted)]">
             {t('browserModeNotice', lang)}
           </div>
         )}
 
-        {['games', 'resources', 'archives', 'translation', 'fonts', 'build', 'tm'].includes(section) && (
+        {['games', 'overview', 'resources', 'archives', 'translation', 'review', 'fonts', 'build', 'tm'].includes(section) && (
           <WorkflowGuideBar
             lang={lang}
             currentSection={section}
+            activeSubTab={resourceTab}
             project={activeProject}
             entries={activeEntries}
             fonts={activeFonts}
@@ -2448,6 +2459,7 @@ export default function App() {
               tmEntries={tmEntries}
               geminiModelId={settings.geminiModelId}
               backups={backups}
+              builds={activeBuilds}
               recoveryPoints={recoveryPoints}
               diagnosticReport={diagnosticReport}
               onSelectProject={handleSelectProject}
@@ -2459,6 +2471,51 @@ export default function App() {
                 setSection('diagnostics');
                 void handleRunDiagnostics(false);
               }}
+            />
+          )}
+          {section === 'overview' && (
+            <GameOverviewView
+              lang={lang}
+              isDesktop={isDesktop}
+              project={activeProject}
+              entries={activeEntries}
+              fonts={activeFonts}
+              glossary={activeGlossary}
+              audioAssets={activeAudio}
+              subtitles={subtitles}
+              builds={activeBuilds}
+              onNavigate={setSection}
+              onOpenWizard={() => setWizardOpen(true)}
+              onOpenTestBuild={() => setTestBuildOpen(true)}
+              onUpdateProjectCover={handleUpdateProjectCover}
+            />
+          )}
+          {section === 'glossary' && (
+            <GlossaryView
+              lang={lang}
+              project={activeProject}
+              glossary={activeGlossary}
+              onAddGlossaryTerm={handleAddGlossaryTerm}
+              onDeleteGlossaryTerm={handleDeleteGlossaryTerm}
+              onImportGlossary={handleImportGlossary}
+              onOpenWizard={() => setWizardOpen(true)}
+            />
+          )}
+          {section === 'review' && (
+            <ReviewView
+              lang={lang}
+              project={activeProject}
+              entries={activeEntries}
+              fonts={activeFonts}
+              glossary={activeGlossary}
+              builds={activeBuilds}
+              onJumpToEntry={(entryId) => {
+                setFocusEntryId(entryId);
+                setFocusFilterErrors(false);
+                setSection('translation');
+              }}
+              onNavigate={setSection}
+              onOpenWizard={() => setWizardOpen(true)}
             />
           )}
           {section === 'tm' && (
