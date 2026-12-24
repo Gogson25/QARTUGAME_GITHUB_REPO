@@ -951,4 +951,57 @@ test('8. Live project compatibility ignores untranslated English source text and
   assert.equal(liveFull.missingChars.length, 0);
 });
 
+test('9. 33-font inventory persistence and partial rescan safety test', async () => {
+  const tmpDir = makeTempDir('qg-font-inv-');
+  const db = new QartuDatabase(tmpDir);
+  await db.init();
+
+  const proj = makeProject(tmpDir);
+  db.saveProject(proj);
+
+  // Generate 33 synthetic initial fonts
+  const initialFonts: GameFontAsset[] = Array.from({ length: 33 }, (_, i) => ({
+    id: `gfont_item_${i + 1}`,
+    projectId: proj.id,
+    name: `FontAsset_${i + 1}`,
+    assetName: `FontAsset_${i + 1}`,
+    internalPath: `Game/Content/Fonts/Font_${i + 1}.uasset`,
+    format: 'uasset' as const,
+    sizeBytes: 1024,
+    usedInGame: true,
+    hasGeorgianGlyphs: false,
+    georgianCoveragePct: 0,
+    missingCharsSample: ['ა', 'ბ'],
+    status: 'needs_replacement' as const,
+    assetCategory: 'game' as const,
+    unrealClass: 'FontFace',
+    storageKind: 'embedded_fontface',
+  }));
+
+  db.saveFonts(proj.id, initialFonts);
+  assert.equal(db.getFonts(proj.id).length, 33);
+
+  // Assign replacement to font #1 and #5
+  db.setFontAssignment(proj.id, 'gfont_item_1', 'ufont_custom_abc');
+  db.setFontAssignment(proj.id, 'gfont_item_5', 'ufont_custom_abc');
+
+  const assignedFonts = db.getFonts(proj.id).map((f) => ({
+    ...f,
+    replacementFontId: db.getFontAssignments(proj.id)[f.id],
+  }));
+
+  // Re-save with partial scan (only 5 fonts rediscovered, e.g. items 1, 2, 3, 4, 5)
+  const partialScannedFonts = assignedFonts.slice(0, 5);
+  db.saveFonts(proj.id, partialScannedFonts);
+
+  // Inventory count must still be 33 (stale items retained), and assignments preserved
+  const finalInventory = db.getFonts(proj.id);
+  assert.equal(finalInventory.length, 33);
+  assert.equal(finalInventory.find((f) => f.id === 'gfont_item_1')?.replacementFontId, 'ufont_custom_abc');
+  assert.equal(finalInventory.find((f) => f.id === 'gfont_item_5')?.replacementFontId, 'ufont_custom_abc');
+
+  db.close();
+});
+
+
 

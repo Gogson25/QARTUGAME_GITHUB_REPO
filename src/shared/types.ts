@@ -576,6 +576,8 @@ export interface GameFontAsset {
   rebuiltOutputPath?: string;
   rebuildValidated?: boolean;
   lastScannedAt?: string;
+  noReplacementNeeded?: boolean;
+  isStale?: boolean;
 }
 
 export interface UserFontItem {

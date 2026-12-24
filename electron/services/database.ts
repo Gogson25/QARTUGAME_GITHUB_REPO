@@ -1247,12 +1247,30 @@ export class QartuDatabase {
 
   saveFonts(projectId: string, fonts: GameFontAsset[]): void {
     if (this.sqliteDb) {
-      const del = this.sqliteDb.prepare('DELETE FROM fonts WHERE project_id = ?');
-      const ins = this.sqliteDb.prepare('INSERT INTO fonts (id, project_id, data) VALUES (?, ?, ?)');
+      const existing = this.getFonts(projectId);
+      const existingMap = new Map(existing.map((f) => [f.id, f]));
+      const upsert = this.sqliteDb.prepare(
+        `INSERT INTO fonts (id, project_id, data) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+      );
       const tx = this.sqliteDb.transaction(() => {
-        del.run(projectId);
         for (const f of fonts) {
-          ins.run(f.id, projectId, JSON.stringify(f));
+          const prev = existingMap.get(f.id);
+          const merged: GameFontAsset = prev
+            ? {
+                ...prev,
+                ...f,
+                replacementFontId: 'replacementFontId' in f ? f.replacementFontId : prev.replacementFontId,
+                noReplacementNeeded: 'noReplacementNeeded' in f ? f.noReplacementNeeded : prev.noReplacementNeeded,
+              }
+            : f;
+          upsert.run(merged.id, projectId, JSON.stringify(merged));
+          existingMap.delete(merged.id);
+        }
+        // Retain any existing fonts not explicitly in the new list so inventory count never drops unexpectedly
+        for (const [id, prev] of existingMap.entries()) {
+          const staleMerged: GameFontAsset = { ...prev, isStale: true };
+          upsert.run(id, projectId, JSON.stringify(staleMerged));
         }
       });
       tx();
@@ -1260,7 +1278,24 @@ export class QartuDatabase {
     }
     const store = this.readJson();
     store.fonts = store.fonts ?? {};
-    store.fonts[projectId] = fonts;
+    const existing = store.fonts[projectId] ?? [];
+    const existingMap = new Map(existing.map((f) => [f.id, f]));
+    const mergedList = fonts.map((f) => {
+      const prev = existingMap.get(f.id);
+      existingMap.delete(f.id);
+      return prev
+        ? {
+            ...prev,
+            ...f,
+            replacementFontId: 'replacementFontId' in f ? f.replacementFontId : prev.replacementFontId,
+            noReplacementNeeded: 'noReplacementNeeded' in f ? f.noReplacementNeeded : prev.noReplacementNeeded,
+          }
+        : f;
+    });
+    for (const prev of existingMap.values()) {
+      mergedList.push({ ...prev, isStale: true });
+    }
+    store.fonts[projectId] = mergedList;
     this.writeJsonAtomic(store);
   }
 
