@@ -86,6 +86,7 @@ declare module 'electron' {
     };
   }
   export const app: {
+    readonly isPackaged: boolean;
     getVersion(): string;
     getPath(name: 'userData' | 'appData' | 'documents'): string;
     whenReady(): Promise<void>;

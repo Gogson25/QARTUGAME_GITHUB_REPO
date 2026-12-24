@@ -13,6 +13,8 @@ import type {
   ScanProgressEvent,
   TranslationEntry,
   TranslationMemoryEntry,
+  UpdateChannel,
+  UpdaterState,
 } from '../src/shared/types.js';
 
 const api: ElectronQartuAPI = {
@@ -271,6 +273,38 @@ const api: ElectronQartuAPI = {
     ipcRenderer.invoke('diag:runRepair', params) as ReturnType<NonNullable<ElectronQartuAPI['diagnosticsRunRepair']>>,
   gameCompareUpdate: (params) =>
     ipcRenderer.invoke('game:compareUpdate', params) as ReturnType<NonNullable<ElectronQartuAPI['gameCompareUpdate']>>,
+  updaterGetState: () =>
+    ipcRenderer.invoke('updater:getState') as ReturnType<NonNullable<ElectronQartuAPI['updaterGetState']>>,
+  updaterCheckNow: (opts) =>
+    ipcRenderer.invoke('updater:checkNow', opts) as ReturnType<NonNullable<ElectronQartuAPI['updaterCheckNow']>>,
+  updaterDownload: () =>
+    ipcRenderer.invoke('updater:download') as ReturnType<NonNullable<ElectronQartuAPI['updaterDownload']>>,
+  updaterInstallAndRestart: () =>
+    ipcRenderer.invoke('updater:installAndRestart') as ReturnType<NonNullable<ElectronQartuAPI['updaterInstallAndRestart']>>,
+  updaterDefer: () =>
+    ipcRenderer.invoke('updater:defer') as ReturnType<NonNullable<ElectronQartuAPI['updaterDefer']>>,
+  updaterSkipVersion: (version) =>
+    ipcRenderer.invoke('updater:skipVersion', version) as ReturnType<NonNullable<ElectronQartuAPI['updaterSkipVersion']>>,
+  updaterSetChannel: (channel: UpdateChannel) =>
+    ipcRenderer.invoke('updater:setChannel', channel) as ReturnType<NonNullable<ElectronQartuAPI['updaterSetChannel']>>,
+  updaterOpenReleasePage: (url) =>
+    ipcRenderer.invoke('updater:openReleasePage', url) as Promise<boolean>,
+  updaterDownloadPortable: () =>
+    ipcRenderer.invoke('updater:downloadPortable') as ReturnType<NonNullable<ElectronQartuAPI['updaterDownloadPortable']>>,
+  updaterApplyPortableAndRestart: () =>
+    ipcRenderer.invoke('updater:applyPortableAndRestart') as ReturnType<NonNullable<ElectronQartuAPI['updaterApplyPortableAndRestart']>>,
+  onUpdaterState: (callback: (state: UpdaterState) => void) => {
+    const listener = (_event: unknown, payload: unknown) => callback(payload as UpdaterState);
+    ipcRenderer.on('updater:state', listener);
+    return () => ipcRenderer.removeListener('updater:state', listener);
+  },
+  onUpdaterBeforeQuitFlush: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('updater:beforeQuitFlush', listener);
+    return () => ipcRenderer.removeListener('updater:beforeQuitFlush', listener);
+  },
+  updaterConfirmFlushComplete: (payload) =>
+    ipcRenderer.invoke('updater:confirmFlushComplete', payload) as Promise<boolean>,
   clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:writeText', text) as Promise<boolean>,
   contextMenuClaimCustom: () => ipcRenderer.sendSync('context-menu:claim') as boolean,

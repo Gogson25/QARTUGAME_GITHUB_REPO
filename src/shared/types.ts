@@ -1419,6 +1419,80 @@ export interface ThemeSettings {
   compactDensity?: boolean;
 }
 
+export type UpdateChannel = 'stable' | 'beta' | 'dev';
+export type UpdateEdition = 'nsis' | 'portable' | 'dev' | 'browser';
+export type UpdateStage =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'downloaded'
+  | 'installing'
+  | 'restarting'
+  | 'error'
+  | 'unsupported';
+
+export interface UpdateSettings {
+  channel: UpdateChannel;
+  autoCheckOnStartup: boolean;
+  autoDownload: boolean;
+  periodicCheckHours: number;
+  skippedVersion?: string;
+}
+
+export interface UpdateProgress {
+  percent: number;
+  bytesPerSecond: number;
+  transferred: number;
+  total: number;
+}
+
+export interface UpdateReleaseAsset {
+  name: string;
+  url: string;
+  sizeBytes: number;
+  sha256?: string;
+}
+
+export interface UpdateReleaseMetadata {
+  version: string;
+  tagName: string;
+  title: string;
+  channel: UpdateChannel;
+  publishedAt?: string;
+  releaseNotes: string;
+  releaseUrl?: string;
+  nsisAsset?: UpdateReleaseAsset;
+  portableAsset?: UpdateReleaseAsset;
+  checksumsUrl?: string;
+  latestYmlPresent: boolean;
+  blockmapPresent: boolean;
+  nsisAutoUpdateComplete: boolean;
+}
+
+export interface UpdaterState {
+  stage: UpdateStage;
+  edition: UpdateEdition;
+  currentVersion: string;
+  channel: UpdateChannel;
+  isStartupCheck: boolean;
+  lastCheckedAt?: string;
+  availableRelease?: UpdateReleaseMetadata | null;
+  latestKnownRelease?: UpdateReleaseMetadata | null;
+  progress?: UpdateProgress | null;
+  error?: string | null;
+  errorCode?: string | null;
+  portableUpdateReadyPath?: string | null;
+  supportsAutoInstall: boolean;
+  updateSource: string;
+  checkInProgress: boolean;
+  deferredByUser: boolean;
+  lastCheckMessage?: string;
+  lastCheckMessageKa?: string;
+}
+
 export interface AppSettings {
   interfaceLang: InterfaceLang;
   defaultProjectDir: string;
@@ -1453,6 +1527,7 @@ export interface AppSettings {
   oodleDllPath?: string;
   tmSettings?: TmSettings;
   theme?: ThemeSettings;
+  updateSettings?: UpdateSettings;
 }
 
 export interface ScanProgressEvent {
@@ -1823,6 +1898,19 @@ export interface ElectronQartuAPI {
     newEntries: TranslationEntry[];
     newFingerprints?: ResourceFingerprint[];
   }) => Promise<GameUpdateDiffResult>;
+  updaterGetState?: () => Promise<UpdaterState>;
+  updaterCheckNow?: (opts?: { manual?: boolean; isStartup?: boolean }) => Promise<UpdaterState>;
+  updaterDownload?: () => Promise<{ ok: boolean; error?: string }>;
+  updaterInstallAndRestart?: () => Promise<{ ok: boolean; error?: string }>;
+  updaterDefer?: () => Promise<UpdaterState>;
+  updaterSkipVersion?: (version?: string) => Promise<UpdaterState>;
+  updaterSetChannel?: (channel: UpdateChannel) => Promise<UpdaterState>;
+  updaterOpenReleasePage?: (url?: string) => Promise<boolean>;
+  updaterDownloadPortable?: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  updaterApplyPortableAndRestart?: () => Promise<{ ok: boolean; error?: string }>;
+  onUpdaterState?: (callback: (state: UpdaterState) => void) => () => void;
+  onUpdaterBeforeQuitFlush?: (callback: () => void) => () => void;
+  updaterConfirmFlushComplete?: (payload: { unsavedCount: number }) => Promise<boolean>;
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<boolean>;
   contextMenuClaimCustom?: () => boolean;

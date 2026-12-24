@@ -31,8 +31,11 @@ import type {
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationMode,
+  UpdateChannel,
   WorkflowStage,
 } from '../src/shared/types.js';
+import { QartuUpdaterService } from './services/updaterService.js';
+import { isSafeUpdateUrl, QARTUGAME_RELEASES_HTML_URL } from '../src/shared/updaterUtils.js';
 import { compareGameUpdate } from './services/gameUpdateService.js';
 import {
   createProjectBackup,
@@ -133,6 +136,8 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow: BrowserWindow | null = null;
 let db: QartuDatabase;
+let updaterService: QartuUpdaterService | null = null;
+let pendingFlushResolve: ((res: { unsavedCount: number; timedOut: boolean }) => void) | null = null;
 let lastCustomContextMenuAt = 0;
 const ueAdapter = new UnrealEngineAdapter();
 
@@ -1552,18 +1557,96 @@ function registerIpcHandlers() {
     }
     return meta;
   });
+  /* ---- Automatic In-App Updater ---- */
+  ipcMain.handle('updater:getState', async () => updaterService?.getState() ?? null);
+  ipcMain.handle('updater:checkNow', async (_event, opts: unknown) => {
+    const o = opts && typeof opts === 'object' ? (opts as { manual?: boolean; isStartup?: boolean }) : {};
+    return updaterService?.checkForUpdates({ manual: Boolean(o.manual), isStartup: Boolean(o.isStartup) }) ?? null;
+  });
+  ipcMain.handle('updater:download', async () => updaterService?.downloadAvailableUpdate() ?? { ok: false, error: 'Updater unavailable.' });
+  ipcMain.handle('updater:installAndRestart', async () =>
+    updaterService?.installAndRestart() ?? { ok: false, error: 'Updater unavailable.' },
+  );
+  ipcMain.handle('updater:defer', async () => updaterService?.deferUpdate() ?? null);
+  ipcMain.handle('updater:skipVersion', async (_event, version: unknown) =>
+    updaterService?.skipVersion(typeof version === 'string' ? version : undefined) ?? null,
+  );
+  ipcMain.handle('updater:setChannel', async (_event, channel: unknown) => {
+    const ch: UpdateChannel = channel === 'beta' || channel === 'dev' || channel === 'stable' ? channel : 'stable';
+    return updaterService?.setChannel(ch) ?? null;
+  });
+  ipcMain.handle('updater:openReleasePage', async (_event, url: unknown) => {
+    const target = typeof url === 'string' && isSafeUpdateUrl(url) ? url : QARTUGAME_RELEASES_HTML_URL;
+    await shell.openExternal(target);
+    return true;
+  });
+  ipcMain.handle('updater:downloadPortable', async () =>
+    updaterService?.downloadPortableUpdate() ?? { ok: false, error: 'Updater unavailable.' },
+  );
+  ipcMain.handle('updater:applyPortableAndRestart', async () =>
+    updaterService?.applyPortableAndRestart() ?? { ok: false, error: 'Updater unavailable.' },
+  );
+  ipcMain.handle('updater:confirmFlushComplete', async (_event, payload: unknown) => {
+    const unsavedCount =
+      payload && typeof payload === 'object' && typeof (payload as { unsavedCount?: unknown }).unsavedCount === 'number'
+        ? (payload as { unsavedCount: number }).unsavedCount
+        : 0;
+    if (pendingFlushResolve) {
+      const done = pendingFlushResolve;
+      pendingFlushResolve = null;
+      done({ unsavedCount, timedOut: false });
+    }
+    return true;
+  });
 }
 
 void app.whenReady().then(async () => {
   const dataDir = path.join(app.getPath('userData'), 'QartuGame');
   db = new QartuDatabase(dataDir);
   await db.init();
+
+  updaterService = new QartuUpdaterService({
+    appVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    dataDir,
+    db,
+    onStateChange: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('updater:state', state);
+      }
+    },
+    requestBeforeQuitFlush: () =>
+      new Promise((resolve) => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          resolve({ unsavedCount: 0, timedOut: false });
+          return;
+        }
+        pendingFlushResolve = resolve;
+        mainWindow.webContents.send('updater:beforeQuitFlush');
+        setTimeout(() => {
+          if (pendingFlushResolve === resolve) {
+            pendingFlushResolve = null;
+            resolve({ unsavedCount: 0, timedOut: true });
+          }
+        }, 5000);
+      }),
+    quitApp: () => {
+      app.quit();
+    },
+  });
+
   registerIpcHandlers();
   createWindow();
+  updaterService.startScheduler();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  updaterService?.stopScheduler();
+  db?.flushAndCheckpoint();
 });
 
 app.on('window-all-closed', () => {

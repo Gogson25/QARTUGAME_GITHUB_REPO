@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish QartuGame-Setup.exe and QartuGame-Portable.exe as a GitHub Release'
+        description: 'Publish QartuGame installer, portable exe, updater metadata, and checksums as a GitHub Release'
         required: false
         default: 'true'
         type: choice
@@ -59,20 +59,60 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
-      - name: Verify generated Windows executables
+      - name: Generate SHA256SUMS.txt & verify complete release metadata
         shell: pwsh
         run: |
-          if (!(Test-Path "release/QartuGame-Setup.exe")) { throw "Missing release/QartuGame-Setup.exe" }
-          if (!(Test-Path "release/QartuGame-Portable.exe")) { throw "Missing release/QartuGame-Portable.exe" }
-          Get-Item release/QartuGame-*.exe | Format-Table Name, Length
+          $required = @(
+            "release/QartuGame-Setup.exe",
+            "release/QartuGame-Setup.exe.blockmap",
+            "release/QartuGame-Portable.exe",
+            "release/latest.yml"
+          )
+          foreach ($f in $required) {
+            if (!(Test-Path $f)) { throw "Incomplete release build: missing $f" }
+          }
+          $hashFiles = @(
+            "release/QartuGame-Setup.exe",
+            "release/QartuGame-Portable.exe"
+          )
+          $lines = foreach ($hf in $hashFiles) {
+            $hash = (Get-FileHash -Path $hf -Algorithm SHA256).Hash.ToLower()
+            $name = Split-Path -Path $hf -Leaf
+            "$hash  $name"
+          }
+          Set-Content -Path "release/SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding ascii -NoNewline
+          Add-Content -Path "release/SHA256SUMS.txt" -Value "`n" -NoNewline
+          Get-Item release/QartuGame-*, release/latest.yml, release/SHA256SUMS.txt | Format-Table Name, Length
+          Get-Content release/SHA256SUMS.txt
 
-      - name: Upload Windows Installer Artifacts
+      - name: Resolve release tag version
+        id: release_meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $pkgVer = [string]$pkg.version
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $tag = "${{ github.ref_name }}"
+            $expectedVer = $tag.Substring(1)
+            if ($expectedVer -ne $pkgVer) {
+              Write-Warning "Tag version ($expectedVer) differs from package.json version ($pkgVer)."
+            }
+          } else {
+            $tag = "v$pkgVer"
+          }
+          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload Windows Installer & Updater Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: QartuGame-Windows-x64
           path: |
             release/QartuGame-Setup.exe
+            release/QartuGame-Setup.exe.blockmap
             release/QartuGame-Portable.exe
+            release/latest.yml
+            release/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Publish GitHub Release Assets
@@ -81,9 +121,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
-          name: QartuGame Windows Release
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          name: QartuGame v${{ steps.release_meta.outputs.version }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             release/QartuGame-Setup.exe
+            release/QartuGame-Setup.exe.blockmap
             release/QartuGame-Portable.exe
+            release/latest.yml
+            release/SHA256SUMS.txt

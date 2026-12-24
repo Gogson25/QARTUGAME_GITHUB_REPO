@@ -326,6 +326,25 @@ export class QartuDatabase {
       const db = new DatabaseCtor(this.dbPath) as SqliteInstance;
       db.pragma('journal_mode = WAL');
       db.pragma('foreign_keys = ON');
+      // Create a pre-migration recovery backup if an existing database has an older schema version
+      try {
+        const hasMigrations = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
+          .get();
+        if (hasMigrations) {
+          const row = db.prepare('SELECT MAX(version) as v FROM schema_migrations').get() as { v?: number } | undefined;
+          const prevVersion = typeof row?.v === 'number' ? row.v : 0;
+          if (prevVersion > 0 && prevVersion < CURRENT_SCHEMA_VERSION && fs.existsSync(this.dbPath)) {
+            const backupDir = path.join(this.dataDir, 'backups');
+            fs.mkdirSync(backupDir, { recursive: true });
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const dest = path.join(backupDir, `pre-migration-v${prevVersion}-to-v${CURRENT_SCHEMA_VERSION}-${stamp}.sqlite`);
+            fs.copyFileSync(this.dbPath, dest);
+          }
+        }
+      } catch {
+        // Pre-migration backup is best-effort; never block startup on non-fatal copy error
+      }
       for (const stmt of SQLITE_MIGRATIONS) {
         db.exec(stmt);
       }
@@ -1635,6 +1654,16 @@ export class QartuDatabase {
     const dest = path.join(backupDir, `qartugame-backup-${stamp}${path.extname(source)}`);
     fs.copyFileSync(source, dest);
     return dest;
+  }
+
+  flushAndCheckpoint(): void {
+    if (this.sqliteDb) {
+      try {
+        this.sqliteDb.pragma('wal_checkpoint(FULL)');
+      } catch {
+        // Ignore checkpoint errors if database is already closing
+      }
+    }
   }
 
   close(): void {

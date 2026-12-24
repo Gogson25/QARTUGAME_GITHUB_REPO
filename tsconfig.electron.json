@@ -16,6 +16,7 @@
     "src/shared/types.ts",
     "src/shared/tokenProtector.ts",
     "src/shared/geminiPrompts.ts",
+    "src/shared/updaterUtils.ts",
     "src/shared/parsers/**/*.ts"
   ]
 }

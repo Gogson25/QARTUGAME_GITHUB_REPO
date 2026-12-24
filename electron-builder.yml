@@ -4,6 +4,11 @@ copyright: Copyright © 2026 QartuGame Contributors
 directories:
   output: release
   buildResources: build
+publish:
+  - provider: github
+    owner: Gogson25
+    repo: QARTUGAME_GITHUB_REPO
+    releaseType: release
 files:
   - dist/**/*
   - dist-electron/**/*

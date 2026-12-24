@@ -50,6 +50,8 @@ import type {
   TranslationEntry,
   TranslationMemoryEntry,
   TranslationStatus,
+  UpdateChannel,
+  UpdaterState,
   UserFontItem,
   WorkflowStage,
 } from './shared/types';
@@ -101,6 +103,17 @@ import { ToolsView } from './views/ToolsView';
 import { SettingsView, type SettingsTab } from './views/SettingsView';
 import { HelpView } from './views/HelpView';
 import { AboutView } from './views/AboutView';
+import { StartupUpdateModal } from './components/StartupUpdateModal';
+import { UpdateToastBanner } from './components/UpdateToastBanner';
+import {
+  getDefaultUpdateSettings,
+  isSafeUpdateUrl,
+  QARTUGAME_GITHUB_REPO_SLUG,
+  QARTUGAME_RELEASES_API_URL,
+  QARTUGAME_RELEASES_HTML_URL,
+  selectBestReleaseForChannel,
+  type GitHubReleaseDto,
+} from './shared/updaterUtils';
 
 const STORAGE_KEY = 'qartugame_state_v2';
 const LAST_PROJECT_STORAGE_KEY = 'qartugame_last_project_id';
@@ -141,6 +154,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   tmSettings: DEFAULT_TM_SETTINGS,
   theme: DEFAULT_THEME_SETTINGS,
+  updateSettings: getDefaultUpdateSettings(),
 };
 
 const NAV_GROUPS: Array<{
@@ -281,6 +295,97 @@ export default function App() {
   const [pendingArchivePath, setPendingArchivePath] = useState<string | null>(null);
   const entrySaveTimersRef = useRef<Map<string, number>>(new Map());
   const browserDirtyRef = useRef(0);
+  const latestEntriesRef = useRef<TranslationEntry[]>([]);
+  const latestActiveProjectRef = useRef<GameProject | null>(null);
+  const latestSaveStateRef = useRef<SaveStateInfo>({ status: 'saved', dirtyCount: 0 });
+  const [updaterState, setUpdaterState] = useState<UpdaterState>(() => ({
+    stage: 'idle',
+    edition: typeof window !== 'undefined' && window.qartuAPI?.isDesktop ? 'dev' : 'browser',
+    currentVersion: typeof window !== 'undefined' && window.qartuAPI?.appVersion ? window.qartuAPI.appVersion : '1.0.0',
+    channel: 'stable',
+    isStartupCheck: false,
+    availableRelease: null,
+    latestKnownRelease: null,
+    progress: null,
+    error: null,
+    errorCode: null,
+    portableUpdateReadyPath: null,
+    supportsAutoInstall: false,
+    updateSource: `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases`,
+    checkInProgress: false,
+    deferredByUser: false,
+  }));
+
+  useEffect(() => {
+    latestEntriesRef.current = entries;
+  }, [entries]);
+
+  useEffect(() => {
+    latestSaveStateRef.current = saveState;
+  }, [saveState]);
+
+  useEffect(() => {
+    latestActiveProjectRef.current = projects.find((p) => p.id === activeProjectId) ?? null;
+  }, [projects, activeProjectId]);
+
+  useEffect(() => {
+    if (!isDesktop || !window.qartuAPI) return;
+    const api = window.qartuAPI;
+    let unsubState: (() => void) | undefined;
+    let unsubFlush: (() => void) | undefined;
+
+    if (api.updaterGetState) {
+      void api.updaterGetState().then(setUpdaterState).catch(() => {});
+    }
+    if (api.onUpdaterState) {
+      unsubState = api.onUpdaterState((next) => {
+        setUpdaterState(next);
+      });
+    }
+    if (api.onUpdaterBeforeQuitFlush) {
+      unsubFlush = api.onUpdaterBeforeQuitFlush(() => {
+        void (async () => {
+          let remainingUnsaved = 0;
+          try {
+            const pendingIds = Array.from(entrySaveTimersRef.current.keys());
+            for (const timerId of entrySaveTimersRef.current.values()) {
+              window.clearTimeout(timerId);
+            }
+            entrySaveTimersRef.current.clear();
+
+            const proj = latestActiveProjectRef.current;
+            if (proj && pendingIds.length > 0) {
+              const idSet = new Set(pendingIds);
+              const dirtyEntries = latestEntriesRef.current.filter((e) => idSet.has(e.id) && e.projectId === proj.id);
+              if (dirtyEntries.length > 0) {
+                const ok = await api.dbUpsertEntriesBatch(proj.id, dirtyEntries);
+                if (!ok) remainingUnsaved = dirtyEntries.length;
+              }
+            }
+            if (proj && api.recoverySave) {
+              await api.recoverySave({
+                projectId: proj.id,
+                trigger: 'autosave',
+                dirtyCount: remainingUnsaved,
+                summary: 'Pre-update safety snapshot',
+              });
+            }
+          } catch {
+            remainingUnsaved = latestSaveStateRef.current.dirtyCount;
+          } finally {
+            if (api.updaterConfirmFlushComplete) {
+              await api.updaterConfirmFlushComplete({ unsavedCount: remainingUnsaved }).catch(() => {});
+            }
+          }
+        })();
+      });
+    }
+
+    return () => {
+      unsubState?.();
+      unsubFlush?.();
+    };
+  }, [isDesktop]);
 
   useEffect(() => {
     const timers = entrySaveTimersRef.current;
@@ -291,6 +396,156 @@ export default function App() {
       timers.clear();
     };
   }, []);
+
+  const handleCheckUpdates = async () => {
+    if (isDesktop && window.qartuAPI?.updaterCheckNow) {
+      const next = await window.qartuAPI.updaterCheckNow({ manual: true, isStartup: false });
+      setUpdaterState(next);
+      return;
+    }
+
+    // Honest browser-mode check against official public GitHub Releases API
+    const channel: UpdateChannel = settings.updateSettings?.channel ?? updaterState.channel ?? 'stable';
+    const now = new Date().toISOString();
+    setUpdaterState((prev) => ({
+      ...prev,
+      stage: 'checking',
+      checkInProgress: true,
+      error: null,
+      errorCode: null,
+      channel,
+      lastCheckedAt: now,
+    }));
+
+    try {
+      const res = await fetch(QARTUGAME_RELEASES_API_URL, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (res.status === 404) {
+        setUpdaterState((prev) => ({
+          ...prev,
+          stage: 'up_to_date',
+          checkInProgress: false,
+          availableRelease: null,
+          lastCheckedAt: now,
+          lastCheckMessage: `No published releases found on GitHub yet. Current version: v${prev.currentVersion}.`,
+          lastCheckMessageKa: `GitHub-ზე გამოქვეყნებული რელიზები ჯერ არ არის. მიმდინარე ვერსია: v${prev.currentVersion}.`,
+        }));
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`GitHub Releases returned HTTP ${res.status}.`);
+      }
+      const raw = (await res.json()) as GitHubReleaseDto[];
+      const { best, latestCheckedCandidate } = selectBestReleaseForChannel(
+        Array.isArray(raw) ? raw : [],
+        updaterState.currentVersion,
+        channel,
+        'browser',
+      );
+      if (!best) {
+        setUpdaterState((prev) => ({
+          ...prev,
+          stage: 'up_to_date',
+          checkInProgress: false,
+          availableRelease: null,
+          latestKnownRelease: latestCheckedCandidate,
+          lastCheckedAt: now,
+          lastCheckMessage: `QartuGame v${prev.currentVersion} is up to date (${channel} channel).`,
+          lastCheckMessageKa: `QartuGame v${prev.currentVersion} განახლებულია (${channel} არხი).`,
+        }));
+        return;
+      }
+      setUpdaterState((prev) => ({
+        ...prev,
+        stage: 'available',
+        checkInProgress: false,
+        availableRelease: best,
+        latestKnownRelease: best,
+        deferredByUser: false,
+        lastCheckedAt: now,
+        lastCheckMessage: `QartuGame v${best.version} (${best.channel}) is available on GitHub.`,
+        lastCheckMessageKa: `GitHub-ზე ხელმისაწვდომია QartuGame v${best.version} (${best.channel}).`,
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach GitHub Releases.';
+      setUpdaterState((prev) => ({
+        ...prev,
+        stage: 'error',
+        checkInProgress: false,
+        error: msg,
+        errorCode: 'NETWORK_ERROR',
+        lastCheckedAt: now,
+      }));
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (isDesktop && window.qartuAPI?.updaterDownload) {
+      await window.qartuAPI.updaterDownload();
+    }
+  };
+
+  const handleInstallAndRestartUpdate = async () => {
+    if (isDesktop && window.qartuAPI?.updaterInstallAndRestart) {
+      await window.qartuAPI.updaterInstallAndRestart();
+    }
+  };
+
+  const handleDeferUpdate = async () => {
+    if (isDesktop && window.qartuAPI?.updaterDefer) {
+      const next = await window.qartuAPI.updaterDefer();
+      setUpdaterState(next);
+      return;
+    }
+    setUpdaterState((prev) => ({ ...prev, deferredByUser: true, isStartupCheck: false }));
+  };
+
+  const handleSkipUpdateVersion = async (version?: string) => {
+    if (isDesktop && window.qartuAPI?.updaterSkipVersion) {
+      const next = await window.qartuAPI.updaterSkipVersion(version);
+      setUpdaterState(next);
+      return;
+    }
+    setUpdaterState((prev) => ({
+      ...prev,
+      deferredByUser: true,
+      isStartupCheck: false,
+      stage: 'up_to_date',
+      availableRelease: null,
+    }));
+  };
+
+  const handleChangeUpdateChannel = async (channel: UpdateChannel) => {
+    const current = settings.updateSettings ?? getDefaultUpdateSettings();
+    updateSettings({ updateSettings: { ...current, channel, skippedVersion: undefined } });
+    if (isDesktop && window.qartuAPI?.updaterSetChannel) {
+      const next = await window.qartuAPI.updaterSetChannel(channel);
+      setUpdaterState(next);
+      return;
+    }
+    setUpdaterState((prev) => ({
+      ...prev,
+      channel,
+      availableRelease: null,
+      error: null,
+      errorCode: null,
+      stage: 'idle',
+    }));
+  };
+
+  const handleOpenReleasePage = (url?: string) => {
+    const target = isSafeUpdateUrl(url) ? url : QARTUGAME_RELEASES_HTML_URL;
+    if (isDesktop && window.qartuAPI?.updaterOpenReleasePage) {
+      void window.qartuAPI.updaterOpenReleasePage(target);
+      return;
+    }
+    if (isDesktop && window.qartuAPI?.openExternalSafe) {
+      void window.qartuAPI.openExternalSafe(target);
+      return;
+    }
+    window.open(target, '_blank', 'noopener,noreferrer');
+  };
 
   const appendLog = (log: Omit<DiagnosticLogEntry, 'id' | 'timestamp'>) => {
     const full: DiagnosticLogEntry = {
@@ -2412,7 +2667,20 @@ export default function App() {
               )}
               renderAboutTab={() => (
                 <div className="space-y-4">
-                  <AboutView lang={lang} />
+                  <AboutView
+                    lang={lang}
+                    isDesktop={isDesktop}
+                    updaterState={updaterState}
+                    settings={settings}
+                    unsavedCount={saveState.dirtyCount}
+                    onUpdateSettings={updateSettings}
+                    onCheckUpdates={() => void handleCheckUpdates()}
+                    onDownloadUpdate={() => void handleDownloadUpdate()}
+                    onInstallAndRestart={() => void handleInstallAndRestartUpdate()}
+                    onDeferUpdate={() => void handleDeferUpdate()}
+                    onChangeChannel={(ch) => void handleChangeUpdateChannel(ch)}
+                    onOpenReleasePage={handleOpenReleasePage}
+                  />
                   <HelpView lang={lang} />
                 </div>
               )}
@@ -2451,6 +2719,38 @@ export default function App() {
         onRecordBuild={handleRecordBuild}
         onRestoreOriginal={handleRestoreOriginal}
         onUpdateProject={handleUpdateProject}
+      />
+
+      <StartupUpdateModal
+        open={
+          updaterState.isStartupCheck &&
+          !updaterState.deferredByUser &&
+          (updaterState.stage === 'available' ||
+            updaterState.stage === 'downloading' ||
+            updaterState.stage === 'verifying' ||
+            updaterState.stage === 'downloaded' ||
+            updaterState.stage === 'installing' ||
+            updaterState.stage === 'restarting' ||
+            updaterState.stage === 'error')
+        }
+        lang={lang}
+        state={updaterState}
+        onDownload={() => void handleDownloadUpdate()}
+        onInstallAndRestart={() => void handleInstallAndRestartUpdate()}
+        onRetry={() => void (updaterState.availableRelease ? handleDownloadUpdate() : handleCheckUpdates())}
+        onContinueCurrent={() => void handleDeferUpdate()}
+        onOpenReleasePage={handleOpenReleasePage}
+      />
+
+      <UpdateToastBanner
+        lang={lang}
+        state={updaterState}
+        unsavedCount={saveState.dirtyCount}
+        onDownload={() => void handleDownloadUpdate()}
+        onRestartNow={() => void handleInstallAndRestartUpdate()}
+        onLater={() => void handleDeferUpdate()}
+        onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}
+        onOpenReleasePage={handleOpenReleasePage}
       />
     </div>
   );
