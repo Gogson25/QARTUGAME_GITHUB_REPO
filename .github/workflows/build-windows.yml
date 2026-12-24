@@ -339,9 +339,8 @@ jobs:
       - name: Publish GitHub Release Assets to Gogson25/QartuGame-Releases
         if: steps.release_meta.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v3
-        env:
-          GITHUB_TOKEN: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}
         with:
+          token: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}
           repository: ${{ steps.release_meta.outputs.public_repo }}
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
           name: QartuGame v${{ steps.release_meta.outputs.version }}
