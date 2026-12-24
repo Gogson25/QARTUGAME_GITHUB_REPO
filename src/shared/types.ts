@@ -569,6 +569,7 @@ export interface GameFontAsset {
   referencedByAssets?: string[];
   referencedCategories?: FontReferenceCategory[];
   compositeSubFaces?: CompositeSubTypefaceInfo[];
+  companions?: string[];
   extractedPreviewPath?: string;
   archivePath?: string;
   sourceHash?: string;
@@ -675,6 +676,24 @@ export interface LocalizationActivationReport {
   issuesEn: string[];
 }
 
+export interface FontVerificationStage {
+  id:
+    | 'loaded'
+    | 'georgian_coverage'
+    | 'project_chars'
+    | 'assigned'
+    | 'references_mapped'
+    | 'packaged'
+    | 'archive_verified'
+    | 'in_game_verified';
+  order: number;
+  labelKa: string;
+  labelEn: string;
+  status: 'pass' | 'warning' | 'fail' | 'pending';
+  detailKa: string;
+  detailEn: string;
+}
+
 export interface FontRenderingReport {
   status: 'full' | 'partial' | 'missing_glyphs' | 'not_applied' | 'unsupported_structure';
   totalGameFonts: number;
@@ -686,8 +705,12 @@ export interface FontRenderingReport {
   unsupportedCount: number;
   offlineAtlasCount: number;
   fontCoveragePct: number | null;
+  replacedFontNames?: string[];
   unreplacedFontNames?: string[];
   uncoveredScreens?: string[];
+  compositeUnmappedWarnings?: string[];
+  inGameVerified?: boolean;
+  fontVerificationStages?: FontVerificationStage[];
   warningsKa: string[];
   warningsEn: string[];
 }
@@ -1511,6 +1534,27 @@ export type UpdateStage =
   | 'error'
   | 'unsupported';
 
+export type UpdateErrorCode =
+  | 'UPDATE_SOURCE_NOT_FOUND'
+  | 'UPDATE_SOURCE_UNAVAILABLE'
+  | 'UPDATE_ACCESS_DENIED'
+  | 'UPDATE_RATE_LIMITED'
+  | 'UPDATE_NETWORK_ERROR'
+  | 'UPDATE_TIMEOUT'
+  | 'NO_PUBLISHED_RELEASES'
+  | 'NO_NEWER_VERSION'
+  | 'INVALID_RELEASE_METADATA'
+  | 'MISSING_UPDATE_ASSETS'
+  | 'DOWNGRADE_BLOCKED'
+  | 'DOWNLOAD_FAILED'
+  | 'PORTABLE_DOWNLOAD_FAILED'
+  | 'CHECKSUM_MISMATCH'
+  | 'CHECKSUM_MISSING'
+  | 'INSTALL_FAILED'
+  | 'UPDATER_ERROR';
+
+export type UpdateStatusCode = UpdateErrorCode | 'UP_TO_DATE' | 'UPDATE_AVAILABLE';
+
 export interface UpdateSettings {
   channel: UpdateChannel;
   autoCheckOnStartup: boolean;
@@ -1546,6 +1590,9 @@ export interface UpdateReleaseMetadata {
   checksumsUrl?: string;
   latestYmlPresent: boolean;
   blockmapPresent: boolean;
+  checksumsPresent?: boolean;
+  missingNsisAssets?: string[];
+  missingPortableAssets?: string[];
   nsisAutoUpdateComplete: boolean;
 }
 
@@ -1560,7 +1607,9 @@ export interface UpdaterState {
   latestKnownRelease?: UpdateReleaseMetadata | null;
   progress?: UpdateProgress | null;
   error?: string | null;
-  errorCode?: string | null;
+  errorCode?: UpdateErrorCode | string | null;
+  statusCode?: UpdateStatusCode | null;
+  diagnosticDetails?: string | null;
   portableUpdateReadyPath?: string | null;
   supportsAutoInstall: boolean;
   updateSource: string;

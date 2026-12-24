@@ -2,12 +2,14 @@ import type {
   CultureActivationStrategy,
   FontBuildManifestEntry,
   FontRenderingReport,
+  FontVerificationStage,
   GameFontAsset,
   GameFontCompatibilityStatus,
   GameFontWorkflowStatus,
   GameProject,
   IntegrationApplyMode,
   LocalizationActivationReport,
+  PakIndexVerificationReport,
   TranslationEntry,
   UserFontItem,
 } from './types.js';
@@ -791,6 +793,8 @@ export function diagnoseFontRendering(params: {
   fonts: GameFontAsset[];
   replacements?: FontBuildManifestEntry[];
   userFonts?: UserFontItem[];
+  pakVerification?: PakIndexVerificationReport;
+  inGameVerified?: boolean;
   dryRun?: boolean;
 }): FontRenderingReport {
   const fonts = params.fonts ?? [];
@@ -801,7 +805,9 @@ export function diagnoseFontRendering(params: {
     (f) => !f.hasGeorgianGlyphs && computeFontCompatibility(f) !== 'unsupported',
   );
   const needsReplacementCount = replaceableMissing.length;
-  const replacedCount = fonts.filter((f) => Boolean(f.replacementFontId)).length;
+  const replacedFonts = fonts.filter((f) => Boolean(f.replacementFontId));
+  const replacedCount = replacedFonts.length;
+  const replacedFontNames = replacedFonts.map((f) => f.name);
   const unreplacedFonts = replaceableMissing.filter((f) => !f.replacementFontId);
   const unreplacedFontNames = unreplacedFonts.map((f) => f.name);
   const uncoveredScreens = Array.from(
@@ -817,6 +823,38 @@ export function diagnoseFontRendering(params: {
     : fonts.filter((f) => Boolean(f.replacementFontId && f.rebuildValidated)).length;
   const remainingOriginalCount = unreplacedFonts.length + unsupportedCount;
   const fontCoveragePct = computeFontCoveragePct(fonts, params.userFonts);
+
+  const userFontById = new Map((params.userFonts ?? []).map((u) => [u.id, u]));
+  const usedUserFonts = Array.from(
+    new Set(
+      replacedFonts
+        .map((f) => (f.replacementFontId ? userFontById.get(f.replacementFontId) : undefined))
+        .filter((u): u is UserFontItem => Boolean(u)),
+    ),
+  );
+
+  // Detect CompositeFont wrappers whose sub-faces lack replacements
+  const compositeUnmappedWarnings: string[] = [];
+  const assignedIds = new Set(replacedFonts.map((f) => f.id));
+  const assignedNamesLower = new Set(replacedFonts.map((f) => (f.assetName || f.name).toLowerCase()));
+  for (const gf of fonts) {
+    if (gf.format !== 'composite' && gf.storageKind !== 'composite_font') continue;
+    const subFaces = (gf.compositeSubFaces ?? []).map((s) => s.name).filter(Boolean);
+    if (subFaces.length === 0) continue;
+    const mappedSubs = subFaces.filter((s) => {
+      const clean = (s.includes(':') ? s.slice(s.indexOf(':') + 1) : s).trim().toLowerCase().replace(/\.(uasset|ufont|ttf|otf)$/i, '');
+      return assignedNamesLower.has(clean);
+    });
+    if (mappedSubs.length < subFaces.length && (assignedIds.has(gf.id) || (gf.referencedByAssets?.length ?? 0) > 0)) {
+      const unmapped = subFaces.filter((s) => {
+        const clean = (s.includes(':') ? s.slice(s.indexOf(':') + 1) : s).trim().toLowerCase().replace(/\.(uasset|ufont|ttf|otf)$/i, '');
+        return !assignedNamesLower.has(clean);
+      });
+      compositeUnmappedWarnings.push(
+        `CompositeFont "${gf.name}" references ${unmapped.slice(0, 4).join(', ')} without Georgian replacements.`,
+      );
+    }
+  }
 
   const warningsKa: string[] = [];
   const warningsEn: string[] = [];
@@ -853,6 +891,190 @@ export function diagnoseFontRendering(params: {
     warningsEn.push(`${failedRebuilds.length} font replacement(s) could not be rebuilt or require manual inspection.`);
   }
 
+  if (compositeUnmappedWarnings.length > 0) {
+    warningsKa.push(`${compositeUnmappedWarnings.length} CompositeFont კონტეინერში ქვე-ფონტები ჯერ კიდევ ჩაუნაცვლებელია.`);
+    warningsEn.push(...compositeUnmappedWarnings);
+  }
+
+  // Evaluate 8-stage font integration pipeline honestly
+  const loadedStageOk = totalGameFonts > 0 && (usedUserFonts.length > 0 || (params.userFonts?.length ?? 0) > 0 || needsReplacementCount === 0);
+  const allMtavruliOk =
+    usedUserFonts.length === 0 ? true : usedUserFonts.every((u) => u.inspection.mkhedruliComplete && u.inspection.mtavruliComplete);
+  const allMkhedruliOk =
+    usedUserFonts.length === 0 ? true : usedUserFonts.every((u) => u.inspection.mkhedruliComplete);
+  const projectMissingAny = usedUserFonts.flatMap((u) => u.inspection.projectMissingChars ?? []);
+  const projectCharsOk = usedUserFonts.length > 0 && allMkhedruliOk && projectMissingAny.length === 0;
+  const pakFontCount = params.pakVerification?.fontPaths.length ?? 0;
+
+  const fontVerificationStages: FontVerificationStage[] = [
+    {
+      id: 'loaded',
+      order: 1,
+      labelKa: 'ფონტები ჩატვირთულია',
+      labelEn: 'Fonts Loaded & Parsed',
+      status: totalGameFonts === 0 ? 'pending' : loadedStageOk ? 'pass' : 'warning',
+      detailKa: totalGameFonts === 0 ? 'სკანირება ჯერ არ ჩატარებულა' : `${totalGameFonts} თამაშის ფონტი, ${params.userFonts?.length ?? 0} My Fonts`,
+      detailEn: totalGameFonts === 0 ? 'Game font scan not run yet' : `${totalGameFonts} game font(s), ${params.userFonts?.length ?? 0} My Fonts`,
+    },
+    {
+      id: 'georgian_coverage',
+      order: 2,
+      labelKa: 'ქართული დაფარვა (მხედრული + მთავრული)',
+      labelEn: 'Georgian Glyph Coverage',
+      status:
+        usedUserFonts.length === 0
+          ? needsReplacementCount === 0 && totalGameFonts > 0
+            ? 'pass'
+            : 'pending'
+          : allMtavruliOk
+            ? 'pass'
+            : allMkhedruliOk
+              ? 'warning'
+              : 'fail',
+      detailKa:
+        usedUserFonts.length === 0
+          ? 'ჩანაცვლების ფონტი მინიჭებული არ არის'
+          : allMtavruliOk
+            ? 'სრული მხედრული + მთავრული (100%)'
+            : allMkhedruliOk
+              ? 'მხედრული სრულია, მთავრული (ზედა რეგისტრი) არასრულია'
+              : 'აკლია ქართული გლიფები',
+      detailEn:
+        usedUserFonts.length === 0
+          ? 'No replacement font evaluated yet'
+          : allMtavruliOk
+            ? 'Full Mkhedruli + Mtavruli (100%)'
+            : allMkhedruliOk
+              ? 'Mkhedruli complete, Mtavruli uppercase incomplete'
+              : 'Missing Georgian Mkhedruli glyphs',
+    },
+    {
+      id: 'project_chars',
+      order: 3,
+      labelKa: 'პროექტის სიმბოლოები',
+      labelEn: 'Project Characters Verified',
+      status:
+        usedUserFonts.length === 0
+          ? 'pending'
+          : projectCharsOk
+            ? 'pass'
+            : 'warning',
+      detailKa:
+        usedUserFonts.length === 0
+          ? 'გამოყენებული ფონტი არჩეული არ არის'
+          : projectCharsOk
+            ? 'თარგმნილი ტექსტების ყველა სიმბოლო დაფარულია'
+            : `აკლია ${projectMissingAny.slice(0, 6).join(' ')}`,
+      detailEn:
+        usedUserFonts.length === 0
+          ? 'No assigned My Font evaluated against strings'
+          : projectCharsOk
+            ? 'All unique characters in translations supported'
+            : `Missing project chars: ${projectMissingAny.slice(0, 6).join(' ')}`,
+    },
+    {
+      id: 'assigned',
+      order: 4,
+      labelKa: 'თამაშის ფონტებზე მინიჭება',
+      labelEn: 'Assigned to Game Fonts',
+      status:
+        totalGameFonts === 0
+          ? 'pending'
+          : replacedCount === 0 && needsReplacementCount > 0
+            ? 'fail'
+            : unreplacedFonts.length > 0
+              ? 'warning'
+              : 'pass',
+      detailKa: `${replacedCount} ჩანაცვლებული / ${unreplacedFonts.length} ორიგინალი`,
+      detailEn: `${replacedCount} replaced / ${unreplacedFonts.length} remaining original`,
+    },
+    {
+      id: 'references_mapped',
+      order: 5,
+      labelKa: 'UI / Composite კავშირები',
+      labelEn: 'UI & Composite References Mapped',
+      status:
+        totalGameFonts === 0
+          ? 'pending'
+          : compositeUnmappedWarnings.length > 0 || uncoveredScreens.length > 0
+            ? 'warning'
+            : 'pass',
+      detailKa:
+        compositeUnmappedWarnings.length > 0
+          ? compositeUnmappedWarnings[0]
+          : uncoveredScreens.length > 0
+            ? `დაუფარავი ეკრანები: ${uncoveredScreens.join(', ')}`
+            : 'იდენტიფიცირებული UI/Subtitles კავშირები დაფარულია',
+      detailEn:
+        compositeUnmappedWarnings.length > 0
+          ? compositeUnmappedWarnings[0]
+          : uncoveredScreens.length > 0
+            ? `Uncovered screens: ${uncoveredScreens.join(', ')}`
+            : 'Identified UI/subtitle references covered',
+    },
+    {
+      id: 'packaged',
+      order: 6,
+      labelKa: 'პაკეტში ჩაშენება',
+      labelEn: 'Rebuilt & Staged in Build',
+      status: params.dryRun
+        ? 'pending'
+        : params.replacements === undefined
+          ? 'pending'
+          : validatedRebuiltCount > 0 && failedRebuilds.length === 0
+            ? 'pass'
+            : validatedRebuiltCount > 0
+              ? 'warning'
+              : replacedCount > 0
+                ? 'fail'
+                : 'warning',
+      detailKa:
+        params.dryRun || params.replacements === undefined
+          ? 'ბილდი ჯერ არ გაშვებულა'
+          : `${validatedRebuiltCount} დადასტურებული / ${failedRebuilds.length} გამოტოვებული`,
+      detailEn:
+        params.dryRun || params.replacements === undefined
+          ? 'Not built yet'
+          : `${validatedRebuiltCount} validated / ${failedRebuilds.length} skipped`,
+    },
+    {
+      id: 'archive_verified',
+      order: 7,
+      labelKa: 'PAK არქივში გადამოწმება',
+      labelEn: 'Verified Inside Built PAK',
+      status: !params.pakVerification
+        ? 'pending'
+        : params.pakVerification.reopened && pakFontCount > 0
+          ? 'pass'
+          : params.pakVerification.reopened && validatedRebuiltCount === 0
+            ? 'warning'
+            : 'fail',
+      detailKa: !params.pakVerification
+        ? 'PAK არქივი ჯერ არ გადამოწმებულა'
+        : params.pakVerification.reopened
+          ? `არქივში ნაპოვნია ${pakFontCount} ფონტის ფაილი`
+          : 'არქივის გახსნა ვერ მოხერხდა',
+      detailEn: !params.pakVerification
+        ? 'Not verified against a built .pak archive yet'
+        : params.pakVerification.reopened
+          ? `${pakFontCount} font asset(s) confirmed inside built archive`
+          : 'Archive reopen verification failed',
+    },
+    {
+      id: 'in_game_verified',
+      order: 8,
+      labelKa: 'თამაშში ვიზუალური შემოწმება',
+      labelEn: 'Verified In-Game',
+      status: params.inGameVerified ? 'pass' : 'pending',
+      detailKa: params.inGameVerified
+        ? 'დადასტურებულია თამაშის ყველა UI ეკრანზე'
+        : 'მოლოდინშია — გადაამოწმეთ მენიუ, Settings და სუბტიტრები თამაშში',
+      detailEn: params.inGameVerified
+        ? 'Confirmed in-game across UI screens'
+        : 'Pending — verify Settings, secondary menus, HUD, and subtitles in-game',
+    },
+  ];
+
   let status: FontRenderingReport['status'] = 'full';
   if (totalGameFonts === 0) {
     status = 'missing_glyphs';
@@ -865,6 +1087,7 @@ export function diagnoseFontRendering(params: {
     (fontCoveragePct !== null && fontCoveragePct < 90) ||
     failedRebuilds.length > 0 ||
     offlineAtlasCount > 0 ||
+    compositeUnmappedWarnings.length > 0 ||
     (replacedCount > 0 && !params.dryRun && validatedRebuiltCount === 0)
   ) {
     status = 'partial';
@@ -881,8 +1104,12 @@ export function diagnoseFontRendering(params: {
     unsupportedCount,
     offlineAtlasCount,
     fontCoveragePct,
+    replacedFontNames,
     unreplacedFontNames,
     uncoveredScreens,
+    compositeUnmappedWarnings,
+    inGameVerified: Boolean(params.inGameVerified),
+    fontVerificationStages,
     warningsKa,
     warningsEn,
   };

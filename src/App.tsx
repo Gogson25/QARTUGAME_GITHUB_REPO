@@ -110,13 +110,15 @@ import { AboutView } from './views/AboutView';
 import { StartupUpdateModal } from './components/StartupUpdateModal';
 import { UpdateToastBanner } from './components/UpdateToastBanner';
 import {
+  fetchGitHubReleasesWithDiagnostics,
+  formatMissingAssetsLabel,
   getDefaultUpdateSettings,
   isSafeUpdateUrl,
+  QARTUGAME_FALLBACK_APP_VERSION,
   QARTUGAME_GITHUB_REPO_SLUG,
-  QARTUGAME_RELEASES_API_URL,
   QARTUGAME_RELEASES_HTML_URL,
   selectBestReleaseForChannel,
-  type GitHubReleaseDto,
+  UpdateDiscoveryError,
 } from './shared/updaterUtils';
 
 const STORAGE_KEY = 'qartugame_state_v2';
@@ -313,7 +315,10 @@ export default function App() {
   const [updaterState, setUpdaterState] = useState<UpdaterState>(() => ({
     stage: 'idle',
     edition: typeof window !== 'undefined' && window.qartuAPI?.isDesktop ? 'dev' : 'browser',
-    currentVersion: typeof window !== 'undefined' && window.qartuAPI?.appVersion ? window.qartuAPI.appVersion : '1.0.0',
+    currentVersion:
+      typeof window !== 'undefined' && window.qartuAPI?.appVersion
+        ? window.qartuAPI.appVersion
+        : import.meta.env.VITE_APP_VERSION || QARTUGAME_FALLBACK_APP_VERSION,
     channel: 'stable',
     isStartupCheck: false,
     availableRelease: null,
@@ -321,9 +326,11 @@ export default function App() {
     progress: null,
     error: null,
     errorCode: null,
+    statusCode: null,
+    diagnosticDetails: null,
     portableUpdateReadyPath: null,
     supportsAutoInstall: false,
-    updateSource: `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases`,
+    updateSource: QARTUGAME_RELEASES_HTML_URL,
     checkInProgress: false,
     deferredByUser: false,
   }));
@@ -425,49 +432,105 @@ export default function App() {
       checkInProgress: true,
       error: null,
       errorCode: null,
+      statusCode: null,
+      diagnosticDetails: null,
       channel,
       lastCheckedAt: now,
     }));
 
     try {
-      const res = await fetch(QARTUGAME_RELEASES_API_URL, {
-        headers: { Accept: 'application/vnd.github+json' },
+      const releases = await fetchGitHubReleasesWithDiagnostics({
+        userAgent: `QartuGame/${updaterState.currentVersion}`,
       });
-      if (res.status === 404) {
+
+      if (releases.length === 0) {
         setUpdaterState((prev) => ({
           ...prev,
           stage: 'up_to_date',
           checkInProgress: false,
           availableRelease: null,
+          latestKnownRelease: null,
+          error: null,
+          errorCode: null,
+          statusCode: 'NO_PUBLISHED_RELEASES',
+          diagnosticDetails: 'Repository reachable; 0 releases published.',
           lastCheckedAt: now,
-          lastCheckMessage: `No published releases found on GitHub yet. Current version: v${prev.currentVersion}.`,
-          lastCheckMessageKa: `GitHub-ზე გამოქვეყნებული რელიზები ჯერ არ არის. მიმდინარე ვერსია: v${prev.currentVersion}.`,
+          lastCheckMessage: `No published releases found on ${QARTUGAME_GITHUB_REPO_SLUG} yet. Installed: v${prev.currentVersion}.`,
+          lastCheckMessageKa: `${QARTUGAME_GITHUB_REPO_SLUG}-ზე გამოქვეყნებული რელიზები ჯერ არ არის. დაყენებულია: v${prev.currentVersion}.`,
         }));
         return;
       }
-      if (!res.ok) {
-        throw new Error(`GitHub Releases returned HTTP ${res.status}.`);
-      }
-      const raw = (await res.json()) as GitHubReleaseDto[];
-      const { best, latestCheckedCandidate } = selectBestReleaseForChannel(
-        Array.isArray(raw) ? raw : [],
+
+      const {
+        best,
+        latestCheckedCandidate,
+        incompleteNewerCandidate,
+        rejectedCount,
+        invalidMetadataCount,
+      } = selectBestReleaseForChannel(
+        releases,
         updaterState.currentVersion,
         channel,
         'browser',
       );
+
       if (!best) {
+        if (incompleteNewerCandidate) {
+          const missingLabel = formatMissingAssetsLabel(incompleteNewerCandidate, 'browser');
+          const msgEn = `Release v${incompleteNewerCandidate.version} was found on GitHub, but required Windows asset(s) are missing: ${missingLabel}.`;
+          const msgKa = `GitHub-ზე მოიძებნა v${incompleteNewerCandidate.version}, მაგრამ აკლია სავალდებულო ფაილები: ${missingLabel}.`;
+          setUpdaterState((prev) => ({
+            ...prev,
+            stage: 'error',
+            checkInProgress: false,
+            availableRelease: null,
+            latestKnownRelease: incompleteNewerCandidate,
+            error: msgEn,
+            errorCode: 'MISSING_UPDATE_ASSETS',
+            statusCode: 'MISSING_UPDATE_ASSETS',
+            diagnosticDetails: `Release ${incompleteNewerCandidate.tagName} missing: ${missingLabel}`,
+            lastCheckedAt: now,
+            lastCheckMessage: msgEn,
+            lastCheckMessageKa: msgKa,
+          }));
+          return;
+        }
+
+        if (invalidMetadataCount > 0 && !latestCheckedCandidate && rejectedCount === releases.length) {
+          const msgEn = 'GitHub Releases returned entries without valid QartuGame semantic version metadata.';
+          const msgKa = 'GitHub Releases-ის ჩანაწერებს აკლია ვალიდური ვერსიის მეტამონაცემები.';
+          setUpdaterState((prev) => ({
+            ...prev,
+            stage: 'error',
+            checkInProgress: false,
+            availableRelease: null,
+            latestKnownRelease: null,
+            error: msgEn,
+            errorCode: 'INVALID_RELEASE_METADATA',
+            statusCode: 'INVALID_RELEASE_METADATA',
+            lastCheckedAt: now,
+            lastCheckMessage: msgEn,
+            lastCheckMessageKa: msgKa,
+          }));
+          return;
+        }
+
         setUpdaterState((prev) => ({
           ...prev,
           stage: 'up_to_date',
           checkInProgress: false,
           availableRelease: null,
           latestKnownRelease: latestCheckedCandidate,
+          error: null,
+          errorCode: null,
+          statusCode: latestCheckedCandidate ? 'NO_NEWER_VERSION' : 'NO_PUBLISHED_RELEASES',
           lastCheckedAt: now,
           lastCheckMessage: `QartuGame v${prev.currentVersion} is up to date (${channel} channel).`,
           lastCheckMessageKa: `QartuGame v${prev.currentVersion} განახლებულია (${channel} არხი).`,
         }));
         return;
       }
+
       setUpdaterState((prev) => ({
         ...prev,
         stage: 'available',
@@ -475,19 +538,38 @@ export default function App() {
         availableRelease: best,
         latestKnownRelease: best,
         deferredByUser: false,
+        statusCode: 'UPDATE_AVAILABLE',
         lastCheckedAt: now,
         lastCheckMessage: `QartuGame v${best.version} (${best.channel}) is available on GitHub.`,
         lastCheckMessageKa: `GitHub-ზე ხელმისაწვდომია QartuGame v${best.version} (${best.channel}).`,
       }));
     } catch (err) {
+      if (err instanceof UpdateDiscoveryError) {
+        setUpdaterState((prev) => ({
+          ...prev,
+          stage: 'error',
+          checkInProgress: false,
+          error: err.message,
+          errorCode: err.code,
+          statusCode: err.code,
+          diagnosticDetails: err.httpStatus ? `HTTP ${err.httpStatus}` : err.code,
+          lastCheckedAt: now,
+          lastCheckMessage: err.message,
+          lastCheckMessageKa: err.messageKa,
+        }));
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to reach GitHub Releases.';
       setUpdaterState((prev) => ({
         ...prev,
         stage: 'error',
         checkInProgress: false,
         error: msg,
-        errorCode: 'NETWORK_ERROR',
+        errorCode: 'UPDATE_NETWORK_ERROR',
+        statusCode: 'UPDATE_NETWORK_ERROR',
         lastCheckedAt: now,
+        lastCheckMessage: msg,
+        lastCheckMessageKa: 'GitHub Releases-თან დაკავშირება ვერ მოხერხდა.',
       }));
     }
   };

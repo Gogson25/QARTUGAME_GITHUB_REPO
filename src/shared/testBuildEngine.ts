@@ -101,7 +101,7 @@ export function validateCompiledBuildOutput(
   format: 'locres' | 'po' | 'csv' | 'json' | 'pak',
   bytes: Uint8Array,
   expectedCount: number,
-): { valid: boolean; warnings: string[]; parsedCount?: number } {
+): { valid: boolean; warnings: string[]; parsedCount?: number; replacementCharCount?: number } {
   const warnings: string[] = [];
   if (!bytes || bytes.byteLength === 0) {
     return { valid: false, warnings: ['Compiled output file is empty (0 bytes).'] };
@@ -122,7 +122,18 @@ export function validateCompiledBuildOutput(
           `.locres entry count (${reparsed.entries.length}) differs from source entries (${expectedCount}).`,
         );
       }
-      return { valid: true, warnings, parsedCount: reparsed.entries.length };
+      const corruptedEntries = reparsed.entries.filter((e) => e.value.includes('\uFFFD'));
+      if (corruptedEntries.length > 0) {
+        warnings.push(
+          `Detected U+FFFD replacement character (◆?) inside ${corruptedEntries.length} compiled .locres string(s) (e.g. ${corruptedEntries[0].namespace}::${corruptedEntries[0].key}). Check ANSI/UTF-8 source decoding.`,
+        );
+      }
+      return {
+        valid: true,
+        warnings,
+        parsedCount: reparsed.entries.length,
+        replacementCharCount: corruptedEntries.length,
+      };
     } catch (err) {
       return {
         valid: false,

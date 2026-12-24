@@ -53,15 +53,15 @@ function sanitizeFileBase(name: string): string {
 function classifyReferenceCategory(refPath: string): FontReferenceCategory {
   const lower = refPath.toLowerCase();
   if (lower.includes('subtitle') || lower.includes('caption')) return 'subtitle';
-  if (lower.includes('dialog') || lower.includes('convo')) return 'dialogue';
-  if (lower.includes('setting') || lower.includes('option') || lower.includes('audio_menu') || lower.includes('graphics_menu')) return 'settings';
+  if (lower.includes('dialog') || lower.includes('convo') || lower.includes('voiceline')) return 'dialogue';
+  if (lower.includes('setting') || lower.includes('option') || lower.includes('audio') || lower.includes('graphics') || lower.includes('video') || lower.includes('control')) return 'settings';
   if (lower.includes('pause') || lower.includes('esc_menu')) return 'pause';
   if (lower.includes('inventory') || lower.includes('item_slot') || lower.includes('backpack')) return 'inventory';
   if (lower.includes('loading') || lower.includes('splash') || lower.includes('loadscreen')) return 'loading';
   if (lower.includes('notif') || lower.includes('toast') || lower.includes('popup') || lower.includes('modal') || lower.includes('alert')) return 'notification';
-  if (lower.includes('menu') || lower.includes('title') || lower.includes('lobby')) return 'menu';
+  if (lower.includes('menu') || lower.includes('title') || lower.includes('lobby') || lower.includes('credits')) return 'menu';
   if (lower.includes('hud') || lower.includes('crosshair') || lower.includes('health')) return 'hud';
-  if (lower.includes('/ui/') || lower.includes('commonui') || lower.includes('style') || lower.includes('slate') || lower.includes('widget') || lower.includes('wbp_')) return 'ui';
+  if (lower.includes('/ui/') || lower.includes('_ui/') || lower.includes('5_ui/') || lower.includes('commonui') || lower.includes('style') || lower.includes('slate') || lower.includes('widget') || lower.includes('wbp_') || lower.includes('/w_')) return 'ui';
   return 'unknown';
 }
 
@@ -381,6 +381,7 @@ export async function scanAndExtractProjectFonts(params: {
         name: s,
         isPrimary: idx === 0,
       })),
+      companions: dto.companions ?? [],
       extractedPreviewPath: previewPath,
       archivePath,
       sourceHash: dto.sourceHash || undefined,
@@ -535,13 +536,20 @@ export async function scanAndExtractProjectFonts(params: {
           undefined,
           params.aesKey,
         );
+        const ufontBases = new Set(
+          listed.entries
+            .filter((it) => it.path.toLowerCase().endsWith('.ufont'))
+            .map((it) => it.path.toLowerCase().slice(0, -6)),
+        );
         for (const item of listed.entries) {
           const lower = item.path.toLowerCase();
+          const noUasset = lower.endsWith('.uasset') ? lower.slice(0, -7) : '';
+          const hasCompanionUfont = noUasset ? ufontBases.has(noUasset) : false;
           if (
             lower.endsWith('.ttf') ||
             lower.endsWith('.otf') ||
             lower.endsWith('.ufont') ||
-            (lower.endsWith('.uasset') && (lower.includes('/fonts/') || lower.includes('/font/') || lower.includes('fontface')))
+            (lower.endsWith('.uasset') && (hasCompanionUfont || lower.includes('/fonts/') || lower.includes('/font/') || lower.includes('fontface') || lower.includes('compositefont')))
           ) {
             sawArchive = true;
             registerDto(
@@ -549,7 +557,8 @@ export async function scanAndExtractProjectFonts(params: {
                 path: item.path,
                 assetName: path.basename(item.path, path.extname(item.path)),
                 unrealClass: lower.endsWith('.ttf') || lower.endsWith('.otf') ? 'SFNT' : 'FontFace',
-                storageKind: lower.endsWith('.ufont') ? 'ufont_container' : lower.endsWith('.ttf') || lower.endsWith('.otf') ? 'standalone_sfnt' : 'embedded_fontface',
+                storageKind: lower.endsWith('.ufont') || hasCompanionUfont ? 'ufont_container' : lower.endsWith('.ttf') || lower.endsWith('.otf') ? 'standalone_sfnt' : 'embedded_fontface',
+                companions: hasCompanionUfont ? [item.path.replace(/\.uasset$/i, '.ufont')] : undefined,
                 assetCategory: lower.includes('/engine/') || lower.startsWith('engine/') ? 'engine' : 'game',
                 sizeBytes: item.uncompressedSizeBytes ?? item.sizeBytes ?? 0,
                 extracted: false,
@@ -730,6 +739,17 @@ export async function rebuildAssignedFontsForBuild(params: {
       continue;
     }
 
+    // CompositeFont UFont assets delegate rendering to referenced FontFace sub-assets rather than owning a .ufont file.
+    const isComposite =
+      gFont.format === 'composite' ||
+      gFont.storageKind === 'composite_font' ||
+      gFont.unrealClass === 'CompositeFont';
+
+    const hasKnownUfontCompanion =
+      gFont.storageKind === 'ufont_container' ||
+      Boolean(gFont.companions?.some((c) => c.toLowerCase().endsWith('.ufont'))) ||
+      (params.gameDir ? fs.existsSync(path.join(params.gameDir, cleanRel.replace(/\.uasset$/i, '.ufont'))) : false);
+
     // For .uasset FontFace assets: write companion .ufont (and run QartuUeHelper rebuild-font when original .uasset is loose on disk)
     const ufontRel = stagedRel.replace(/\.uasset$/i, '.ufont');
     const outUfontPath = assertPathInside(params.stageDir, path.join(params.stageDir, ufontRel));
@@ -746,7 +766,7 @@ export async function rebuildAssignedFontsForBuild(params: {
     let validated = false;
     let entryWarning: string | undefined;
 
-    if (origDiskPath) {
+    if (origDiskPath && !isComposite) {
       const outUassetPath = assertPathInside(params.stageDir, path.join(params.stageDir, stagedRel));
       const helperRes = await runUeHelper({
         toolsDir: params.toolsDir,
@@ -771,7 +791,31 @@ export async function rebuildAssignedFontsForBuild(params: {
       }
     }
 
-    if (!validated) {
+    if (!validated && isComposite) {
+      const subFaceList = (gFont.compositeSubFaces ?? []).map((s) => s.name).filter(Boolean);
+      const subHint =
+        subFaceList.length > 0
+          ? ` Map its referenced FontFace sub-assets directly: ${subFaceList.slice(0, 4).join(', ')}.`
+          : '';
+      const msg = `${gFont.name}: CompositeFont wrapper (.uasset) has no standalone .ufont payload and cannot be replaced by fabricating a fake .ufont.${subHint}`;
+      warnings.push(msg);
+      replacements.push({
+        gameFontId: gFont.id,
+        gameFontName: gFont.name,
+        originalInternalPath: gFont.internalPath,
+        originalFormat: gFont.format,
+        replacementFontId: repId,
+        replacementFontName: userFont.name,
+        replacementFormat: userFont.format,
+        outputRelativePath: stagedRel,
+        rebuiltMethod: 'skipped_unsupported',
+        validated: false,
+        warning: msg,
+      });
+      continue;
+    }
+
+    if (!validated && hasKnownUfontCompanion) {
       // Write validated companion .ufont payload at exact package path
       fs.writeFileSync(outUfontPath, repBytes);
       const verify = inspectFontBinary(fs.readFileSync(outUfontPath));
@@ -784,6 +828,13 @@ export async function rebuildAssignedFontsForBuild(params: {
       } else {
         warnings.push(`${gFont.name}: Companion .ufont validation failed.`);
       }
+    } else if (!validated) {
+      const msg =
+        entryWarning ||
+        `${gFont.name}: Embedded cooked FontFace (.uasset) has no companion .ufont payload on disk and could not be rewritten without original cooked .uasset bytes.`;
+      helperMethod = 'skipped_unsupported';
+      entryWarning = msg;
+      warnings.push(msg);
     }
 
     replacements.push({
@@ -794,7 +845,7 @@ export async function rebuildAssignedFontsForBuild(params: {
       replacementFontId: repId,
       replacementFontName: userFont.name,
       replacementFormat: userFont.format,
-      outputRelativePath: ufontRel,
+      outputRelativePath: hasKnownUfontCompanion ? ufontRel : stagedRel,
       rebuiltMethod: helperMethod,
       validated,
       warning: entryWarning,

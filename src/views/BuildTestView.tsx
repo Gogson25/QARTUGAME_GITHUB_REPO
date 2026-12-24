@@ -1080,14 +1080,15 @@ export function BuildTestView({
               <span>{isKa ? 'სულ:' : 'Total:'} {liveFontDiag.totalGameFonts}</span>
               <span>{isKa ? 'მინიჭებული:' : 'Assigned:'} {liveFontDiag.replacedCount}</span>
               <span>{isKa ? 'გადაწყობილი:' : 'Rebuilt:'} {liveFontDiag.validatedRebuiltCount}</span>
+              <span>{isKa ? 'დარჩ. ორიგინალი:' : 'Original left:'} {liveFontDiag.remainingOriginalCount ?? 0}</span>
               {liveFontDiag.offlineAtlasCount > 0 && (
                 <span className="text-[var(--qg-warning)]">Offline: {liveFontDiag.offlineAtlasCount}</span>
               )}
             </div>
             <p className="pt-1 text-[11px] text-[var(--qg-text-muted)]">
               {isKa
-                ? 'თუ ქართული ასოები კუბიკებად (□□□) ჩანს, ფონტებს აკლია ქართული გლიფები — მიანიჭეთ ჩანაცვლება Fonts სტუდიაში.'
-                : 'If characters render as tofu squares (□□□), the game font lacks Georgian glyphs — assign a replacement in the Fonts studio.'}
+                ? 'თუ მეორეულ ეკრანებში კითხვის ნიშნები (◆?) ან კუბიკები ჩანს, შეამოწმეთ დარჩენილი ორიგინალი ან CompositeFont ფონტები.'
+                : 'If secondary screens show diamond ? (◆?) or boxes, check remaining original game/Engine fonts or CompositeFont sub-faces.'}
             </p>
             {(isKa ? liveFontDiag.warningsKa : liveFontDiag.warningsEn).map((w, idx) => (
               <div key={idx} className="text-[11px] text-[var(--qg-warning)]">• {w}</div>
@@ -1104,6 +1105,36 @@ export function BuildTestView({
                     <span className="font-mono">{liveFontDiag.uncoveredScreens.join(', ')}</span>
                   </div>
                 )}
+              </div>
+            )}
+            {liveFontDiag.fontVerificationStages && liveFontDiag.fontVerificationStages.length > 0 && (
+              <div className="mt-2.5 space-y-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
+                  {isKa ? 'ფონტების 8-საფეხურიანი ვერიფიკაცია' : '8-Stage Font Verification'}
+                </div>
+                {liveFontDiag.fontVerificationStages.map((st) => (
+                  <div key={st.id} className="flex items-start justify-between gap-2 text-[10px]">
+                    <span className="text-[var(--qg-text-secondary)]">
+                      {st.order}. {isKa ? st.labelKa : st.labelEn}
+                      <span className="ml-1.5 font-mono text-[var(--qg-text-muted)]">
+                        ({isKa ? st.detailKa : st.detailEn})
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono font-semibold uppercase ${
+                        st.status === 'pass'
+                          ? 'text-[var(--qg-success)]'
+                          : st.status === 'fail'
+                            ? 'text-[var(--qg-error)]'
+                            : st.status === 'warning'
+                              ? 'text-[var(--qg-warning)]'
+                              : 'text-[var(--qg-text-muted)]'
+                      }`}
+                    >
+                      {st.status}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
             {latestBuild?.fontReplacements && latestBuild.fontReplacements.length > 0 && (

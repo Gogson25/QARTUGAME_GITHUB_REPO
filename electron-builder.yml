@@ -7,7 +7,8 @@ directories:
 publish:
   - provider: github
     owner: Gogson25
-    repo: QARTUGAME_GITHUB_REPO
+    repo: QartuGame-Releases
+    private: false
     releaseType: release
 files:
   - dist/**/*

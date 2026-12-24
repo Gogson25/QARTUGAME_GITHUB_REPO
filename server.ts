@@ -228,7 +228,7 @@ async function startServer() {
   });
 
   app.get('/api/release/latest', async (_req, res) => {
-    const repoSlug = process.env.QARTUGAME_GITHUB_REPO?.trim();
+    const repoSlug = process.env.QARTUGAME_GITHUB_REPO?.trim() || 'Gogson25/QartuGame-Releases';
     if (!isValidGitHubRepoSlug(repoSlug)) {
       res.json(buildNotReadyRelease('not_configured'));
       return;

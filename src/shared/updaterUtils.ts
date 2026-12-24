@@ -1,14 +1,24 @@
 import type {
   UpdateChannel,
+  UpdateErrorCode,
   UpdateReleaseAsset,
   UpdateReleaseMetadata,
 } from './types.js';
 
 export const QARTUGAME_GITHUB_OWNER = 'Gogson25';
-export const QARTUGAME_GITHUB_REPO = 'QARTUGAME_GITHUB_REPO';
+export const QARTUGAME_GITHUB_REPO = 'QartuGame-Releases';
 export const QARTUGAME_GITHUB_REPO_SLUG = `${QARTUGAME_GITHUB_OWNER}/${QARTUGAME_GITHUB_REPO}`;
-export const QARTUGAME_RELEASES_API_URL = `https://api.github.com/repos/${QARTUGAME_GITHUB_REPO_SLUG}/releases?per_page=30`;
+export const QARTUGAME_RELEASES_API_URL = `https://api.github.com/repos/${QARTUGAME_GITHUB_REPO_SLUG}/releases?per_page=100`;
 export const QARTUGAME_RELEASES_HTML_URL = `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases`;
+export const QARTUGAME_FALLBACK_APP_VERSION = '1.0.1';
+
+export const QARTU_RELEASE_ASSETS = {
+  SETUP_EXE: 'QartuGame-Setup.exe',
+  SETUP_BLOCKMAP: 'QartuGame-Setup.exe.blockmap',
+  PORTABLE_EXE: 'QartuGame-Portable.exe',
+  LATEST_YML: 'latest.yml',
+  SHA256SUMS: 'SHA256SUMS.txt',
+} as const;
 
 const ALLOWED_UPDATE_HOSTS = new Set([
   'github.com',
@@ -45,6 +55,20 @@ export interface GitHubReleaseDto {
   published_at?: string;
   html_url?: string;
   assets?: GitHubReleaseAssetDto[];
+}
+
+export class UpdateDiscoveryError extends Error {
+  code: UpdateErrorCode;
+  httpStatus?: number;
+  messageKa: string;
+
+  constructor(code: UpdateErrorCode, messageEn: string, messageKa: string, httpStatus?: number) {
+    super(messageEn);
+    this.name = 'UpdateDiscoveryError';
+    this.code = code;
+    this.messageKa = messageKa;
+    this.httpStatus = httpStatus;
+  }
 }
 
 export function classifyReleaseChannel(rawVersion: string, isPrereleaseFlag?: boolean): UpdateChannel {
@@ -231,46 +255,76 @@ export function parseGitHubReleaseToMetadata(dto: GitHubReleaseDto): ReleaseVali
     if (!name || !isSafeUpdateUrl(url)) continue;
 
     const sizeBytes = typeof a.size === 'number' && Number.isFinite(a.size) ? Math.max(0, a.size) : 0;
+    if (sizeBytes <= 0) continue;
     const sha256 = normalizeReleaseSha256(a.digest);
 
-    if (lower === 'latest.yml' || (channel === 'beta' && lower === 'beta.yml') || (channel === 'dev' && lower === 'alpha.yml')) {
+    if (
+      lower === 'latest.yml' ||
+      (channel === 'beta' && lower === 'beta.yml') ||
+      (channel === 'dev' && lower === 'alpha.yml')
+    ) {
       latestYmlAsset = { name, url, sizeBytes, sha256 };
-    } else if (lower.endsWith('.blockmap')) {
+    } else if (
+      lower === QARTU_RELEASE_ASSETS.SETUP_BLOCKMAP.toLowerCase() ||
+      (lower.endsWith('.blockmap') && lower.includes('setup'))
+    ) {
       blockmapPresent = true;
-    } else if (lower === 'sha256sums.txt' || lower === 'checksums.txt') {
+    } else if (lower === QARTU_RELEASE_ASSETS.SHA256SUMS.toLowerCase() || lower === 'checksums.txt') {
       checksumsAsset = { name, url, sizeBytes, sha256 };
-    } else if (lower.endsWith('.exe') && lower.includes('portable')) {
+    } else if (
+      lower === QARTU_RELEASE_ASSETS.PORTABLE_EXE.toLowerCase() ||
+      (lower.endsWith('.exe') && lower.includes('portable'))
+    ) {
       portableAsset = { name, url, sizeBytes, sha256 };
-    } else if (lower.endsWith('.exe') && (lower.includes('setup') || !lower.includes('portable'))) {
+    } else if (
+      lower === QARTU_RELEASE_ASSETS.SETUP_EXE.toLowerCase() ||
+      (lower.endsWith('.exe') && lower.includes('setup'))
+    ) {
       nsisAsset = { name, url, sizeBytes, sha256 };
     }
   }
 
-  // Never treat an incomplete release (without any valid Windows installer/portable exe) as an update
-  if (!nsisAsset && !portableAsset) {
-    return { valid: false, reason: 'Release contains no verified Windows executable assets.' };
-  }
+  const missingNsisAssets: string[] = [];
+  if (!nsisAsset) missingNsisAssets.push(QARTU_RELEASE_ASSETS.SETUP_EXE);
+  if (!blockmapPresent) missingNsisAssets.push(QARTU_RELEASE_ASSETS.SETUP_BLOCKMAP);
+  if (!latestYmlAsset) missingNsisAssets.push(QARTU_RELEASE_ASSETS.LATEST_YML);
 
+  const missingPortableAssets: string[] = [];
+  if (!portableAsset) missingPortableAssets.push(QARTU_RELEASE_ASSETS.PORTABLE_EXE);
+
+  const nsisAutoUpdateComplete = missingNsisAssets.length === 0;
   const releaseUrl = isSafeUpdateUrl(dto.html_url) ? dto.html_url : undefined;
-  const nsisAutoUpdateComplete = Boolean(nsisAsset && latestYmlAsset);
+
+  const metadata: UpdateReleaseMetadata = {
+    version: parsedVer.raw,
+    tagName,
+    title: typeof dto.name === 'string' && dto.name.trim() ? dto.name.trim() : `QartuGame v${parsedVer.raw}`,
+    channel,
+    publishedAt: typeof dto.published_at === 'string' ? dto.published_at : undefined,
+    releaseNotes: sanitizeReleaseNotes(dto.body),
+    releaseUrl,
+    nsisAsset,
+    portableAsset,
+    checksumsUrl: checksumsAsset?.url,
+    latestYmlPresent: Boolean(latestYmlAsset),
+    blockmapPresent,
+    checksumsPresent: Boolean(checksumsAsset),
+    missingNsisAssets,
+    missingPortableAssets,
+    nsisAutoUpdateComplete,
+  };
+
+  if (!nsisAsset && !portableAsset) {
+    return {
+      valid: false,
+      metadata,
+      reason: 'Release contains no verified Windows executable assets.',
+    };
+  }
 
   return {
     valid: true,
-    metadata: {
-      version: parsedVer.raw,
-      tagName,
-      title: typeof dto.name === 'string' && dto.name.trim() ? dto.name.trim() : `QartuGame v${parsedVer.raw}`,
-      channel,
-      publishedAt: typeof dto.published_at === 'string' ? dto.published_at : undefined,
-      releaseNotes: sanitizeReleaseNotes(dto.body),
-      releaseUrl,
-      nsisAsset,
-      portableAsset,
-      checksumsUrl: checksumsAsset?.url,
-      latestYmlPresent: Boolean(latestYmlAsset),
-      blockmapPresent,
-      nsisAutoUpdateComplete,
-    },
+    metadata,
   };
 }
 
@@ -282,35 +336,66 @@ export function selectBestReleaseForChannel(
 ): {
   best: UpdateReleaseMetadata | null;
   latestCheckedCandidate: UpdateReleaseMetadata | null;
+  incompleteNewerCandidate: UpdateReleaseMetadata | null;
   rejectedCount: number;
+  invalidMetadataCount: number;
 } {
   let latestCheckedCandidate: UpdateReleaseMetadata | null = null;
+  let incompleteNewerCandidate: UpdateReleaseMetadata | null = null;
   let best: UpdateReleaseMetadata | null = null;
   let rejectedCount = 0;
+  let invalidMetadataCount = 0;
 
   for (const dto of releases) {
-    const parsed = parseGitHubReleaseToMetadata(dto);
-    if (!parsed.valid || !parsed.metadata) {
+    if (!dto || dto.draft) {
       rejectedCount += 1;
       continue;
     }
+
+    const parsed = parseGitHubReleaseToMetadata(dto);
     const meta = parsed.metadata;
+
+    if (!meta) {
+      rejectedCount += 1;
+      invalidMetadataCount += 1;
+      continue;
+    }
+
     if (!isChannelAllowed(meta.channel, selectedChannel)) {
       continue;
     }
 
-    // Track highest channel-matching release even if equal/older so UI can show "latest available"
+    if (!parsed.valid) {
+      rejectedCount += 1;
+      if (compareSemver(meta.version, currentVersion) > 0) {
+        if (!incompleteNewerCandidate || compareSemver(meta.version, incompleteNewerCandidate.version) > 0) {
+          incompleteNewerCandidate = meta;
+        }
+      }
+      continue;
+    }
+
+    // Track highest valid channel-matching release even if equal/older so UI can show "latest available"
     if (!latestCheckedCandidate || compareSemver(meta.version, latestCheckedCandidate.version) > 0) {
       latestCheckedCandidate = meta;
     }
 
-    // Require complete NSIS metadata (latest.yml + Setup.exe) for NSIS auto-updater
-    if (edition === 'nsis' && !meta.nsisAutoUpdateComplete) {
+    const editionComplete =
+      edition === 'nsis'
+        ? meta.nsisAutoUpdateComplete
+        : edition === 'portable'
+          ? Boolean(meta.portableAsset)
+          : edition === 'browser'
+            ? Boolean(meta.nsisAsset || meta.portableAsset)
+            : meta.nsisAutoUpdateComplete;
+
+    if (!editionComplete) {
       rejectedCount += 1;
-      continue;
-    }
-    if (edition === 'portable' && !meta.portableAsset) {
-      rejectedCount += 1;
+      if (compareSemver(meta.version, currentVersion) > 0) {
+        if (!incompleteNewerCandidate || compareSemver(meta.version, incompleteNewerCandidate.version) > 0) {
+          incompleteNewerCandidate = meta;
+        }
+      }
       continue;
     }
 
@@ -321,7 +406,194 @@ export function selectBestReleaseForChannel(
     }
   }
 
-  return { best, latestCheckedCandidate, rejectedCount };
+  return { best, latestCheckedCandidate, incompleteNewerCandidate, rejectedCount, invalidMetadataCount };
+}
+
+function parseNextLinkHeader(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  for (const part of linkHeader.split(',')) {
+    const match = /<([^>]+)>\s*;\s*rel="next"/i.exec(part.trim());
+    if (match && isSafeUpdateUrl(match[1])) {
+      try {
+        const u = new URL(match[1]);
+        if (u.hostname.toLowerCase() === 'api.github.com') {
+          return u.toString();
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    }
+  }
+  return null;
+}
+
+export async function fetchGitHubReleasesWithDiagnostics(options?: {
+  fetchFn?: typeof fetch;
+  userAgent?: string;
+  apiUrl?: string;
+  timeoutMs?: number;
+  maxPages?: number;
+}): Promise<GitHubReleaseDto[]> {
+  const fetchFn = options?.fetchFn ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 12000;
+  const maxPages = Math.max(1, Math.min(10, options?.maxPages ?? 5));
+  const collected: GitHubReleaseDto[] = [];
+  let nextUrl: string | null = options?.apiUrl ?? QARTUGAME_RELEASES_API_URL;
+  let pageCount = 0;
+
+  while (nextUrl && pageCount < maxPages) {
+    if (!isSafeUpdateUrl(nextUrl)) {
+      throw new UpdateDiscoveryError(
+        'INVALID_RELEASE_METADATA',
+        'Blocked untrusted GitHub Releases pagination URL.',
+        'დაბლოკილია არასანდო GitHub Releases მისამართი.',
+      );
+    }
+
+    pageCount += 1;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    let res: Response;
+    try {
+      res = await fetchFn(nextUrl, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          ...(options?.userAgent ? { 'User-Agent': options.userAgent } : {}),
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timeout);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort) {
+        throw new UpdateDiscoveryError(
+          'UPDATE_TIMEOUT',
+          'Update check timed out while contacting GitHub Releases.',
+          'GitHub Releases-თან დაკავშირების დრო ამოიწურა.',
+        );
+      }
+      throw new UpdateDiscoveryError(
+        'UPDATE_NETWORK_ERROR',
+        err instanceof Error && err.message ? err.message : 'Unable to reach GitHub Releases.',
+        'GitHub Releases-თან კავშირი ვერ დამყარდა. შეამოწმეთ ინტერნეტი.',
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (res.url && !isSafeUpdateUrl(res.url)) {
+      throw new UpdateDiscoveryError(
+        'UPDATE_ACCESS_DENIED',
+        'Redirected to an untrusted host while checking GitHub Releases.',
+        'განახლების შემოწმებისას გადამისამართდა არასანდო სერვერზე.',
+      );
+    }
+
+    if (res.status === 404) {
+      throw new UpdateDiscoveryError(
+        'UPDATE_SOURCE_NOT_FOUND',
+        `Official release repository (${QARTUGAME_GITHUB_REPO_SLUG}) was not found or is inaccessible (HTTP 404).`,
+        `ოფიციალური რელიზების რეპოზიტორი (${QARTUGAME_GITHUB_REPO_SLUG}) ვერ მოიძებნა ან მიუწვდომელია (HTTP 404).`,
+        404,
+      );
+    }
+
+    if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
+      const resetUnix = Number(res.headers.get('x-ratelimit-reset') || '0');
+      const resetHint =
+        Number.isFinite(resetUnix) && resetUnix > 0
+          ? ` Retry after ${new Date(resetUnix * 1000).toLocaleTimeString('en-US', { timeStyle: 'short' })}.`
+          : '';
+      throw new UpdateDiscoveryError(
+        'UPDATE_RATE_LIMITED',
+        `GitHub API rate limit exceeded (HTTP ${res.status}).${resetHint}`,
+        `GitHub API-ის მოთხოვნების ლიმიტი ამოიწურა (HTTP ${res.status}). სცადეთ მოგვიანებით.`,
+        res.status,
+      );
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      let bodyText = '';
+      try {
+        bodyText = await res.text();
+      } catch {
+        // ignore body read error
+      }
+      if (/rate\s*limit/i.test(bodyText)) {
+        throw new UpdateDiscoveryError(
+          'UPDATE_RATE_LIMITED',
+          `GitHub API rate limit exceeded (HTTP ${res.status}).`,
+          `GitHub API-ის მოთხოვნების ლიმიტი ამოიწურა (HTTP ${res.status}).`,
+          res.status,
+        );
+      }
+      throw new UpdateDiscoveryError(
+        'UPDATE_ACCESS_DENIED',
+        `Access to GitHub Releases was denied (HTTP ${res.status}).`,
+        `GitHub Releases-ზე წვდომა უარყოფილია (HTTP ${res.status}).`,
+        res.status,
+      );
+    }
+
+    if (res.status >= 500) {
+      throw new UpdateDiscoveryError(
+        'UPDATE_SOURCE_UNAVAILABLE',
+        `GitHub Releases is temporarily unavailable (HTTP ${res.status}).`,
+        `GitHub Releases დროებით მიუწვდომელია (HTTP ${res.status}).`,
+        res.status,
+      );
+    }
+
+    if (!res.ok) {
+      throw new UpdateDiscoveryError(
+        'UPDATE_SOURCE_UNAVAILABLE',
+        `GitHub Releases returned unexpected HTTP ${res.status}.`,
+        `GitHub Releases-მა დააბრუნა შეცდომა HTTP ${res.status}.`,
+        res.status,
+      );
+    }
+
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch {
+      throw new UpdateDiscoveryError(
+        'INVALID_RELEASE_METADATA',
+        'GitHub Releases returned invalid JSON metadata.',
+        'GitHub Releases-მა დააბრუნა დაზიანებული JSON მეტამონაცემები.',
+        res.status,
+      );
+    }
+
+    if (!Array.isArray(data)) {
+      throw new UpdateDiscoveryError(
+        'INVALID_RELEASE_METADATA',
+        'Unexpected GitHub Releases response format (expected release array).',
+        'GitHub Releases-ის პასუხის ფორმატი არასწორია.',
+        res.status,
+      );
+    }
+
+    collected.push(...(data as GitHubReleaseDto[]));
+    nextUrl = parseNextLinkHeader(res.headers.get('link'));
+  }
+
+  return collected;
+}
+
+export function formatMissingAssetsLabel(
+  meta: UpdateReleaseMetadata,
+  edition: 'nsis' | 'portable' | 'dev' | 'browser',
+): string {
+  const missing =
+    edition === 'portable'
+      ? meta.missingPortableAssets ?? []
+      : edition === 'nsis' || edition === 'dev'
+        ? meta.missingNsisAssets ?? []
+        : [...(meta.missingNsisAssets ?? []), ...(meta.missingPortableAssets ?? [])];
+  return missing.length > 0 ? missing.join(', ') : QARTU_RELEASE_ASSETS.SETUP_EXE;
 }
 
 export function formatUpdateBytes(bytes: number | undefined | null): string {

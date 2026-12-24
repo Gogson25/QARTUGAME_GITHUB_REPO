@@ -99,7 +99,18 @@ class BinaryReader {
       if (length > 10_000_000) throw new Error(`Invalid ANSI FString length: ${length}`);
       const raw = this.readBytes(length);
       const trimmed = raw[raw.length - 1] === 0 ? raw.subarray(0, raw.length - 1) : raw;
-      return new TextDecoder('utf-8', { fatal: false }).decode(trimmed);
+      // Positive length in UE .locres represents ASCII / ANSI (Windows-1252) or UTF-8 bytes.
+      // Try strict UTF-8 first so valid UTF-8 passes, falling back cleanly to Windows-1252 / Latin1
+      // instead of injecting U+FFFD (◆?) on single-byte ANSI characters (e.g., curly quotes, dashes).
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(trimmed);
+      } catch {
+        try {
+          return new TextDecoder('windows-1252', { fatal: false }).decode(trimmed);
+        } catch {
+          return new TextDecoder('latin1', { fatal: false }).decode(trimmed);
+        }
+      }
     }
     // UTF-16LE string: negative length means -length UTF-16 code units
     const charCount = -length;
@@ -509,12 +520,15 @@ export interface LocresRoundTripResult {
   expectedCount: number;
   missingKeys: string[];
   mismatchedValues: string[];
+  replacementCharCount: number;
+  replacementCharKeys: string[];
   error?: string;
 }
 
 /**
  * Reopens a compiled .locres binary with parseLocres and verifies every expected (namespace, key)
- * pair and Georgian value survived serialization intact without dropping duplicate-value keys.
+ * pair and Georgian value survived serialization intact without dropping duplicate-value keys
+ * or introducing U+FFFD replacement characters.
  */
 export function verifyLocresRoundTrip(
   bytes: Uint8Array,
@@ -524,12 +538,23 @@ export function verifyLocresRoundTrip(
   try {
     const reopened = parseLocres(bytes);
     const byId = new Map<string, LocresEntry>();
+    const replacementCharKeys: string[] = [];
+    let replacementCharCount = 0;
+
     for (const item of reopened.entries) {
       byId.set(`${item.namespace}\u0000${item.key}`, item);
+      if (item.value.includes('\uFFFD')) {
+        replacementCharCount += 1;
+        if (replacementCharKeys.length < 25) {
+          replacementCharKeys.push(`${item.namespace}::${item.key}`);
+        }
+      }
     }
 
     const missingKeys: string[] = [];
     const mismatchedValues: string[] = [];
+    let introducedReplacementChars = 0;
+
     for (const exp of dedupedExpected) {
       const id = `${exp.namespace}\u0000${exp.key}`;
       const actual = byId.get(id);
@@ -537,10 +562,15 @@ export function verifyLocresRoundTrip(
         if (missingKeys.length < 25) missingKeys.push(`${exp.namespace}::${exp.key}`);
       } else if (actual.value !== exp.value) {
         if (mismatchedValues.length < 25) mismatchedValues.push(`${exp.namespace}::${exp.key}`);
+      } else if (actual.value.includes('\uFFFD') && !exp.value.includes('\uFFFD')) {
+        introducedReplacementChars += 1;
       }
     }
 
-    const ok = missingKeys.length === 0 && mismatchedValues.length === 0;
+    const ok =
+      missingKeys.length === 0 &&
+      mismatchedValues.length === 0 &&
+      introducedReplacementChars === 0;
     return {
       ok,
       version: reopened.version,
@@ -548,11 +578,15 @@ export function verifyLocresRoundTrip(
       expectedCount: dedupedExpected.length,
       missingKeys,
       mismatchedValues,
+      replacementCharCount,
+      replacementCharKeys,
       error: ok
         ? undefined
         : missingKeys.length > 0
           ? `Round-trip check failed: ${missingKeys.length} key(s) missing after reopening .locres.`
-          : `Round-trip check failed: ${mismatchedValues.length} value(s) changed after reopening .locres.`,
+          : mismatchedValues.length > 0
+            ? `Round-trip check failed: ${mismatchedValues.length} value(s) changed after reopening .locres.`
+            : `Round-trip check failed: ${introducedReplacementChars} value(s) contain unexpected U+FFFD replacement characters.`,
     };
   } catch (err) {
     return {
@@ -562,6 +596,8 @@ export function verifyLocresRoundTrip(
       expectedCount: dedupedExpected.length,
       missingKeys: [],
       mismatchedValues: [],
+      replacementCharCount: 0,
+      replacementCharKeys: [],
       error: err instanceof Error ? err.message : 'Unable to reopen compiled .locres binary.',
     };
   }

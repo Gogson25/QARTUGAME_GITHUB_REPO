@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish QartuGame installer, portable exe, updater metadata, and checksums as a GitHub Release'
+        description: 'Publish QartuGame installer, portable exe, updater metadata, and checksums to Gogson25/QartuGame-Releases'
         required: false
         default: 'true'
         type: choice
@@ -18,7 +18,7 @@ on:
           - 'false'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
@@ -32,6 +32,141 @@ jobs:
         with:
           node-version: 22
 
+      - name: Validate version consistency & release target
+        id: release_meta
+        shell: pwsh
+        env:
+          QARTUGAME_RELEASES_TOKEN: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (!(Test-Path package.json)) { throw "Missing package.json" }
+          if (!(Test-Path package-lock.json)) { throw "Missing package-lock.json for reproducible builds." }
+
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $lock = Get-Content -Raw package-lock.json | ConvertFrom-Json
+          $pkgVer = [string]$pkg.version
+          $lockVer = [string]$lock.version
+          $lockRootVer = if ($lock.packages -and $lock.packages."") { [string]$lock.packages."".version } else { $lockVer }
+
+          if ($pkgVer -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "package.json version '$pkgVer' is not a valid semantic version."
+          }
+          if ($pkgVer -ne $lockVer -or $pkgVer -ne $lockRootVer) {
+            throw "Version mismatch: package.json='$pkgVer', package-lock.json='$lockVer', root package='$lockRootVer'."
+          }
+
+          $shouldPublish = $false
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $tag = "${{ github.ref_name }}"
+            if ($tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+              throw "Release tag '$tag' must match SemVer pattern vX.Y.Z."
+            }
+            $expectedVer = $tag.Substring(1)
+            if ($expectedVer -ne $pkgVer) {
+              throw "Strict version mismatch: Git tag '$tag' ($expectedVer) does not match package.json version '$pkgVer'."
+            }
+            $shouldPublish = $true
+          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.publish_release }}" -eq "true") {
+            $tag = "v$pkgVer"
+            $shouldPublish = $true
+          } else {
+            $tag = "v$pkgVer"
+          }
+
+          $isPrerelease = $pkgVer -match '-'
+          $publicRepo = "Gogson25/QartuGame-Releases"
+          $headSha = ""
+
+          if ($shouldPublish) {
+            if ([string]::IsNullOrWhiteSpace($env:QARTUGAME_RELEASES_TOKEN)) {
+              throw "QARTUGAME_RELEASES_TOKEN secret is required to publish releases to $publicRepo."
+            }
+
+            $headers = @{
+              Accept = "application/vnd.github+json"
+              Authorization = "Bearer $($env:QARTUGAME_RELEASES_TOKEN)"
+              "X-GitHub-Api-Version" = "2022-11-28"
+              "User-Agent" = "QartuGame-CI/$pkgVer"
+            }
+
+            function Parse-SemverObj([string]$raw) {
+              $clean = $raw.Trim().TrimStart('v', 'V')
+              if ($clean -match '^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$') {
+                return [pscustomobject]@{
+                  Valid = $true
+                  Major = [int]$Matches[1]
+                  Minor = [int]$Matches[2]
+                  Patch = [int]$Matches[3]
+                  Pre = if ($Matches[4]) { $Matches[4].Split('.') } else { @() }
+                }
+              }
+              return [pscustomobject]@{ Valid = $false }
+            }
+
+            function Compare-Semver([string]$a, [string]$b) {
+              $pa = Parse-SemverObj $a
+              $pb = Parse-SemverObj $b
+              if (-not $pa.Valid -and -not $pb.Valid) { return 0 }
+              if (-not $pa.Valid) { return -1 }
+              if (-not $pb.Valid) { return 1 }
+              if ($pa.Major -ne $pb.Major) { return $(if ($pa.Major -lt $pb.Major) { -1 } else { 1 }) }
+              if ($pa.Minor -ne $pb.Minor) { return $(if ($pa.Minor -lt $pb.Minor) { -1 } else { 1 }) }
+              if ($pa.Patch -ne $pb.Patch) { return $(if ($pa.Patch -lt $pb.Patch) { -1 } else { 1 }) }
+              if ($pa.Pre.Count -eq 0 -and $pb.Pre.Count -eq 0) { return 0 }
+              if ($pa.Pre.Count -eq 0) { return 1 }
+              if ($pb.Pre.Count -eq 0) { return -1 }
+              $maxLen = [Math]::Max($pa.Pre.Count, $pb.Pre.Count)
+              for ($i = 0; $i -lt $maxLen; $i++) {
+                if ($i -ge $pa.Pre.Count) { return -1 }
+                if ($i -ge $pb.Pre.Count) { return 1 }
+                $ia = $pa.Pre[$i]
+                $ib = $pb.Pre[$i]
+                if ($ia -eq $ib) { continue }
+                $na = 0; $nb = 0
+                $isNa = [int]::TryParse($ia, [ref]$na)
+                $isNb = [int]::TryParse($ib, [ref]$nb)
+                if ($isNa -and $isNb) { return $(if ($na -lt $nb) { -1 } else { 1 }) }
+                if ($isNa -and -not $isNb) { return -1 }
+                if (-not $isNa -and $isNb) { return 1 }
+                return [string]::CompareOrdinal($ia, $ib)
+              }
+              return 0
+            }
+
+            $repoInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo" -Headers $headers -Method Get
+            $defaultBranch = if ($repoInfo.default_branch) { [string]$repoInfo.default_branch } else { "main" }
+            $branchRef = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/git/ref/heads/$defaultBranch" -Headers $headers -Method Get
+            $headSha = [string]$branchRef.object.sha
+            if ([string]::IsNullOrWhiteSpace($headSha)) {
+              throw "Unable to resolve HEAD commit SHA on ${publicRepo}:$defaultBranch."
+            }
+
+            $existingReleases = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/releases?per_page=100" -Headers $headers -Method Get
+            foreach ($rel in $existingReleases) {
+              if ($rel.tag_name -eq $tag) {
+                throw "Duplicate release tag '$tag' already exists in $publicRepo. Bump version before releasing."
+              }
+              if (-not $rel.draft -and (Compare-Semver $pkgVer ([string]$rel.tag_name)) -le 0) {
+                throw "Version '$pkgVer' is not newer than existing published release '$($rel.tag_name)' in $publicRepo."
+              }
+            }
+
+            try {
+              $null = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/git/ref/tags/$tag" -Headers $headers -Method Get
+              throw "Git tag '$tag' already exists in $publicRepo. Bump version before releasing."
+            } catch {
+              $statusCode = $_.Exception.Response.StatusCode.value__
+              if ($statusCode -ne 404) { throw }
+            }
+          }
+
+          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "should_publish=$($shouldPublish.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "is_prerelease=$($isPrerelease.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "public_repo=$publicRepo" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "public_head_sha=$headSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
         with:
@@ -41,21 +176,15 @@ jobs:
         run: dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
 
       - name: Install dependencies (reproducible via package-lock.json)
-        shell: pwsh
-        run: |
-          if (Test-Path package-lock.json) {
-            npm ci --no-audit --no-fund
-          } else {
-            Write-Warning "package-lock.json is not committed yet; falling back to npm install. Commit package-lock.json for strict reproducible CI installs."
-            npm install --no-audit --no-fund
-          }
+        run: npm ci --no-audit --no-fund
 
       - name: Run type checks, lint & automated tests
         shell: pwsh
         run: |
-          npm run generate:icon && `
-          npm run lint && `
-          npx tsc -p tsconfig.electron.json --noEmit && `
+          $ErrorActionPreference = "Stop"
+          npm run generate:icon
+          npm run lint
+          npx tsc -p tsconfig.electron.json --noEmit
           npm test
 
       - name: Build icon, renderer, Electron bundle & Windows executables
@@ -63,9 +192,11 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
-      - name: Generate SHA256SUMS.txt & verify complete release metadata
+      - name: Validate release assets, latest.yml & generate verified SHA256SUMS.txt
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $expectedVer = "${{ steps.release_meta.outputs.version }}"
           $required = @(
             "release/QartuGame-Setup.exe",
             "release/QartuGame-Setup.exe.blockmap",
@@ -73,39 +204,89 @@ jobs:
             "release/latest.yml"
           )
           foreach ($f in $required) {
-            if (!(Test-Path $f)) { throw "Incomplete release build: missing $f" }
+            if (!(Test-Path -LiteralPath $f)) { throw "Incomplete release build: missing $f" }
+            if ((Get-Item -LiteralPath $f).Length -le 0) { throw "Empty release file: $f" }
           }
+
+          # Verify Windows PE MZ headers and minimum realistic executable size (> 1 MB)
+          foreach ($exe in @("release/QartuGame-Setup.exe", "release/QartuGame-Portable.exe")) {
+            $item = Get-Item -LiteralPath $exe
+            if ($item.Length -lt 1048576) {
+              throw "Executable $exe is suspiciously small ($($item.Length) bytes)."
+            }
+            $fs = [System.IO.File]::OpenRead($item.FullName)
+            try {
+              $hdr = New-Object byte[] 64
+              $n = $fs.Read($hdr, 0, 64)
+              if ($n -lt 64 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {
+                throw "Executable $exe lacks valid Windows PE MZ signature."
+              }
+            } finally {
+              $fs.Dispose()
+            }
+          }
+
+          # Verify latest.yml metadata matches expected SemVer and QartuGame-Setup.exe
+          $latestYml = Get-Content -Raw -LiteralPath "release/latest.yml"
+          $escapedVer = [regex]::Escape($expectedVer)
+          if ($latestYml -notmatch "(?m)^version:\s*['""]?$escapedVer['""]?\s*$") {
+            throw "latest.yml version does not match expected version '$expectedVer'. Contents:`n$latestYml"
+          }
+          if ($latestYml -notmatch 'QartuGame-Setup\.exe') {
+            throw "latest.yml does not reference QartuGame-Setup.exe. Contents:`n$latestYml"
+          }
+          if ($latestYml -notmatch '(?m)^sha512:\s*\S+') {
+            throw "latest.yml is missing sha512 integrity digest."
+          }
+
           $hashFiles = @(
             "release/QartuGame-Setup.exe",
-            "release/QartuGame-Portable.exe"
+            "release/QartuGame-Setup.exe.blockmap",
+            "release/QartuGame-Portable.exe",
+            "release/latest.yml"
           )
+          $expectedMap = @{}
           $lines = foreach ($hf in $hashFiles) {
-            $hash = (Get-FileHash -Path $hf -Algorithm SHA256).Hash.ToLower()
+            $hash = (Get-FileHash -LiteralPath $hf -Algorithm SHA256).Hash.ToLowerInvariant()
             $name = Split-Path -Path $hf -Leaf
+            $expectedMap[$name] = $hash
             "$hash  $name"
           }
-          Set-Content -Path "release/SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding ascii -NoNewline
-          Add-Content -Path "release/SHA256SUMS.txt" -Value "`n" -NoNewline
-          Get-Item release/QartuGame-*, release/latest.yml, release/SHA256SUMS.txt | Format-Table Name, Length
-          Get-Content release/SHA256SUMS.txt
+          Set-Content -LiteralPath "release/SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding ascii -NoNewline
+          Add-Content -LiteralPath "release/SHA256SUMS.txt" -Value "`n" -NoNewline
 
-      - name: Resolve release tag version
-        id: release_meta
-        shell: pwsh
-        run: |
-          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
-          $pkgVer = [string]$pkg.version
-          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
-            $tag = "${{ github.ref_name }}"
-            $expectedVer = $tag.Substring(1)
-            if ($expectedVer -ne $pkgVer) {
-              Write-Warning "Tag version ($expectedVer) differs from package.json version ($pkgVer)."
-            }
-          } else {
-            $tag = "v$pkgVer"
+          # Self-verify SHA256SUMS.txt format and hashes
+          $sumLines = Get-Content -LiteralPath "release/SHA256SUMS.txt" | Where-Object { $_ -and $_.Trim().Length -gt 0 }
+          if ($sumLines.Count -ne $hashFiles.Count) {
+            throw "SHA256SUMS.txt line count mismatch."
           }
-          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "version=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          foreach ($sl in $sumLines) {
+            if ($sl -notmatch '^([a-f0-9]{64})\s{2}(.+)$') {
+              throw "Invalid SHA256SUMS.txt entry: $sl"
+            }
+            $recordedHash = $Matches[1]
+            $fileName = $Matches[2].Trim()
+            if ($expectedMap[$fileName] -ne $recordedHash) {
+              throw "SHA256SUMS.txt verification failed for $fileName."
+            }
+          }
+
+          $notes = @(
+            "# QartuGame v$expectedVer",
+            "",
+            "Official Windows x64 release artifacts for **QartuGame**.",
+            "",
+            "## Downloads",
+            "- **QartuGame-Setup.exe** — Windows Installer (supports automatic in-app updates via electron-updater)",
+            "- **QartuGame-Portable.exe** — Portable Windows edition (supports verified in-app self-updates)",
+            "- **SHA256SUMS.txt** — SHA-256 verification checksums for all release assets",
+            "",
+            "Your local projects, SQLite database, fonts, TM library, and settings are preserved across updates."
+          ) -join "`n"
+          Set-Content -LiteralPath "release/RELEASE_NOTES.md" -Value $notes -Encoding utf8
+
+          Get-Item release/QartuGame-*, release/latest.yml, release/SHA256SUMS.txt | Format-Table Name, Length
+          Get-Content -LiteralPath release/SHA256SUMS.txt
 
       - name: Upload Windows Installer & Updater Artifacts
         uses: actions/upload-artifact@v7
@@ -119,15 +300,44 @@ jobs:
             release/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish GitHub Release Assets
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == 'true')
+      - name: Create release tag in public Gogson25/QartuGame-Releases repository
+        if: steps.release_meta.outputs.should_publish == 'true'
+        shell: pwsh
+        env:
+          QARTUGAME_RELEASES_TOKEN: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $publicRepo = "${{ steps.release_meta.outputs.public_repo }}"
+          $tag = "${{ steps.release_meta.outputs.tag_name }}"
+          $headSha = "${{ steps.release_meta.outputs.public_head_sha }}"
+          $ver = "${{ steps.release_meta.outputs.version }}"
+
+          $headers = @{
+            Accept = "application/vnd.github+json"
+            Authorization = "Bearer $($env:QARTUGAME_RELEASES_TOKEN)"
+            "X-GitHub-Api-Version" = "2022-11-28"
+            "User-Agent" = "QartuGame-CI/$ver"
+          }
+          $payload = @{
+            ref = "refs/tags/$tag"
+            sha = $headSha
+          } | ConvertTo-Json
+          $null = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/git/refs" -Headers $headers -Method Post -ContentType "application/json" -Body $payload
+
+      - name: Publish GitHub Release Assets to Gogson25/QartuGame-Releases
+        if: steps.release_meta.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v3
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}
         with:
+          repository: ${{ steps.release_meta.outputs.public_repo }}
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
           name: QartuGame v${{ steps.release_meta.outputs.version }}
-          generate_release_notes: true
+          body_path: release/RELEASE_NOTES.md
+          prerelease: ${{ steps.release_meta.outputs.is_prerelease == 'true' }}
+          draft: false
+          make_latest: ${{ steps.release_meta.outputs.is_prerelease == 'false' && 'true' || 'false' }}
+          generate_release_notes: false
           fail_on_unmatched_files: true
           files: |
             release/QartuGame-Setup.exe
@@ -135,3 +345,48 @@ jobs:
             release/QartuGame-Portable.exe
             release/latest.yml
             release/SHA256SUMS.txt
+
+      - name: Verify published public GitHub Release and all uploaded assets
+        if: steps.release_meta.outputs.should_publish == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $publicRepo = "${{ steps.release_meta.outputs.public_repo }}"
+          $tag = "${{ steps.release_meta.outputs.tag_name }}"
+          $ver = "${{ steps.release_meta.outputs.version }}"
+          $headers = @{
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+            "User-Agent" = "QartuGame-CI/$ver"
+          }
+
+          $release = $null
+          for ($attempt = 0; $attempt -lt 6; $attempt++) {
+            try {
+              $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/releases/tags/$tag" -Headers $headers -Method Get
+              if ($release -and -not $release.draft) { break }
+            } catch {
+              Start-Sleep -Seconds 3
+            }
+          }
+          if (-not $release -or $release.draft) {
+            throw "Public release verification failed: $tag is missing or remains a draft in $publicRepo."
+          }
+
+          $expectedAssets = @(
+            "QartuGame-Setup.exe",
+            "QartuGame-Setup.exe.blockmap",
+            "QartuGame-Portable.exe",
+            "latest.yml",
+            "SHA256SUMS.txt"
+          )
+          foreach ($assetName in $expectedAssets) {
+            $match = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+            if (-not $match) {
+              throw "Published release $tag in $publicRepo is missing asset '$assetName'."
+            }
+            if ($match.state -ne "uploaded" -or $match.size -le 0) {
+              throw "Published asset '$assetName' is invalid (state=$($match.state), size=$($match.size))."
+            }
+          }
+          Write-Host "Verified published release $tag in $publicRepo with all 5 assets."

@@ -34,7 +34,7 @@ import type {
   UpdateChannel,
   WorkflowStage,
 } from '../src/shared/types.js';
-import { QartuUpdaterService } from './services/updaterService.js';
+import { confirmPortableUpdateStartup, QartuUpdaterService } from './services/updaterService.js';
 import { isSafeUpdateUrl, QARTUGAME_RELEASES_HTML_URL } from '../src/shared/updaterUtils.js';
 import { compareGameUpdate } from './services/gameUpdateService.js';
 import {
@@ -112,6 +112,9 @@ import {
 } from './services/localAiService.js';
 import { runFfmpegConvert, runUeHelper, runUnrealLocres } from './services/locToolService.js';
 import { isSafeExternalUrl } from './services/pathGuard.js';
+import {
+  extractTranslatedProjectTexts,
+} from '../src/shared/fontAnalyzer.js';
 import { computeFontWorkflowStatus } from '../src/shared/localizationDiagnostics.js';
 import {
   deleteUserFontSafely,
@@ -211,6 +214,10 @@ function registerIpcHandlers() {
   const artworkCacheRoot = path.join(dataDir, 'artwork-cache');
   const geminiCreds = new GeminiCredentialStore(dataDir, safeStorage);
   const externalCreds = new ExternalMetadataCredentialStore(dataDir, safeStorage);
+
+  ipcMain.on('app:getVersion', (event) => {
+    event.returnValue = app.getVersion();
+  });
 
   ipcMain.on('context-menu:claim', (event) => {
     lastCustomContextMenuAt = Date.now();
@@ -1372,9 +1379,25 @@ function registerIpcHandlers() {
     db.saveFonts(projectId, fonts as GameFontAsset[]);
     return true;
   });
-  ipcMain.handle('fonts:getUserLibrary', async (_event, projectId: unknown) =>
-    typeof projectId === 'string' ? db.getUserFonts(projectId) : [],
-  );
+  ipcMain.handle('fonts:getUserLibrary', async (_event, projectId: unknown) => {
+    if (typeof projectId !== 'string') return [];
+    const list = db.getUserFonts(projectId);
+    const projectTexts = projectId !== 'global' ? extractTranslatedProjectTexts(db.getEntries(projectId)) : [];
+    if (projectTexts.length === 0) return list;
+    return list.map((item) => {
+      try {
+        if (item.storedPath && fs.existsSync(item.storedPath)) {
+          const fresh = inspectFontBinary(fs.readFileSync(item.storedPath), projectTexts);
+          if (fresh.valid) {
+            return { ...item, inspection: fresh };
+          }
+        }
+      } catch {
+        // ignore read error
+      }
+      return item;
+    });
+  });
   ipcMain.handle('fonts:importUserFiles', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') {
       return { imported: [], skippedDuplicates: [], rejected: [{ fileName: 'input', reason: 'Invalid parameters.' }] };
@@ -1392,7 +1415,7 @@ function registerIpcHandlers() {
     }
     const texts = Array.isArray(p.projectTexts)
       ? p.projectTexts
-      : db.getEntries(projectId).map((e) => e.translatedText || e.sourceText);
+      : extractTranslatedProjectTexts(db.getEntries(projectId));
     return importUserFontFilesFromDisk({
       dataDir,
       projectId,
@@ -1413,7 +1436,7 @@ function registerIpcHandlers() {
     const bytes = Buffer.from(p.bytesBase64, 'base64');
     const texts = Array.isArray(p.projectTexts)
       ? p.projectTexts
-      : db.getEntries(projectId).map((e) => e.translatedText || e.sourceText);
+      : extractTranslatedProjectTexts(db.getEntries(projectId));
     const res = importUserFontBuffers({
       dataDir,
       projectId,
@@ -1470,7 +1493,7 @@ function registerIpcHandlers() {
     if (typeof p.projectId !== 'string' || typeof p.gameDir !== 'string' || !p.gameDir.trim()) {
       throw new Error('projectId and gameDir are required for Game Font Scan.');
     }
-    const texts = db.getEntries(p.projectId).map((e) => e.translatedText || e.sourceText);
+    const texts = extractTranslatedProjectTexts(db.getEntries(p.projectId));
     return scanAndExtractProjectFonts({
       dataDir,
       toolsDir,
@@ -1784,6 +1807,7 @@ void app.whenReady().then(async () => {
   const dataDir = path.join(app.getPath('userData'), 'QartuGame');
   db = new QartuDatabase(dataDir);
   await db.init();
+  confirmPortableUpdateStartup(dataDir, process.env, app.getVersion());
 
   updaterService = new QartuUpdaterService({
     appVersion: app.getVersion(),

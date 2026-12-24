@@ -5,8 +5,20 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  let pkgVersion = '1.0.1';
+  try {
+    const pkgRaw = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')) as {
+      version?: string;
+    };
+    if (pkgRaw.version) pkgVersion = pkgRaw.version;
+  } catch {
+    // keep fallback version
+  }
   return {
     base: './',
+    define: {
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkgVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),

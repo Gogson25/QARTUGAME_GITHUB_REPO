@@ -109,9 +109,19 @@ export function StartupUpdateModal({
               </Button>
             )}
             {state.stage === 'error' && (
-              <Button variant="primary" size="sm" leftIcon={<RefreshCw className="h-3.5 w-3.5" />} onClick={onRetry}>
-                {isKa ? 'თავიდან ცდა' : 'Retry'}
-              </Button>
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                  onClick={() => onOpenReleasePage(release?.releaseUrl)}
+                >
+                  {isKa ? 'რელიზების გახსნა' : 'Open Releases'}
+                </Button>
+                <Button variant="primary" size="sm" leftIcon={<RefreshCw className="h-3.5 w-3.5" />} onClick={onRetry}>
+                  {isKa ? 'თავიდან ცდა' : 'Retry'}
+                </Button>
+              </>
             )}
             {state.stage === 'available' && state.supportsAutoInstall && (
               <Button variant="primary" size="sm" leftIcon={<Download className="h-3.5 w-3.5" />} onClick={onDownload}>

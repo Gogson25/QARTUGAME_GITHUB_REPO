@@ -39,12 +39,16 @@ import type {
   TranslationEntry,
   UserFontItem,
 } from '../shared/types';
-import { CURATED_GEORGIAN_FONTS } from '../shared/fontAnalyzer';
+import {
+  CURATED_GEORGIAN_FONTS,
+  evaluateLiveProjectCharCoverage,
+} from '../shared/fontAnalyzer';
 import { compareFontMetrics, type FontMetricComparison } from '../shared/parsers/fontInspector';
 import {
   applyBulkFontIntegration,
   computeFontCompatibility,
   computeFontWorkflowStatus,
+  diagnoseFontRendering,
   isFontReplaceable,
 } from '../shared/localizationDiagnostics';
 import { readBrowserFontBinary, registerFontFaceFromBytes } from '../shared/browserFontStore';
@@ -570,6 +574,21 @@ export function FontsView({
     return activeEntriesCount;
   }, [entries]);
 
+  const liveProjectCharReport = useMemo(
+    () => evaluateLiveProjectCharCoverage(entries, activeReplacementForSelected?.inspection),
+    [entries, activeReplacementForSelected?.inspection],
+  );
+
+  const fontPipelineReport = useMemo(
+    () =>
+      diagnoseFontRendering({
+        fonts: effectiveFonts,
+        userFonts,
+        dryRun: true,
+      }),
+    [effectiveFonts, userFonts],
+  );
+
   return (
     <div className="mx-auto flex max-w-[1440px] flex-col space-y-5 p-6 pb-24 lg:p-8 lg:pb-24">
       {/* Header */}
@@ -661,6 +680,70 @@ export function FontsView({
           {bannerMsg.text}
         </InlineNotice>
       )}
+
+      {/* 8-Stage Font Integration Verification Pipeline & Active Replacement Split */}
+      <Panel className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
+            <Layers className="h-4 w-4 text-[var(--qg-accent-soft)]" />
+            <span>
+              {isKa ? 'ფონტების 8-საფეხურიანი ინტეგრაცია და დიაგნოსტიკა' : '8-Stage Font Integration Pipeline & Diagnostics'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+            <span className="text-emerald-400">
+              {isKa ? 'ჩანაცვლებული:' : 'Replaced:'} {fontPipelineReport.replacedCount}
+            </span>
+            <span className={fontPipelineReport.remainingOriginalCount ? 'text-amber-300' : 'text-[var(--qg-text-muted)]'}>
+              {isKa ? 'დარჩენილი ორიგინალი:' : 'Remaining Original:'} {fontPipelineReport.remainingOriginalCount ?? 0}
+            </span>
+            {liveProjectCharReport.replacementCharEntriesCount > 0 && (
+              <span className="text-red-400">
+                U+FFFD (◆?): {liveProjectCharReport.replacementCharEntriesCount}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {(fontPipelineReport.fontVerificationStages ?? []).map((st) => (
+            <div
+              key={st.id}
+              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--qg-text)]">
+                  {st.order}. {isKa ? st.labelKa : st.labelEn}
+                </span>
+                <span
+                  className={`font-mono text-[10px] font-semibold uppercase ${
+                    st.status === 'pass'
+                      ? 'text-emerald-400'
+                      : st.status === 'fail'
+                        ? 'text-red-400'
+                        : st.status === 'warning'
+                          ? 'text-amber-300'
+                          : 'text-[var(--qg-text-muted)]'
+                  }`}
+                >
+                  {st.status}
+                </span>
+              </div>
+              <div className="mt-0.5 truncate text-[10px] text-[var(--qg-text-muted)]" title={isKa ? st.detailKa : st.detailEn}>
+                {isKa ? st.detailKa : st.detailEn}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {(fontPipelineReport.unreplacedFontNames?.length ?? 0) > 0 && (
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            {isKa
+              ? `ყურადღება: ${fontPipelineReport.unreplacedFontNames?.length} ფონტი კვლავ ორიგინალი რჩება (${fontPipelineReport.unreplacedFontNames?.slice(0, 5).join(', ')}) — მეორეულ ეკრანებზე (Settings/HUD) შესაძლოა გამოჩნდეს კითხვის ნიშნები (◆?), თუ მათ ქართული გლიფები არ აქვთ.`
+              : `Warning: ${fontPipelineReport.unreplacedFontNames?.length} game font(s) still use original assets (${fontPipelineReport.unreplacedFontNames?.slice(0, 5).join(', ')}) — secondary UI screens (e.g. Settings/HUD) may render ◆? or boxes until replaced.`}
+          </div>
+        )}
+      </Panel>
 
       {/* Side-by-Side Live Preview & Metric Comparison Workspace */}
       <Panel className="space-y-4 p-5">
@@ -793,7 +876,7 @@ export function FontsView({
                 <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]">{selectedGameFont.internalPath}</div>
                 {selectedGameFont.compositeSubFaces && selectedGameFont.compositeSubFaces.length > 0 && (
                   <div className="truncate text-[10px] text-[var(--qg-text-muted)]">
-                    Composite: {selectedGameFont.compositeSubFaces.join(' · ')}
+                    Composite sub-faces: {selectedGameFont.compositeSubFaces.map((s) => s.name).join(' · ')}
                   </div>
                 )}
                 {selectedGameFont.referencedByAssets && selectedGameFont.referencedByAssets.length > 0 && (
@@ -878,21 +961,36 @@ export function FontsView({
                           {isKa ? 'პროექტის სიმბოლოები:' : 'Project chars:'}{' '}
                           <span
                             className={
-                              activeReplacementForSelected.inspection.projectCoveragePct === 100
+                              liveProjectCharReport.coveragePct === 100
                                 ? 'text-emerald-400'
                                 : 'text-amber-400'
                             }
                           >
-                            {activeReplacementForSelected.inspection.projectCoveragePct}%
+                            {liveProjectCharReport.coveragePct ?? activeReplacementForSelected.inspection.projectCoveragePct}%
                           </span>
+                          {liveProjectCharReport.totalUniqueChars > 0 && (
+                            <span className="ml-1 text-[10px] text-[var(--qg-text-muted)]">
+                              ({liveProjectCharReport.supportedCharsCount}/{liveProjectCharReport.totalUniqueChars})
+                            </span>
+                          )}
                         </span>
                       </>
                     )}
                   </div>
-                  {activeReplacementForSelected.inspection?.projectMissingChars?.length ? (
+                  {liveProjectCharReport.hasMtavruliCharsInProject && !liveProjectCharReport.mtavruliSupported && (
+                    <div className="font-mono text-[10px] text-amber-300">
+                      {isKa
+                        ? 'გაფრთხილება: თარგმანებში არის მთავრული (Ა–Ჰ), მაგრამ ფონტში არასრულია.'
+                        : 'Warning: Translated text uses Georgian Mtavruli uppercase (U+1C90–U+1CBF), which is incomplete in this font.'}
+                    </div>
+                  )}
+                  {liveProjectCharReport.missingChars.length > 0 ? (
                     <div className="font-mono text-[10px] text-red-300">
                       {isKa ? 'პროექტის ნაკლული სიმბოლოები:' : 'Missing project chars:'}{' '}
-                      {activeReplacementForSelected.inspection.projectMissingChars.slice(0, 20).join(' ')}
+                      {liveProjectCharReport.missingChars.slice(0, 20).join(' ')}
+                      {liveProjectCharReport.affectedEntriesCount > 0
+                        ? ` (${liveProjectCharReport.affectedEntriesCount} ${isKa ? 'სტრიქონი' : 'entries'})`
+                        : ''}
                     </div>
                   ) : null}
                 </div>
@@ -1092,6 +1190,14 @@ export function FontsView({
                       <span>{font.fontStyle || font.subfamilyName || 'Regular'}</span>
                       <span aria-hidden="true">·</span>
                       <span>{font.georgianCoveragePct}% Georgian</span>
+                      {font.referencedCategories && font.referencedCategories.filter((c) => c !== 'unknown').length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
+                            {font.referencedCategories.filter((c) => c !== 'unknown').slice(0, 3).join(', ')}
+                          </span>
+                        </>
+                      )}
                       {font.referencedByAssets && font.referencedByAssets.length > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1116,7 +1222,9 @@ export function FontsView({
                     {repName ? (
                       <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-300">
                         <ArrowRight className="h-3 w-3 shrink-0" />
-                        <span className="truncate font-medium">{repName}</span>
+                        <span className="truncate font-medium">
+                          {isKa ? 'ჩანაცვლება:' : 'Replaced with:'} {repName}
+                        </span>
                         {!repUser && (
                           <span className="text-[10px] text-amber-300">
                             {isKa ? '(ვებ-ნიმუში)' : '(web-only)'}
@@ -1131,6 +1239,15 @@ export function FontsView({
                             (isKa
                               ? 'Offline ატლასი/სტრუქტურა — ჩანაცვლება დაბლოკილია'
                               : 'Offline bitmap atlas or unsupported structure')}
+                        </span>
+                      </div>
+                    ) : !font.hasGeorgianGlyphs ? (
+                      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-300/90">
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {isKa
+                            ? 'რჩება ორიგინალი ფონტი — ქართული გლიფების გარეშე'
+                            : 'Uses original game font (missing Georgian glyphs)'}
                         </span>
                       </div>
                     ) : null}

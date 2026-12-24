@@ -781,3 +781,174 @@ test('6. Partial font replacement flags unreplaced font names and uncovered scre
   assert.ok(diag.warningsKa.some((w) => w.includes('SettingsMono.ufont')));
 });
 
+test('7. CompositeFont never fabricates fake validated .ufont; 8-stage font diagnostics stays honest', async () => {
+  const root = makeTempDir('qg-comp-');
+  const dataDir = path.join(root, 'data');
+  const toolsDir = path.join(root, 'tools');
+  const stageDir = path.join(root, 'stage');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(toolsDir, { recursive: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  const db = new QartuDatabase(dataDir);
+  const proj = makeProject(path.join(root, 'GameRoot'));
+  db.saveProject(proj);
+
+  const geoTtf = buildSyntheticTtf({
+    familyName: 'NotoSansGeo',
+    includeGeorgian: true,
+    includeMtavruli: true,
+  });
+  const { imported } = importUserFontBuffers({
+    dataDir,
+    projectId: proj.id,
+    files: [{ fileName: 'NotoSansGeorgian.ttf', bytes: geoTtf }],
+    db,
+  });
+  const uf = imported[0];
+  assert.ok(uf);
+
+  const compositeFont: GameFontAsset = {
+    id: 'g_comp',
+    projectId: proj.id,
+    name: 'Roboto',
+    assetName: 'Roboto',
+    internalPath: 'IHaveNoChange/Content/5_UI/Roboto.uasset',
+    format: 'composite',
+    unrealClass: 'CompositeFont',
+    storageKind: 'composite_font',
+    sizeBytes: 4096,
+    usedInGame: true,
+    hasGeorgianGlyphs: false,
+    georgianCoveragePct: 0,
+    missingCharsSample: ['ა'],
+    status: 'assigned',
+    replacementFontId: uf.id,
+    compositeSubFaces: [{ name: 'Roboto-Regular', isPrimary: true }],
+    referencedByAssets: ['IHaveNoChange/Content/5_UI/WBP_Settings.uasset'],
+    referencedCategories: ['settings'],
+  };
+
+  const rebuilt = await rebuildAssignedFontsForBuild({
+    dataDir,
+    toolsDir,
+    stageDir,
+    projectId: proj.id,
+    fonts: [compositeFont],
+    db,
+    project: proj,
+    projectRootPrefix: 'IHaveNoChange',
+  });
+
+  assert.equal(rebuilt.replacements.length, 1);
+  assert.equal(rebuilt.replacements[0].validated, false);
+  assert.equal(rebuilt.replacements[0].rebuiltMethod, 'skipped_unsupported');
+  assert.equal(rebuilt.stagedRelativeFiles.length, 0);
+  assert.equal(fs.existsSync(path.join(stageDir, 'IHaveNoChange', 'Content', '5_UI', 'Roboto.ufont')), false);
+
+  const report = diagnoseFontRendering({
+    fonts: [compositeFont],
+    replacements: rebuilt.replacements,
+    userFonts: [uf],
+    pakVerification: {
+      reopened: true,
+      pakPath: 'zzz_test_P.pak',
+      entryCount: 2,
+      locresPaths: ['IHaveNoChange/Content/Localization/Game/en/Game.locres'],
+      fontPaths: [],
+      duplicatePaths: [],
+      unexpectedRoots: [],
+      missingExpectedPaths: [],
+    },
+    inGameVerified: false,
+    dryRun: false,
+  });
+
+  assert.equal(report.status, 'partial');
+  assert.equal(report.fontVerificationStages?.length, 8);
+  assert.equal(report.inGameVerified, false);
+  assert.equal(report.fontVerificationStages?.find((s) => s.id === 'in_game_verified')?.status, 'pending');
+  assert.equal(report.fontVerificationStages?.find((s) => s.id === 'archive_verified')?.status, 'warning');
+  assert.ok((report.compositeUnmappedWarnings?.length ?? 0) > 0);
+  db.close();
+});
+
+test('8. Live project compatibility ignores untranslated English source text and catches missing Mtavruli uppercase', async () => {
+  const { evaluateLiveProjectCharCoverage, extractTranslatedProjectTexts } = await import('../src/shared/fontAnalyzer.ts');
+
+  const noMtavruliTtf = buildSyntheticTtf({
+    familyName: 'MkhedruliOnly',
+    includeGeorgian: true,
+    includeMtavruli: false,
+  });
+  const inspNoMtavruli = inspectFontBinary(noMtavruliTtf);
+
+  const entries: TranslationEntry[] = [
+    {
+      id: 't1',
+      projectId: 'p1',
+      filePath: 'Game.locres',
+      namespace: 'Settings',
+      sourceKey: 'HDR',
+      sourceText: 'GRAPHICS',
+      translatedText: 'ᲒᲠᲐᲤᲘᲙᲐ', // Mtavruli uppercase
+      sourceLang: 'en',
+      targetLang: 'ka',
+      assetType: 'locres',
+      category: 'ui',
+      status: 'translated',
+      translationSource: 'manual',
+      aiGenerated: false,
+      tags: [],
+      notes: '',
+      bookmarked: false,
+      lastModified: '',
+      validationWarnings: [],
+      history: [],
+    },
+    {
+      id: 't2',
+      projectId: 'p1',
+      filePath: 'Game.locres',
+      namespace: 'Debug',
+      sourceKey: 'RAW',
+      sourceText: 'DebugOnly§¶•',
+      translatedText: '',
+      sourceLang: 'en',
+      targetLang: 'ka',
+      assetType: 'locres',
+      category: 'ui',
+      status: 'untranslated',
+      translationSource: 'manual',
+      aiGenerated: false,
+      tags: [],
+      notes: '',
+      bookmarked: false,
+      lastModified: '',
+      validationWarnings: [],
+      history: [],
+    },
+  ];
+
+  const translatedTexts = extractTranslatedProjectTexts(entries);
+  assert.deepEqual(translatedTexts, ['ᲒᲠᲐᲤᲘᲙᲐ']);
+
+  const liveNoMtavruli = evaluateLiveProjectCharCoverage(entries, inspNoMtavruli);
+  assert.equal(liveNoMtavruli.hasMtavruliCharsInProject, true);
+  assert.equal(liveNoMtavruli.mtavruliSupported, false);
+  assert.ok(liveNoMtavruli.coveragePct !== null && liveNoMtavruli.coveragePct < 100);
+  assert.equal(liveNoMtavruli.affectedEntriesCount, 1);
+
+  const fullTtf = buildSyntheticTtf({
+    familyName: 'FullGeo',
+    includeGeorgian: true,
+    includeMtavruli: true,
+  });
+  const inspFull = inspectFontBinary(fullTtf, translatedTexts);
+  const liveFull = evaluateLiveProjectCharCoverage(entries, inspFull);
+  assert.equal(liveFull.coveragePct, 100);
+  assert.equal(liveFull.mtavruliSupported, true);
+  assert.equal(liveFull.missingChars.length, 0);
+});
+
+

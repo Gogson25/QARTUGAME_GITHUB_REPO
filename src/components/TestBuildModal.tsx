@@ -480,6 +480,10 @@ export function TestBuildModal({
                   {fntDiag.status}
                 </span>
               </div>
+              <div className="flex flex-wrap gap-3 text-[10px] font-mono tabular-nums text-[var(--qg-text-secondary)]">
+                <span>{isKa ? 'ჩანაცვლებული:' : 'Replaced:'} {fntDiag.replacedCount}</span>
+                <span>{isKa ? 'დარჩ. ორიგინალი:' : 'Original left:'} {fntDiag.remainingOriginalCount ?? 0}</span>
+              </div>
               <div className="space-y-0.5 font-mono text-[10px] text-[var(--qg-text-muted)]">
                 {previewPaths.map((p) => (
                   <div key={p} className="truncate">{p}</div>
@@ -491,6 +495,11 @@ export function TestBuildModal({
                   {fntDiag.uncoveredScreens && fntDiag.uncoveredScreens.length > 0
                     ? ` · ${isKa ? 'ეკრანები:' : 'screens:'} ${fntDiag.uncoveredScreens.join(', ')}`
                     : ''}
+                </div>
+              )}
+              {fntDiag.compositeUnmappedWarnings && fntDiag.compositeUnmappedWarnings.length > 0 && (
+                <div className="rounded border border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/10 px-2 py-1 text-[10px] text-[var(--qg-warning)]">
+                  {fntDiag.compositeUnmappedWarnings[0]}
                 </div>
               )}
             </Panel>

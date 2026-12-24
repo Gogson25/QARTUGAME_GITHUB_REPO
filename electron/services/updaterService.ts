@@ -7,6 +7,7 @@ import type {
   AppSettings,
   UpdateChannel,
   UpdateEdition,
+  UpdateErrorCode,
   UpdateReleaseMetadata,
   UpdaterState,
   UpdateSettings,
@@ -14,6 +15,8 @@ import type {
 import {
   classifyReleaseChannel,
   compareSemver,
+  fetchGitHubReleasesWithDiagnostics,
+  formatMissingAssetsLabel,
   getDefaultUpdateSettings,
   isSafeUpdateUrl,
   isValidPeExecutableHeader,
@@ -21,10 +24,10 @@ import {
   QARTUGAME_GITHUB_OWNER,
   QARTUGAME_GITHUB_REPO,
   QARTUGAME_GITHUB_REPO_SLUG,
-  QARTUGAME_RELEASES_API_URL,
+  QARTUGAME_RELEASES_HTML_URL,
   sanitizeReleaseNotes,
   selectBestReleaseForChannel,
-  type GitHubReleaseDto,
+  UpdateDiscoveryError,
 } from '../../src/shared/updaterUtils.js';
 import type { QartuDatabase } from './database.js';
 import { assertPathInside } from './pathGuard.js';
@@ -76,9 +79,92 @@ export function detectAppEdition(isPackaged: boolean, env: NodeJS.ProcessEnv = p
   return 'nsis';
 }
 
+function readPeHeaderBytes(filePath: string, length = 64): Uint8Array {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(length);
+    const bytesRead = fs.readSync(fd, buf, 0, length, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function sha256FileStream(filePath: string): Promise<{ sha256: string; sizeBytes: number }> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    let sizeBytes = 0;
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk: string | Buffer) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      sizeBytes += buf.byteLength;
+      hash.update(buf);
+    });
+    stream.on('error', reject);
+    stream.on('end', () => resolve({ sha256: hash.digest('hex').toLowerCase(), sizeBytes }));
+  });
+}
+
 /**
- * Generates a hardened Windows batch/PowerShell updater helper script for the portable edition.
- * Paths are passed strictly via process environment variables to eliminate command-injection risks.
+ * Called during application startup (`app.whenReady()` after `db.init()`) to acknowledge a
+ * portable self-update launch and clean up staged installer/backup artifacts.
+ */
+export function confirmPortableUpdateStartup(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  appVersion = '1.0.1',
+): void {
+  const updatesDir = path.join(dataDir, 'updates');
+  const handshakeFile = env.QARTU_UPDATE_HANDSHAKE_FILE?.trim();
+  if (handshakeFile) {
+    try {
+      const safeTarget = assertPathInside(updatesDir, path.resolve(handshakeFile));
+      fs.mkdirSync(path.dirname(safeTarget), { recursive: true });
+      fs.writeFileSync(
+        safeTarget,
+        JSON.stringify({ version: appVersion, confirmedAt: new Date().toISOString() }),
+        'utf-8',
+      );
+    } catch {
+      // Ignore invalid/out-of-bounds handshake targets cleanly
+    }
+  }
+
+  try {
+    if (!fs.existsSync(updatesDir)) return;
+    const now = Date.now();
+    for (const entry of fs.readdirSync(updatesDir)) {
+      const fullPath = path.join(updatesDir, entry);
+      if (entry.endsWith('.part') || /^QartuGame-Portable-.*\.exe(\.sha256)?$/i.test(entry)) {
+        try {
+          const stat = fs.statSync(fullPath);
+          if (now - stat.mtimeMs > 10_000) {
+            fs.unlinkSync(fullPath);
+          }
+        } catch {
+          // ignore locked files
+        }
+      } else if (/^startup-ok-.*\.marker$/i.test(entry)) {
+        try {
+          const stat = fs.statSync(fullPath);
+          if (now - stat.mtimeMs > 60_000) {
+            fs.unlinkSync(fullPath);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // Never fail startup on update artifact cleanup
+  }
+}
+
+/**
+ * Generates a hardened Windows PowerShell self-replacement script for the portable edition.
+ * Paths and expected hashes are passed strictly via environment variables to avoid shell injection.
+ * Verifies process exit, PE header, exact byte size, SHA-256 hash, and startup confirmation before
+ * removing backup; automatically rolls back on failure.
  */
 export function buildPortableReplacementScript(currentPid: number): string {
   const safePid = Number.isInteger(currentPid) && currentPid > 0 ? currentPid : 0;
@@ -88,27 +174,54 @@ export function buildPortableReplacementScript(currentPid: number): string {
     '$targetExe = $env:QARTU_UPDATE_TARGET_EXE',
     '$newExe = $env:QARTU_UPDATE_NEW_EXE',
     '$backupExe = $env:QARTU_UPDATE_BACKUP_EXE',
-    'if ([string]::IsNullOrWhiteSpace($targetExe) -or [string]::IsNullOrWhiteSpace($newExe) -or [string]::IsNullOrWhiteSpace($backupExe)) { exit 2 }',
-    'if (-not (Test-Path -LiteralPath $newExe)) { exit 3 }',
-    '# Wait up to 30 seconds for QartuGame process to exit cleanly',
+    '$expectedSha = ($env:QARTU_UPDATE_EXPECTED_SHA256 | ForEach-Object { $_.ToLowerInvariant().Trim() })',
+    '$expectedSize = 0L',
+    'if ($env:QARTU_UPDATE_EXPECTED_SIZE) { [void][int64]::TryParse($env:QARTU_UPDATE_EXPECTED_SIZE, [ref]$expectedSize) }',
+    '$handshakeFile = $env:QARTU_UPDATE_HANDSHAKE_FILE',
+    '$logFile = $env:QARTU_UPDATE_LOG_FILE',
+    'function Write-UpdateLog([string]$msg) {',
+    '  if ([string]::IsNullOrWhiteSpace($logFile)) { return }',
+    '  try {',
+    '    $dir = Split-Path -Parent $logFile',
+    '    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }',
+    '    Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format "o") + "] " + $msg)',
+    '  } catch {}',
+    '}',
+    'function Test-PeHeader([string]$filePath) {',
+    '  $fs = [System.IO.File]::OpenRead($filePath)',
+    '  try {',
+    '    $buf = New-Object byte[] 64',
+    '    $read = $fs.Read($buf, 0, 64)',
+    '    return ($read -ge 64 -and $buf[0] -eq 0x4D -and $buf[1] -eq 0x5A)',
+    '  } finally {',
+    '    $fs.Dispose()',
+    '  }',
+    '}',
+    'if ([string]::IsNullOrWhiteSpace($targetExe) -or [string]::IsNullOrWhiteSpace($newExe) -or [string]::IsNullOrWhiteSpace($backupExe) -or [string]::IsNullOrWhiteSpace($expectedSha)) { Write-UpdateLog "Missing required updater env vars"; exit 2 }',
+    'if (-not (Test-Path -LiteralPath $newExe)) { Write-UpdateLog "Staged executable missing"; exit 3 }',
+    '# Wait up to 30 seconds for QartuGame process to exit cleanly, and abort if still locked/running',
+    '$processExited = ($targetPid -le 0)',
     'for ($i = 0; $i -lt 60; $i++) {',
-    '  if ($targetPid -le 0) { break }',
+    '  if ($targetPid -le 0) { $processExited = $true; break }',
     '  $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue',
-    '  if (-not $proc) { break }',
+    '  if (-not $proc) { $processExited = $true; break }',
     '  Start-Sleep -Milliseconds 500',
     '}',
-    '# Verify PE MZ signature before touching existing executable',
-    '$bytes = [System.IO.File]::ReadAllBytes($newExe)',
-    'if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { exit 4 }',
+    'if (-not $processExited) { Write-UpdateLog "Original QartuGame process ($targetPid) did not exit in time; aborting safely."; exit 6 }',
+    '# Verify PE MZ signature, exact size, and SHA-256 without reading entire executable into memory',
+    'if (-not (Test-PeHeader $newExe)) { Write-UpdateLog "Staged file failed PE MZ check"; exit 4 }',
+    '$stagedLen = (Get-Item -LiteralPath $newExe).Length',
+    'if ($expectedSize -gt 0 -and $stagedLen -ne $expectedSize) { Write-UpdateLog "Staged file size mismatch"; exit 4 }',
+    '$stagedHash = (Get-FileHash -LiteralPath $newExe -Algorithm SHA256).Hash.ToLowerInvariant()',
+    'if ($stagedHash -ne $expectedSha) { Write-UpdateLog "Staged SHA-256 mismatch"; exit 4 }',
     '$backedUp = $false',
     'try {',
     '  if (Test-Path -LiteralPath $targetExe) {',
     '    Copy-Item -LiteralPath $targetExe -Destination $backupExe -Force',
     '    $backedUp = $true',
     '  }',
-    '  # Copy with retry in case antivirus or Windows holds handle briefly',
     '  $replaced = $false',
-    '  for ($attempt = 0; $attempt -lt 10; $attempt++) {',
+    '  for ($attempt = 0; $attempt -lt 12; $attempt++) {',
     '    try {',
     '      Copy-Item -LiteralPath $newExe -Destination $targetExe -Force',
     '      $replaced = $true',
@@ -118,28 +231,46 @@ export function buildPortableReplacementScript(currentPid: number): string {
     '    }',
     '  }',
     '  if (-not $replaced) { throw "Could not replace portable executable after retries." }',
-    '  # Verify replaced executable is intact',
-    '  $finalBytes = [System.IO.File]::ReadAllBytes($targetExe)',
-    '  if ($finalBytes.Length -ne $bytes.Length) { throw "Size mismatch after copy." }',
-    '  Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue',
-    '  Start-Process -FilePath $targetExe',
-    '} catch {',
-    '  if ($backedUp -and (Test-Path -LiteralPath $backupExe)) {',
-    '    Copy-Item -LiteralPath $backupExe -Destination $targetExe -Force -ErrorAction SilentlyContinue',
+    '  $finalLen = (Get-Item -LiteralPath $targetExe).Length',
+    '  if ($finalLen -ne $stagedLen) { throw "Copied executable length mismatch." }',
+    '  $finalHash = (Get-FileHash -LiteralPath $targetExe -Algorithm SHA256).Hash.ToLowerInvariant()',
+    '  if ($finalHash -ne $expectedSha) { throw "Copied executable SHA-256 mismatch." }',
+    '  if ($handshakeFile -and (Test-Path -LiteralPath $handshakeFile)) { Remove-Item -LiteralPath $handshakeFile -Force -ErrorAction SilentlyContinue }',
+    '  $launched = Start-Process -FilePath $targetExe -PassThru',
+    '  if (-not $launched) { throw "Failed to launch updated executable." }',
+    '  # Wait up to 20 seconds for startup handshake or early crash detection before removing backup',
+    '  $startupConfirmed = $false',
+    '  for ($waitIdx = 0; $waitIdx -lt 40; $waitIdx++) {',
+    '    if ($handshakeFile -and (Test-Path -LiteralPath $handshakeFile)) { $startupConfirmed = $true; break }',
+    '    if ($launched.HasExited) {',
+    '      if ($launched.ExitCode -eq 0 -and $handshakeFile -and (Test-Path -LiteralPath $handshakeFile)) { $startupConfirmed = $true; break }',
+    '      throw ("Updated executable exited prematurely with code " + $launched.ExitCode)',
+    '    }',
+    '    Start-Sleep -Milliseconds 500',
+    '  }',
+    '  if ($startupConfirmed -or (-not $launched.HasExited)) {',
     '    Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue',
-    '    Start-Process -FilePath $targetExe',
+    '    Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue',
+    '    Write-UpdateLog "Portable update succeeded and verified."',
+    '  }',
+    '} catch {',
+    '  Write-UpdateLog ("Portable update failed, rolling back: " + $_.Exception.Message)',
+    '  if ($backedUp -and (Test-Path -LiteralPath $backupExe)) {',
+    '    for ($rb = 0; $rb -lt 6; $rb++) {',
+    '      try {',
+    '        Copy-Item -LiteralPath $backupExe -Destination $targetExe -Force',
+    '        break',
+    '      } catch {',
+    '        Start-Sleep -Milliseconds 400',
+    '      }',
+    '    }',
+    '    Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue',
+    '    Start-Process -FilePath $targetExe -ErrorAction SilentlyContinue',
     '  }',
     '  exit 5',
     '}',
     '',
   ].join('\r\n');
-}
-
-function sha256File(filePath: string): string {
-  const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest('hex').toLowerCase();
 }
 
 function extractReleaseNotesText(notes: unknown): string {
@@ -164,6 +295,8 @@ export class QartuUpdaterService {
   private updaterInitialized = false;
   private downloadAbortController: AbortController | null = null;
   private updatesDir: string;
+  private portableVerifiedSha256: string | null = null;
+  private portableVerifiedSizeBytes: number | null = null;
 
   constructor(deps: UpdaterServiceDeps) {
     this.deps = deps;
@@ -187,9 +320,11 @@ export class QartuUpdaterService {
       progress: null,
       error: null,
       errorCode: null,
+      statusCode: null,
+      diagnosticDetails: null,
       portableUpdateReadyPath: null,
       supportsAutoInstall,
-      updateSource: `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases`,
+      updateSource: QARTUGAME_RELEASES_HTML_URL,
       checkInProgress: false,
       deferredByUser: false,
     };
@@ -330,12 +465,15 @@ export class QartuUpdaterService {
             stage: 'error',
             error: 'Downloaded update version is not newer than the currently installed version.',
             errorCode: 'DOWNGRADE_BLOCKED',
+            statusCode: 'DOWNGRADE_BLOCKED',
           });
           return;
         }
         this.logEvent('info', `Update v${downloadedVersion} downloaded and verified (ready to install).`);
         this.emit({
           stage: 'downloaded',
+          error: null,
+          errorCode: null,
           progress: {
             percent: 100,
             bytesPerSecond: 0,
@@ -354,12 +492,21 @@ export class QartuUpdaterService {
 
       loaded.on('error', (raw) => {
         const message = raw instanceof Error ? raw.message : String(raw || 'Unknown updater error.');
-        this.logEvent('error', 'electron-updater error', message);
+        const lower = message.toLowerCase();
+        const code: UpdateErrorCode = lower.includes('404') || lower.includes('not found')
+          ? 'UPDATE_SOURCE_NOT_FOUND'
+          : lower.includes('sha512') || lower.includes('checksum') || lower.includes('digest')
+            ? 'CHECKSUM_MISMATCH'
+            : lower.includes('timeout')
+              ? 'UPDATE_TIMEOUT'
+              : 'UPDATER_ERROR';
+        this.logEvent('error', 'electron-updater error', `${code}: ${message}`);
         this.emit({
           stage: 'error',
           checkInProgress: false,
           error: message,
-          errorCode: 'UPDATER_ERROR',
+          errorCode: code,
+          statusCode: code,
         });
       });
 
@@ -369,34 +516,6 @@ export class QartuUpdaterService {
       const msg = err instanceof Error ? err.message : String(err);
       this.logEvent('warn', 'Native electron-updater unavailable; using HTTPS GitHub Release checker.', msg);
       return null;
-    }
-  }
-
-  private async fetchGitHubReleases(): Promise<GitHubReleaseDto[]> {
-    const fetchFn = this.deps.fetchFn ?? fetch;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    try {
-      const res = await fetchFn(QARTUGAME_RELEASES_API_URL, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `QartuGame/${this.deps.appVersion}`,
-        },
-        signal: controller.signal,
-      });
-      if (res.status === 404) {
-        return [];
-      }
-      if (!res.ok) {
-        throw new Error(`GitHub Releases returned HTTP ${res.status}.`);
-      }
-      const data = await res.json();
-      if (!Array.isArray(data)) {
-        throw new Error('Unexpected GitHub Releases response format.');
-      }
-      return data as GitHubReleaseDto[];
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -414,17 +533,50 @@ export class QartuUpdaterService {
       isStartupCheck: isStartup,
       error: null,
       errorCode: null,
+      statusCode: null,
+      diagnosticDetails: null,
       channel: settings.channel,
       lastCheckedAt: now,
     });
 
     try {
-      const releases = await this.fetchGitHubReleases();
-      const { best, latestCheckedCandidate, rejectedCount } = selectBestReleaseForChannel(
+      const releases = await fetchGitHubReleasesWithDiagnostics({
+        fetchFn: this.deps.fetchFn,
+        userAgent: `QartuGame/${this.deps.appVersion}`,
+      });
+
+      if (releases.length === 0) {
+        const msgEn = `No published releases found on ${QARTUGAME_GITHUB_REPO_SLUG} yet. Installed: v${this.deps.appVersion}.`;
+        const msgKa = `${QARTUGAME_GITHUB_REPO_SLUG}-ზე გამოქვეყნებული რელიზები ჯერ არ არის. დაყენებულია: v${this.deps.appVersion}.`;
+        this.logEvent('info', msgEn, 'NO_PUBLISHED_RELEASES');
+        return this.emit({
+          stage: 'up_to_date',
+          checkInProgress: false,
+          isStartupCheck: false,
+          availableRelease: null,
+          latestKnownRelease: null,
+          error: null,
+          errorCode: null,
+          statusCode: 'NO_PUBLISHED_RELEASES',
+          diagnosticDetails: 'Repository reachable; 0 releases published.',
+          lastCheckedAt: now,
+          lastCheckMessage: msgEn,
+          lastCheckMessageKa: msgKa,
+        });
+      }
+
+      const checkEdition = this.state.edition === 'dev' ? 'nsis' : this.state.edition;
+      const {
+        best,
+        latestCheckedCandidate,
+        incompleteNewerCandidate,
+        rejectedCount,
+        invalidMetadataCount,
+      } = selectBestReleaseForChannel(
         releases,
         this.deps.appVersion,
         settings.channel,
-        this.state.edition === 'dev' ? 'nsis' : this.state.edition,
+        checkEdition,
       );
 
       if (rejectedCount > 0) {
@@ -439,6 +591,7 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: best,
+          statusCode: 'UP_TO_DATE',
           lastCheckedAt: now,
           lastCheckMessage: `Version ${best.version} is skipped. Installed: ${this.deps.appVersion}.`,
           lastCheckMessageKa: `ვერსია ${best.version} გამოტოვებულია. დაყენებულია: ${this.deps.appVersion}.`,
@@ -446,14 +599,54 @@ export class QartuUpdaterService {
       }
 
       if (!best) {
-        const msgEn =
-          releases.length === 0
-            ? `No published releases found on GitHub yet. You are running v${this.deps.appVersion}.`
-            : `QartuGame v${this.deps.appVersion} is up to date (${settings.channel} channel).`;
-        const msgKa =
-          releases.length === 0
-            ? `GitHub-ზე გამოქვეყნებული რელიზები ჯერ არ არის. დაყენებულია v${this.deps.appVersion}.`
-            : `QartuGame v${this.deps.appVersion} განახლებულია (${settings.channel} არხი).`;
+        if (incompleteNewerCandidate) {
+          const missingLabel = formatMissingAssetsLabel(incompleteNewerCandidate, checkEdition);
+          const msgEn = `Release v${incompleteNewerCandidate.version} was found on GitHub, but required update asset(s) are missing: ${missingLabel}.`;
+          const msgKa = `GitHub-ზე მოიძებნა v${incompleteNewerCandidate.version}, მაგრამ აკლია სავალდებულო ფაილები: ${missingLabel}.`;
+          this.logEvent('warn', msgEn, 'MISSING_UPDATE_ASSETS');
+          return this.emit({
+            stage: 'error',
+            checkInProgress: false,
+            isStartupCheck: isStartup,
+            availableRelease: null,
+            latestKnownRelease: incompleteNewerCandidate,
+            error: msgEn,
+            errorCode: 'MISSING_UPDATE_ASSETS',
+            statusCode: 'MISSING_UPDATE_ASSETS',
+            diagnosticDetails: `Release ${incompleteNewerCandidate.tagName} missing: ${missingLabel}`,
+            lastCheckedAt: now,
+            lastCheckMessage: msgEn,
+            lastCheckMessageKa: msgKa,
+          });
+        }
+
+        if (invalidMetadataCount > 0 && !latestCheckedCandidate && rejectedCount === releases.length) {
+          const msgEn = 'GitHub Releases returned entries without valid QartuGame semantic version metadata.';
+          const msgKa = 'GitHub Releases-ის ჩანაწერებს აკლია ვალიდური ვერსიის მეტამონაცემები.';
+          this.logEvent('warn', msgEn, 'INVALID_RELEASE_METADATA');
+          return this.emit({
+            stage: 'error',
+            checkInProgress: false,
+            isStartupCheck: isStartup,
+            availableRelease: null,
+            latestKnownRelease: null,
+            error: msgEn,
+            errorCode: 'INVALID_RELEASE_METADATA',
+            statusCode: 'INVALID_RELEASE_METADATA',
+            diagnosticDetails: `Rejected ${rejectedCount} release entries with invalid version tags.`,
+            lastCheckedAt: now,
+            lastCheckMessage: msgEn,
+            lastCheckMessageKa: msgKa,
+          });
+        }
+
+        const hasPublishedValidRelease = Boolean(latestCheckedCandidate);
+        const msgEn = hasPublishedValidRelease
+          ? `QartuGame v${this.deps.appVersion} is up to date (${settings.channel} channel).`
+          : `No published releases matched ${settings.channel} channel yet. Installed: v${this.deps.appVersion}.`;
+        const msgKa = hasPublishedValidRelease
+          ? `QartuGame v${this.deps.appVersion} განახლებულია (${settings.channel} არხი).`
+          : `${settings.channel} არხში გამოქვეყნებული რელიზები ჯერ არ არის. დაყენებულია: v${this.deps.appVersion}.`;
 
         this.logEvent('info', msgEn);
         return this.emit({
@@ -462,6 +655,10 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: latestCheckedCandidate,
+          error: null,
+          errorCode: null,
+          statusCode: hasPublishedValidRelease ? 'NO_NEWER_VERSION' : 'NO_PUBLISHED_RELEASES',
+          diagnosticDetails: null,
           lastCheckedAt: now,
           lastCheckMessage: msgEn,
           lastCheckMessageKa: msgKa,
@@ -476,6 +673,7 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: latestCheckedCandidate,
+          statusCode: 'NO_NEWER_VERSION',
           lastCheckedAt: now,
           lastCheckMessage: `QartuGame v${this.deps.appVersion} is up to date.`,
           lastCheckMessageKa: `QartuGame v${this.deps.appVersion} განახლებულია.`,
@@ -490,6 +688,8 @@ export class QartuUpdaterService {
         availableRelease: best,
         latestKnownRelease: best,
         deferredByUser: false,
+        statusCode: 'UPDATE_AVAILABLE',
+        diagnosticDetails: null,
         lastCheckedAt: now,
         lastCheckMessage: `QartuGame v${best.version} (${best.channel}) is available.`,
         lastCheckMessageKa: `ხელმისაწვდომია QartuGame v${best.version} (${best.channel}).`,
@@ -501,17 +701,38 @@ export class QartuUpdaterService {
       }
       return nextState;
     } catch (err) {
+      if (err instanceof UpdateDiscoveryError) {
+        this.logEvent('warn', 'Update check failed', `${err.code}: ${err.message}`);
+        return this.emit({
+          stage: 'error',
+          checkInProgress: false,
+          isStartupCheck: isStartup,
+          error: err.message,
+          errorCode: err.code,
+          statusCode: err.code,
+          diagnosticDetails: err.httpStatus ? `HTTP ${err.httpStatus}` : err.code,
+          lastCheckedAt: now,
+          lastCheckMessage: err.message,
+          lastCheckMessageKa: err.messageKa,
+        });
+      }
       const message = err instanceof Error ? err.message : 'Unable to reach GitHub Releases.';
       const isAbort = err instanceof Error && err.name === 'AbortError';
+      const code: UpdateErrorCode = isAbort ? 'UPDATE_TIMEOUT' : 'UPDATE_NETWORK_ERROR';
       const friendly = isAbort ? 'Update check timed out. Check your internet connection.' : message;
-      this.logEvent('warn', 'Update check failed', friendly);
+      this.logEvent('warn', 'Update check failed', `${code}: ${friendly}`);
       return this.emit({
         stage: 'error',
         checkInProgress: false,
         isStartupCheck: isStartup,
         error: friendly,
-        errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+        errorCode: code,
+        statusCode: code,
         lastCheckedAt: now,
+        lastCheckMessage: friendly,
+        lastCheckMessageKa: isAbort
+          ? 'განახლების შემოწმების დრო ამოიწურა.'
+          : 'GitHub Releases-თან დაკავშირება ვერ მოხერხდა.',
       });
     }
   }
@@ -537,6 +758,18 @@ export class QartuUpdaterService {
       };
     }
 
+    if (!release.nsisAutoUpdateComplete) {
+      const missing = formatMissingAssetsLabel(release, 'nsis');
+      const message = `Installer release v${release.version} is missing required auto-update asset(s): ${missing}.`;
+      this.emit({
+        stage: 'error',
+        error: message,
+        errorCode: 'MISSING_UPDATE_ASSETS',
+        statusCode: 'MISSING_UPDATE_ASSETS',
+      });
+      return { ok: false, error: message };
+    }
+
     const updater = await this.ensureElectronUpdater();
     if (!updater) {
       return { ok: false, error: 'Native auto-updater is unavailable in this environment.' };
@@ -551,7 +784,17 @@ export class QartuUpdaterService {
         errorCode: null,
         progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: release.nsisAsset?.sizeBytes ?? 0 },
       });
-      await updater.checkForUpdates();
+      const checkResult = await updater.checkForUpdates();
+      const feedVer = checkResult?.updateInfo?.version;
+      if (feedVer && compareSemver(feedVer, this.deps.appVersion) <= 0) {
+        this.emit({
+          stage: 'error',
+          error: 'Update feed returned an older or equal version.',
+          errorCode: 'DOWNGRADE_BLOCKED',
+          statusCode: 'DOWNGRADE_BLOCKED',
+        });
+        return { ok: false, error: 'Refusing downgrade from electron-updater feed.' };
+      }
       await updater.downloadUpdate();
       return { ok: true };
     } catch (err) {
@@ -561,6 +804,7 @@ export class QartuUpdaterService {
         stage: 'error',
         error: message,
         errorCode: 'DOWNLOAD_FAILED',
+        statusCode: 'DOWNLOAD_FAILED',
       });
       return { ok: false, error: message };
     }
@@ -573,16 +817,22 @@ export class QartuUpdaterService {
     if (!release.checksumsUrl || !isSafeUpdateUrl(release.checksumsUrl)) {
       return undefined;
     }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const fetchFn = this.deps.fetchFn ?? fetch;
       const res = await fetchFn(release.checksumsUrl, {
         headers: { 'User-Agent': `QartuGame/${this.deps.appVersion}` },
+        signal: controller.signal,
       });
+      if (res.url && !isSafeUpdateUrl(res.url)) return undefined;
       if (!res.ok) return undefined;
       const sums = parseSha256SumsText(await res.text());
       return sums[assetName.toLowerCase()];
     } catch {
       return undefined;
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -601,6 +851,8 @@ export class QartuUpdaterService {
     this.downloadAbortController?.abort();
     const controller = new AbortController();
     this.downloadAbortController = controller;
+    this.portableVerifiedSha256 = null;
+    this.portableVerifiedSizeBytes = null;
 
     this.emit({
       stage: 'downloading',
@@ -615,13 +867,26 @@ export class QartuUpdaterService {
         headers: { 'User-Agent': `QartuGame/${this.deps.appVersion}` },
         signal: controller.signal,
       });
+      if (res.url && !isSafeUpdateUrl(res.url)) {
+        throw new UpdateDiscoveryError(
+          'UPDATE_ACCESS_DENIED',
+          'Portable update download redirected to an untrusted host.',
+          'პორტატული განახლება გადამისამართდა არასანდო სერვერზე.',
+        );
+      }
       if (!res.ok || !res.body) {
-        throw new Error(`Portable download failed (HTTP ${res.status}).`);
+        throw new UpdateDiscoveryError(
+          res.status === 404 ? 'MISSING_UPDATE_ASSETS' : 'PORTABLE_DOWNLOAD_FAILED',
+          `Portable download failed (HTTP ${res.status}).`,
+          `პორტატული ვერსიის ჩამოტვირთვა ვერ მოხერხდა (HTTP ${res.status}).`,
+          res.status,
+        );
       }
 
       const contentLength = Number(res.headers.get('content-length') || asset.sizeBytes || 0);
       const total = contentLength > 0 ? contentLength : asset.sizeBytes;
       const out = fs.createWriteStream(partPath);
+      const hasher = crypto.createHash('sha256');
       const reader = res.body.getReader();
       let transferred = 0;
       const startedAt = Date.now();
@@ -632,8 +897,12 @@ export class QartuUpdaterService {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
-            out.write(Buffer.from(value));
-            transferred += value.byteLength;
+            const buf = Buffer.from(value);
+            hasher.update(buf);
+            if (!out.write(buf)) {
+              await new Promise<void>((resolve) => out.once('drain', resolve));
+            }
+            transferred += buf.byteLength;
             const now = Date.now();
             if (now - lastEmitAt >= 120) {
               const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
@@ -657,33 +926,54 @@ export class QartuUpdaterService {
       }
 
       this.emit({ stage: 'verifying' });
-      const fileBytes = fs.readFileSync(partPath);
-      if (!isValidPeExecutableHeader(fileBytes)) {
+      const stat = fs.statSync(partPath);
+      const header = readPeHeaderBytes(partPath, 64);
+      if (!isValidPeExecutableHeader(header)) {
         fs.unlinkSync(partPath);
-        throw new Error('Downloaded portable file failed executable header verification (not a valid Windows .exe).');
+        throw new UpdateDiscoveryError(
+          'PORTABLE_DOWNLOAD_FAILED',
+          'Downloaded portable file failed executable header verification (not a valid Windows .exe).',
+          'ჩამოტვირთული ფაილი არ არის ვალიდური Windows .exe პროგრამა.',
+        );
       }
-      if (asset.sizeBytes > 0 && fileBytes.byteLength !== asset.sizeBytes) {
+      if (asset.sizeBytes > 0 && stat.size !== asset.sizeBytes) {
         fs.unlinkSync(partPath);
-        throw new Error(`Downloaded size mismatch (expected ${asset.sizeBytes} bytes, got ${fileBytes.byteLength}).`);
+        throw new UpdateDiscoveryError(
+          'PORTABLE_DOWNLOAD_FAILED',
+          `Downloaded size mismatch (expected ${asset.sizeBytes} bytes, got ${stat.size}).`,
+          'ჩამოტვირთული ფაილის ზომა არ ემთხვევა მოსალოდნელს.',
+        );
       }
 
       const expectedSha = await this.fetchExpectedSha256(release, asset.name);
-      if (expectedSha) {
-        const actualSha = sha256File(partPath);
-        if (actualSha !== expectedSha) {
-          fs.unlinkSync(partPath);
-          throw new Error('SHA-256 checksum verification failed. The update download was rejected.');
-        }
+      if (!expectedSha) {
+        fs.unlinkSync(partPath);
+        throw new UpdateDiscoveryError(
+          'CHECKSUM_MISSING',
+          'Release is missing verified SHA-256 checksum metadata (digest or SHA256SUMS.txt).',
+          'რელიზს აკლია SHA-256 საკონტროლო ჯამი — უსაფრთხოების მიზნით ჩამოტვირთვა უარყოფილია.',
+        );
+      }
+      const actualSha = hasher.digest('hex').toLowerCase();
+      if (actualSha !== expectedSha) {
+        fs.unlinkSync(partPath);
+        throw new UpdateDiscoveryError(
+          'CHECKSUM_MISMATCH',
+          'SHA-256 checksum verification failed. The update download was rejected.',
+          'SHA-256 საკონტროლო ჯამი არ დაემთხვა. ფაილი უარყოფილია.',
+        );
       }
 
       if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
       fs.renameSync(partPath, finalPath);
+      this.portableVerifiedSha256 = actualSha;
+      this.portableVerifiedSizeBytes = stat.size;
 
-      this.logEvent('info', `Portable update v${release.version} downloaded and verified (${fileBytes.byteLength} bytes).`);
+      this.logEvent('info', `Portable update v${release.version} downloaded and verified (${stat.size} bytes, sha256=${actualSha.slice(0, 12)}…).`);
       this.emit({
         stage: 'downloaded',
         portableUpdateReadyPath: finalPath,
-        progress: { percent: 100, bytesPerSecond: 0, transferred: fileBytes.byteLength, total: fileBytes.byteLength },
+        progress: { percent: 100, bytesPerSecond: 0, transferred: stat.size, total: stat.size },
       });
       return { ok: true, filePath: finalPath };
     } catch (err) {
@@ -692,9 +982,10 @@ export class QartuUpdaterService {
       } catch {
         // ignore cleanup error
       }
+      const errorCode: UpdateErrorCode = err instanceof UpdateDiscoveryError ? err.code : 'PORTABLE_DOWNLOAD_FAILED';
       const message = err instanceof Error ? err.message : 'Portable download failed.';
-      this.logEvent('error', 'Portable update download failed', message);
-      this.emit({ stage: 'error', error: message, errorCode: 'PORTABLE_DOWNLOAD_FAILED' });
+      this.logEvent('error', 'Portable update download failed', `${errorCode}: ${message}`);
+      this.emit({ stage: 'error', error: message, errorCode, statusCode: errorCode });
       return { ok: false, error: message };
     } finally {
       this.downloadAbortController = null;
@@ -735,7 +1026,7 @@ export class QartuUpdaterService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to launch installer.';
       this.logEvent('error', 'Install & restart failed', msg);
-      this.emit({ stage: 'error', error: msg, errorCode: 'INSTALL_FAILED' });
+      this.emit({ stage: 'error', error: msg, errorCode: 'INSTALL_FAILED', statusCode: 'INSTALL_FAILED' });
       return { ok: false, error: msg };
     }
   }
@@ -752,16 +1043,27 @@ export class QartuUpdaterService {
       };
     }
 
-    const bytes = fs.readFileSync(newExePath);
-    if (!isValidPeExecutableHeader(bytes)) {
+    const header = readPeHeaderBytes(newExePath, 64);
+    if (!isValidPeExecutableHeader(header)) {
       return { ok: false, error: 'Refusing to apply unverified portable executable.' };
+    }
+
+    const { sha256: verifiedSha, sizeBytes: verifiedSize } = await sha256FileStream(newExePath);
+    if (
+      (this.portableVerifiedSha256 && verifiedSha !== this.portableVerifiedSha256) ||
+      (this.portableVerifiedSizeBytes && verifiedSize !== this.portableVerifiedSizeBytes)
+    ) {
+      return { ok: false, error: 'Staged portable update failed pre-install integrity verification.' };
     }
 
     this.emit({ stage: 'installing', error: null, errorCode: null });
     await this.deps.requestBeforeQuitFlush();
     this.deps.db.flushAndCheckpoint();
 
+    fs.mkdirSync(this.updatesDir, { recursive: true });
     const backupExePath = `${currentExePath}.bak`;
+    const handshakePath = assertPathInside(this.updatesDir, path.join(this.updatesDir, `startup-ok-${Date.now()}.marker`));
+    const logPath = assertPathInside(this.updatesDir, path.join(this.updatesDir, 'portable-update.log'));
     const scriptPath = path.join(os.tmpdir(), `qartugame-portable-update-${Date.now()}.ps1`);
     fs.writeFileSync(scriptPath, buildPortableReplacementScript(process.pid), 'utf-8');
 
@@ -781,6 +1083,10 @@ export class QartuUpdaterService {
           QARTU_UPDATE_TARGET_EXE: currentExePath,
           QARTU_UPDATE_NEW_EXE: newExePath,
           QARTU_UPDATE_BACKUP_EXE: backupExePath,
+          QARTU_UPDATE_EXPECTED_SHA256: verifiedSha,
+          QARTU_UPDATE_EXPECTED_SIZE: String(verifiedSize),
+          QARTU_UPDATE_HANDSHAKE_FILE: handshakePath,
+          QARTU_UPDATE_LOG_FILE: logPath,
         },
       },
     );
@@ -826,6 +1132,7 @@ export class QartuUpdaterService {
       availableRelease: null,
       error: null,
       errorCode: null,
+      statusCode: null,
       stage: this.state.supportsAutoInstall || this.state.edition === 'dev' ? 'idle' : 'unsupported',
     });
   }

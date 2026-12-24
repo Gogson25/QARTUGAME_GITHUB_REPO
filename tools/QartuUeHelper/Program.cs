@@ -752,11 +752,41 @@ internal static class Program
         return companions;
     }
 
+    private static bool IsUiWidgetCandidatePath(string lowerPath)
+    {
+        return lowerPath.Contains("/ui/")
+            || lowerPath.Contains("_ui/")
+            || lowerPath.Contains("5_ui/")
+            || lowerPath.Contains("/hud/")
+            || lowerPath.Contains("/menu")
+            || lowerPath.Contains("widget")
+            || lowerPath.Contains("wbp_")
+            || lowerPath.Contains("w_")
+            || lowerPath.Contains("subtitle")
+            || lowerPath.Contains("dialogue")
+            || lowerPath.Contains("setting")
+            || lowerPath.Contains("option")
+            || lowerPath.Contains("pause")
+            || lowerPath.Contains("inventory")
+            || lowerPath.Contains("modal")
+            || lowerPath.Contains("popup")
+            || lowerPath.Contains("loading")
+            || lowerPath.Contains("commonui")
+            || lowerPath.Contains("style")
+            || lowerPath.Contains("notif")
+            || lowerPath.Contains("credit")
+            || lowerPath.Contains("control")
+            || lowerPath.Contains("audio")
+            || lowerPath.Contains("graphics");
+    }
+
     private static void InspectUFontProperties(
+        UAsset asset,
         PropertyData prop,
         ref bool isOfflineAtlas,
         List<string> compositeSubFaces,
-        List<string> extraHints
+        List<string> extraHints,
+        List<string> objectRefNames
     )
     {
         string propName = prop.Name?.ToString() ?? string.Empty;
@@ -795,18 +825,56 @@ internal static class Program
                 extraHints.Add(nVal);
             }
         }
+        else if (prop is ObjectPropertyData objProp && objProp.Value != null && objProp.Value.Index != 0)
+        {
+            int idx = objProp.Value.Index;
+            if (idx < 0)
+            {
+                int impIdx = -idx - 1;
+                if (impIdx >= 0 && impIdx < asset.Imports.Count)
+                {
+                    var imp = asset.Imports[impIdx];
+                    string objName = imp.ObjectName?.ToString() ?? string.Empty;
+                    string clsName = imp.ClassName?.ToString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(objName) && !objName.StartsWith("/Script/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        objectRefNames.Add(objName);
+                        if (propName.Contains("Font", StringComparison.OrdinalIgnoreCase)
+                            || clsName.Contains("Font", StringComparison.OrdinalIgnoreCase))
+                        {
+                            compositeSubFaces.Add(objName);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                int expIdx = idx - 1;
+                if (expIdx >= 0 && expIdx < asset.Exports.Count)
+                {
+                    var expObj = asset.Exports[expIdx];
+                    string objName = expObj.ObjectName?.ToString() ?? string.Empty;
+                    string clsName = expObj.GetExportClassType()?.ToString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(objName) && clsName.Contains("Font", StringComparison.OrdinalIgnoreCase))
+                    {
+                        objectRefNames.Add(objName);
+                        compositeSubFaces.Add(objName);
+                    }
+                }
+            }
+        }
         else if (prop is StructPropertyData structProp && structProp.Value != null)
         {
             foreach (var child in structProp.Value)
             {
-                InspectUFontProperties(child, ref isOfflineAtlas, compositeSubFaces, extraHints);
+                InspectUFontProperties(asset, child, ref isOfflineAtlas, compositeSubFaces, extraHints, objectRefNames);
             }
         }
         else if (prop is ArrayPropertyData arrProp && arrProp.Value != null)
         {
             foreach (var item in arrProp.Value)
             {
-                InspectUFontProperties(item, ref isOfflineAtlas, compositeSubFaces, extraHints);
+                InspectUFontProperties(asset, item, ref isOfflineAtlas, compositeSubFaces, extraHints, objectRefNames);
             }
         }
     }
@@ -827,6 +895,7 @@ internal static class Program
         var importDeps = new List<string>();
         var subFaces = new List<string>();
         var hints = new List<string>();
+        var objectRefs = new List<string>();
 
         foreach (var export in asset.Exports)
         {
@@ -846,7 +915,7 @@ internal static class Program
             {
                 foreach (var prop in norm.Data)
                 {
-                    InspectUFontProperties(prop, ref isOfflineAtlas, subFaces, hints);
+                    InspectUFontProperties(asset, prop, ref isOfflineAtlas, subFaces, hints, objectRefs);
                 }
             }
         }
@@ -925,13 +994,19 @@ internal static class Program
             ? "CompositeFont"
             : matchedClasses.Any(c => c.Contains("FontFace", StringComparison.OrdinalIgnoreCase))
                 ? "FontFace"
-                : matchedClasses.Any(c => c.Contains("Font", StringComparison.OrdinalIgnoreCase))
+                : matchedClasses.Any(c => string.Equals(c, "Font", StringComparison.OrdinalIgnoreCase))
                     ? "UFont"
-                    : "Texture2D";
+                    : matchedClasses.Any(c => c.Contains("Font", StringComparison.OrdinalIgnoreCase))
+                        ? "UFont"
+                        : "Texture2D";
+
+        bool isRuntimeComposite = !isOfflineAtlas
+            && (unrealClass == "CompositeFont"
+                || (unrealClass == "UFont" && !matchedClasses.Any(c => c.Contains("FontFace", StringComparison.OrdinalIgnoreCase)) && !companions.Any(c => c.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase))));
 
         string storageKind = isOfflineAtlas
             ? "offline_atlas"
-            : unrealClass == "CompositeFont"
+            : isRuntimeComposite
                 ? "composite_font"
                 : companions.Any(c => c.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase))
                     ? "ufont_container"
@@ -1000,23 +1075,7 @@ internal static class Program
             if (asset is null) continue;
 
             // Record widget/UI/menu/settings/subtitle import references to font assets
-            bool isUiCandidate = relPath.Contains("/ui/", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("/hud/", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("/menu", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("widget", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("wbp_", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("subtitle", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("dialogue", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("setting", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("option", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("pause", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("inventory", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("modal", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("popup", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("loading", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("commonui", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("style", StringComparison.OrdinalIgnoreCase)
-                || relPath.Contains("notif", StringComparison.OrdinalIgnoreCase);
+            bool isUiCandidate = IsUiWidgetCandidatePath(relPath.ToLowerInvariant());
 
             if (isUiCandidate)
             {
@@ -1185,15 +1244,31 @@ internal static class Program
                 mountedFiles = provider.Files.Count;
                 var fontAssets = new Dictionary<string, DiscoveredFontDto>(StringComparer.OrdinalIgnoreCase);
                 var pairedUfonts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var ufontBasePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var kv in provider.Files)
+                {
+                    string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
+                    string lower = vPath.ToLowerInvariant();
+                    if (lower.EndsWith(".ufont"))
+                    {
+                        ufontBasePaths.Add(lower[..^6]);
+                    }
+                }
 
                 foreach (var kv in provider.Files)
                 {
                     string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
                     string lower = vPath.ToLowerInvariant();
                     bool isDirectFontFile = lower.EndsWith(".ttf") || lower.EndsWith(".otf") || lower.EndsWith(".ufont");
+                    string noUassetExtLower = lower.EndsWith(".uasset") ? lower[..^7] : lower;
                     bool isFontUassetHint = lower.EndsWith(".uasset")
-                        && (lower.Contains("/fonts/")
+                        && (ufontBasePaths.Contains(noUassetExtLower)
+                            || lower.Contains("/fonts/")
                             || lower.Contains("/font/")
+                            || lower.Contains("/5_ui/")
+                            || lower.Contains("/ui/")
+                            || lower.Contains("_ui/")
                             || lower.Contains("fontface")
                             || lower.Contains("_font")
                             || lower.Contains("typeface")
@@ -1343,23 +1418,7 @@ internal static class Program
                         string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
                         string lower = vPath.ToLowerInvariant();
                         if (!lower.EndsWith(".uasset")) continue;
-                        bool isUiWidget = lower.Contains("/ui/")
-                            || lower.Contains("/hud/")
-                            || lower.Contains("/menu")
-                            || lower.Contains("widget")
-                            || lower.Contains("wbp_")
-                            || lower.Contains("subtitle")
-                            || lower.Contains("dialogue")
-                            || lower.Contains("setting")
-                            || lower.Contains("option")
-                            || lower.Contains("pause")
-                            || lower.Contains("inventory")
-                            || lower.Contains("modal")
-                            || lower.Contains("popup")
-                            || lower.Contains("loading")
-                            || lower.Contains("commonui")
-                            || lower.Contains("style")
-                            || lower.Contains("notif");
+                        bool isUiWidget = IsUiWidgetCandidatePath(lower);
                         if (!isUiWidget) continue;
                         uiScanned++;
 
@@ -1379,6 +1438,31 @@ internal static class Program
                                 {
                                     list.Add(vPath);
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Propagate UI widget references from CompositeFont UFont assets down to their referenced FontFace sub-faces
+                foreach (var dto in fontAssets.Values)
+                {
+                    if (dto.CompositeSubFaces.Length == 0) continue;
+                    if (!referenceMap.TryGetValue(dto.AssetName, out var parentRefs) || parentRefs.Count == 0) continue;
+                    foreach (string sub in dto.CompositeSubFaces)
+                    {
+                        string cleanSub = sub.Contains(':') ? sub[(sub.IndexOf(':') + 1)..] : sub;
+                        string baseSub = Path.GetFileNameWithoutExtension(cleanSub.Trim());
+                        if (baseSub.Length < 3) continue;
+                        if (!referenceMap.TryGetValue(baseSub, out var subRefs))
+                        {
+                            subRefs = new List<string>();
+                            referenceMap[baseSub] = subRefs;
+                        }
+                        foreach (string pr in parentRefs)
+                        {
+                            if (subRefs.Count < 15 && !subRefs.Contains(pr, StringComparer.OrdinalIgnoreCase))
+                            {
+                                subRefs.Add(pr);
                             }
                         }
                     }
@@ -1495,6 +1579,7 @@ internal static class Program
             bool isOfflineAtlas = false;
             var subFaces = new List<string>();
             var hints = new List<string>();
+            var objectRefs = new List<string>();
             bool hasFontFaceExport = false;
 
             foreach (var export in asset.Exports)
@@ -1505,7 +1590,7 @@ internal static class Program
                 {
                     foreach (var prop in norm.Data)
                     {
-                        InspectUFontProperties(prop, ref isOfflineAtlas, subFaces, hints);
+                        InspectUFontProperties(asset, prop, ref isOfflineAtlas, subFaces, hints, objectRefs);
                     }
                 }
             }
@@ -1537,6 +1622,11 @@ internal static class Program
                     outputPath = outUfont,
                     sizeBytes = repBytes.LongLength,
                 });
+            }
+
+            if (!hasFontFaceExport)
+            {
+                return WriteError("CompositeFont UAsset delegates glyphs to FontFace sub-assets and has no direct SFNT/ufont payload to replace.");
             }
 
             // Otherwise write validated .uasset copy and re-parse to confirm intact export table

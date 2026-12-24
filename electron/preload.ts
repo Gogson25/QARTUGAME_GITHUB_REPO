@@ -19,7 +19,7 @@ import type {
 
 const api: ElectronQartuAPI = {
   isDesktop: true,
-  appVersion: '1.0.0',
+  appVersion: (ipcRenderer.sendSync('app:getVersion') as string) || '1.0.1',
   selectGameDirectory: () => ipcRenderer.invoke('fs:selectGameDirectory') as Promise<string | null>,
   selectFiles: (filters) => ipcRenderer.invoke('fs:selectFiles', filters) as Promise<string[]>,
   detectInstalledGames: () => ipcRenderer.invoke('game:detectInstalled') as ReturnType<ElectronQartuAPI['detectInstalledGames']>,

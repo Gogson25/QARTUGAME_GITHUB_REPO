@@ -578,3 +578,54 @@ test('14. GitHub Actions workflow uses Node 24 actions and package.json declares
   assert.ok(pkg.devDependencies?.['electron-builder'], 'electron-builder must be declared in package.json devDependencies');
 });
 
+test('15. Positive-length CP-1252 ANSI FStrings in .locres decode cleanly without injecting U+FFFD, and round-trip detects literal U+FFFD', () => {
+  // Craft a minimal valid v1 .locres whose positive-length string table entry contains CP-1252 bytes:
+  // 0x93 (“), 0x48 (H), 0x69 (i), 0x94 (”), 0x96 (–), 0x85 (…) + NUL
+  const magic = Buffer.from([
+    0x0e, 0x14, 0x74, 0x75, 0x67, 0x4a, 0x03, 0xfc,
+    0x4a, 0x15, 0x90, 0x9d, 0xc3, 0x37, 0x7f, 0x1b,
+  ]);
+
+  const cp1252Bytes = Buffer.from([0x93, 0x48, 0x69, 0x94, 0x96, 0x85, 0x00]); // “Hi”–…\0
+  const body = Buffer.concat([
+    Buffer.from([0x01, 0x00, 0x00, 0x00]), // namespaceCount = 1
+    Buffer.from([0x00, 0x00, 0x00, 0x00]), // ns = "" (len 0)
+    Buffer.from([0x01, 0x00, 0x00, 0x00]), // keyCount = 1
+    Buffer.from([0x03, 0x00, 0x00, 0x00]), // key len = 3
+    Buffer.from('K1\0', 'ascii'),
+    Buffer.from([0x00, 0x00, 0x00, 0x00]), // hash = 0
+    Buffer.from([0x00, 0x00, 0x00, 0x00]), // stringIndex = 0
+  ]);
+
+  const headerSize = 16 + 1 + 8;
+  const header = Buffer.alloc(headerSize);
+  magic.copy(header, 0);
+  header.writeUInt8(1, 16); // Compact v1
+  header.writeBigInt64LE(BigInt(headerSize + body.byteLength), 17);
+
+  const strLenBuf = Buffer.alloc(4);
+  strLenBuf.writeInt32LE(cp1252Bytes.length, 0);
+  const strTable = Buffer.concat([
+    Buffer.from([0x01, 0x00, 0x00, 0x00]), // strCount = 1
+    strLenBuf,
+    cp1252Bytes,
+  ]);
+
+  const locresBuf = Buffer.concat([header, body, strTable]);
+  const parsed = parseLocres(locresBuf);
+  assert.equal(parsed.entries.length, 1);
+  assert.equal(parsed.entries[0].value.includes('\uFFFD'), false);
+  assert.ok(parsed.entries[0].value.includes('Hi'));
+
+  // Round-trip & validateCompiledBuildOutput catch literal U+FFFD if ever present
+  const poisonedBytes = writeLocresOptimizedV3([
+    { namespace: '', key: 'BAD', sourceStringHash: 0, value: 'ტექსტი \uFFFD შეცდომა' },
+  ]);
+  const rt = verifyLocresRoundTrip(poisonedBytes, [
+    { namespace: '', key: 'BAD', sourceStringHash: 0, value: 'ტექსტი \uFFFD შეცდომა' },
+  ]);
+  assert.equal(rt.replacementCharCount, 1);
+  assert.deepEqual(rt.replacementCharKeys, ['::BAD']);
+});
+
+

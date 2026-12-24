@@ -17,6 +17,7 @@ import {
   formatUpdateBytes,
   formatUpdateSpeed,
   getDefaultUpdateSettings,
+  QARTUGAME_FALLBACK_APP_VERSION,
   QARTUGAME_GITHUB_REPO_SLUG,
   QARTUGAME_RELEASES_HTML_URL,
 } from '../shared/updaterUtils';
@@ -72,7 +73,8 @@ export function AboutView({
     ...(settings?.updateSettings ?? {}),
   };
 
-  const currentVersion = updaterState?.currentVersion ?? '1.0.0';
+  const currentVersion =
+    updaterState?.currentVersion ?? (import.meta.env.VITE_APP_VERSION || QARTUGAME_FALLBACK_APP_VERSION);
   const activeChannel: UpdateChannel = updaterState?.channel ?? updateSettings.channel;
   const availableRelease = updaterState?.availableRelease ?? null;
   const latestRelease = availableRelease ?? updaterState?.latestKnownRelease ?? null;
@@ -97,8 +99,20 @@ export function AboutView({
       case 'restarting':
         return isKa ? 'გადატვირთვა...' : 'Restarting...';
       case 'up_to_date':
+        if (updaterState?.statusCode === 'NO_PUBLISHED_RELEASES') {
+          return isKa ? 'გამოქვეყნებული რელიზები ჯერ არ არის' : 'No published releases yet';
+        }
         return isKa ? 'განახლებულია (უახლესი ვერსია)' : 'Up to date';
       case 'error':
+        if (updaterState?.errorCode === 'UPDATE_SOURCE_NOT_FOUND') {
+          return isKa ? 'რელიზების წყარო ვერ მოიძებნა (404)' : 'Release repository not found (404)';
+        }
+        if (updaterState?.errorCode === 'UPDATE_RATE_LIMITED') {
+          return isKa ? 'GitHub API მოთხოვნების ლიმიტი ამოიწურა' : 'GitHub API rate limit exceeded';
+        }
+        if (updaterState?.errorCode === 'MISSING_UPDATE_ASSETS') {
+          return isKa ? 'რელიზს აკლია სავალდებულო ფაილები' : 'Release is missing required assets';
+        }
         return isKa ? 'შემოწმება/განახლება ვერ მოხერხდა' : 'Update check failed';
       case 'unsupported':
         return isKa ? 'ხელით განახლება (GitHub Releases)' : 'Manual update via GitHub Releases';
@@ -254,12 +268,27 @@ export function AboutView({
                 </div>
               )}
               {stage === 'error' && updaterState?.error && (
-                <div className="mt-0.5 text-[11px] text-[var(--qg-error)]">{updaterState.error}</div>
+                <div className="mt-0.5 text-[11px] text-[var(--qg-error)]">
+                  {updaterState.error}
+                  {updaterState.errorCode ? (
+                    <span className="ml-1.5 font-mono text-[10px] opacity-80">[{updaterState.errorCode}]</span>
+                  ) : null}
+                </div>
               )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {stage === 'error' && (
+              <Button
+                variant="secondary"
+                size="xs"
+                leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                onClick={() => onOpenReleasePage?.(latestRelease?.releaseUrl || QARTUGAME_RELEASES_HTML_URL)}
+              >
+                {isKa ? 'GitHub-ზე შემოწმება' : 'Open Releases'}
+              </Button>
+            )}
             {stage === 'available' && updaterState?.supportsAutoInstall && (
               <>
                 <Button variant="primary" size="xs" leftIcon={<Download className="h-3.5 w-3.5" />} onClick={onDownloadUpdate}>

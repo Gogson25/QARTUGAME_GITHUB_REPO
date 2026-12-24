@@ -646,6 +646,7 @@ async function verifyPackedArchiveIndex(params: {
     const fontPaths: string[] = [];
     const rootSet = new Set<string>();
     const allNormalized = new Set<string>();
+    const expectedLowerSet = new Set(params.expectedPaths.map((p) => normalize(p).toLowerCase()));
 
     for (const entry of listed.entries) {
       const norm = normalize(entry.path);
@@ -657,7 +658,12 @@ async function verifyPackedArchiveIndex(params: {
       }
       allNormalized.add(lower);
       if (lower.endsWith('.locres')) locresPaths.push(norm);
-      if (/\.(uasset|uexp|ufont|ttf|otf)$/i.test(lower) && /font/i.test(lower)) fontPaths.push(norm);
+      if (
+        /\.(ufont|ttf|otf)$/i.test(lower) ||
+        (/\.(uasset|uexp)$/i.test(lower) && (/font/i.test(lower) || expectedLowerSet.has(lower)))
+      ) {
+        fontPaths.push(norm);
+      }
       const firstSeg = norm.split('/')[0];
       if (firstSeg) rootSet.add(firstSeg);
     }
@@ -748,6 +754,24 @@ function stageLocalizationTargetsToDir(params: {
     projectRoot: resolvedProjectRoot,
     targetName: primaryTargetName,
   });
+
+  const nonLocresGeorgianCount = params.entries.filter(
+    (e) =>
+      (e.assetType === 'data_table' || e.assetType === 'string_table' || e.assetType === 'uasset') &&
+      georgianRe.test(e.translatedText),
+  ).length;
+  if (nonLocresGeorgianCount > 0) {
+    warnings.push(
+      `Detected ${nonLocresGeorgianCount} Georgian translation(s) originating from DataTable/StringTable/UAsset files; ensure those asset tables are handled if text sits outside .locres.`,
+    );
+  }
+
+  const replacementCharEntries = params.entries.filter((e) => e.translatedText.includes('\uFFFD')).length;
+  if (replacementCharEntries > 0) {
+    warnings.push(
+      `${replacementCharEntries} translation entry/entries already contain literal U+FFFD (◆?) characters; inspect source encoding before deploying.`,
+    );
+  }
 
   for (const target of targets) {
     // Skip untouched Engine localization resources so we do not bloat override PAKs needlessly
@@ -1260,6 +1284,7 @@ export async function createTestBuildToDisk(params: {
       fonts,
       replacements: fontReplacements,
       userFonts,
+      pakVerification,
       dryRun: false,
     });
     warnings.push(...fontDiagnosis.warningsEn);
@@ -1687,6 +1712,7 @@ export async function buildPakPatchToDisk(params: {
     fonts,
     replacements: fontReplacements,
     userFonts,
+    pakVerification,
     dryRun: false,
   });
   warnings.push(...fontDiagnosis.warningsEn);
