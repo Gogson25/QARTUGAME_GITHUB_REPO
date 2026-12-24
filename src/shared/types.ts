@@ -594,18 +594,23 @@ export interface FontBuildManifestEntry {
   warning?: string;
 }
 
+export type CultureActivationStrategy = 'override_existing' | 'both' | 'new_culture';
+
 export interface LocalizationActivationReport {
   status: 'validated' | 'warning' | 'not_loaded' | 'unsupported' | 'failed';
   targetCulture: string;
   expectedLocresPath: string;
+  stagedLocresPaths?: string[];
+  localizationTargetName?: string;
   pakMountPoint: string;
   pakPatchPrioritySuffix: boolean;
+  pakVersion?: string;
   locresBytesWritten: number;
   locresEntriesWritten: number;
   georgianEntriesCount: number;
   culturePathValid: boolean;
   projectRootPrefix: string;
-  cultureActivationStrategy: 'new_culture' | 'override_existing';
+  cultureActivationStrategy: CultureActivationStrategy;
   overrideCulture?: string;
   iniConfigHints: string[];
   issuesKa: string[];
@@ -1273,6 +1278,12 @@ export interface BuildHistoryEntry {
   fontDiagnosis?: FontRenderingReport;
 }
 
+export interface BuildPatchOptions {
+  deployToGame?: boolean;
+  cultureActivationStrategy?: CultureActivationStrategy;
+  overrideCulture?: string;
+}
+
 export interface TestBuildConfig {
   projectId: string;
   format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
@@ -1280,7 +1291,7 @@ export interface TestBuildConfig {
   includeNeedsReview: boolean;
   deployToGame?: boolean;
   workflowStage?: WorkflowStage;
-  cultureActivationStrategy?: 'new_culture' | 'override_existing';
+  cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
 }
 
@@ -1727,7 +1738,20 @@ export interface ElectronQartuAPI {
     entries: TranslationEntry[],
     format: 'locres' | 'po' | 'csv' | 'json' | 'pak',
     dryRun: boolean,
+    options?: BuildPatchOptions,
   ) => Promise<BuildHistoryEntry>;
+  buildAndInstallPatch?: (params: {
+    projectId: string;
+    entries: TranslationEntry[];
+    format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
+    options?: BuildPatchOptions;
+  }) => Promise<{
+    build: BuildHistoryEntry;
+    installed: boolean;
+    restorePoint?: RestorePoint;
+    backupCreated?: ProjectBackupRecord | null;
+    error?: string;
+  }>;
   createTestBuild?: (params: {
     projectId: string;
     entries: TranslationEntry[];

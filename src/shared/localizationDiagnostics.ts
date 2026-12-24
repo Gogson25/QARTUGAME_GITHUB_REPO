@@ -1,4 +1,5 @@
 import type {
+  CultureActivationStrategy,
   FontBuildManifestEntry,
   FontRenderingReport,
   GameFontAsset,
@@ -7,8 +8,10 @@ import type {
   GameProject,
   IntegrationApplyMode,
   LocalizationActivationReport,
+  TranslationEntry,
   UserFontItem,
 } from './types.js';
+import { detectLocalizationCulture } from './parsers/locEntryValidator.js';
 
 export function computeFontCompatibility(font: GameFontAsset): GameFontCompatibilityStatus {
   if (font.isOfflineAtlas || font.storageKind === 'offline_atlas') {
@@ -164,6 +167,146 @@ export function determineProjectRootPrefix(project?: GameProject | null, fonts?:
   return 'Game';
 }
 
+export interface DetectedLocalizationTarget {
+  projectRoot: string;
+  targetName: string;
+  sourceCulture: string;
+  fileName: string;
+  isEngineResource: boolean;
+  entries: TranslationEntry[];
+}
+
+/**
+ * Extracts real Unreal Engine localization target roots, target names, cultures, and filenames
+ * directly from extracted .locres entry file paths so builds mirror the original game layout.
+ */
+export function detectLocalizationTargetsFromEntries(
+  entries: TranslationEntry[],
+  fallbackProjectRoot = 'Game',
+  fallbackCulture = 'en',
+): DetectedLocalizationTarget[] {
+  const groups = new Map<string, DetectedLocalizationTarget>();
+
+  for (const entry of entries) {
+    const clean = (entry.filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const lower = clean.toLowerCase();
+    const isLocres = entry.assetType === 'locres' || lower.endsWith('.locres');
+    const segments = clean.split('/').filter(Boolean);
+    const contentIdx = segments.findIndex((s) => s.toLowerCase() === 'content');
+    const locIdx = segments.findIndex((s) => s.toLowerCase() === 'localization');
+
+    let projectRoot = fallbackProjectRoot;
+    let targetName = 'Game';
+    let sourceCulture = entry.sourceCulture || entry.sourceLang || fallbackCulture;
+    let fileName = 'Game.locres';
+    let isEngineResource = false;
+
+    if (isLocres && segments.length >= 2) {
+      if (contentIdx > 0) {
+        const candidateRoot = segments[contentIdx - 1];
+        if (candidateRoot.toLowerCase() === 'engine') {
+          projectRoot = 'Engine';
+          isEngineResource = true;
+        } else if (
+          candidateRoot &&
+          candidateRoot.toLowerCase() !== 'paks' &&
+          candidateRoot.toLowerCase() !== 'localization'
+        ) {
+          projectRoot = candidateRoot;
+        }
+      } else if (segments[0].toLowerCase() === 'engine') {
+        projectRoot = 'Engine';
+        isEngineResource = true;
+      }
+
+      const detected = detectLocalizationCulture(clean);
+      if (detected.isEngineBuiltIn) {
+        isEngineResource = true;
+        projectRoot = 'Engine';
+      }
+      if (detected.localizationTarget) {
+        targetName = detected.localizationTarget;
+      } else if (locIdx >= 0 && segments.length > locIdx + 2) {
+        targetName = segments[locIdx + 1];
+      }
+      if (detected.culture && detected.culture !== 'unknown') {
+        sourceCulture = detected.culture;
+      }
+      const last = segments[segments.length - 1];
+      if (last && last.toLowerCase().endsWith('.locres')) {
+        fileName = last;
+      } else if (targetName) {
+        fileName = `${targetName}.locres`;
+      }
+    }
+
+    if (!sourceCulture || sourceCulture === 'unknown') {
+      sourceCulture = fallbackCulture;
+    }
+
+    const groupKey = `${projectRoot}|${targetName}|${fileName}`;
+    const existing = groups.get(groupKey);
+    if (existing) {
+      existing.entries.push(entry);
+      // Prefer English or explicit source culture when mixed entries hit same target
+      if (existing.sourceCulture === 'unknown' && sourceCulture !== 'unknown') {
+        existing.sourceCulture = sourceCulture;
+      }
+    } else {
+      groups.set(groupKey, {
+        projectRoot,
+        targetName,
+        sourceCulture,
+        fileName,
+        isEngineResource,
+        entries: [entry],
+      });
+    }
+  }
+
+  if (groups.size === 0 && entries.length > 0) {
+    return [
+      {
+        projectRoot: fallbackProjectRoot,
+        targetName: 'Game',
+        sourceCulture: fallbackCulture,
+        fileName: 'Game.locres',
+        isEngineResource: false,
+        entries,
+      },
+    ];
+  }
+
+  return Array.from(groups.values());
+}
+
+/**
+ * Picks the best source culture to override (prefers 'en' / extracted source culture, never targetLang).
+ */
+export function resolveActiveSourceCulture(
+  entries: TranslationEntry[],
+  targetLang = 'ka',
+  fallback = 'en',
+): string {
+  const counts = new Map<string, number>();
+  const targetBase = targetLang.trim().toLowerCase().split('-')[0];
+  for (const e of entries) {
+    const raw = (e.sourceCulture || e.sourceLang || '').trim();
+    if (!raw || raw.toLowerCase() === 'unknown') continue;
+    if (raw.toLowerCase().split('-')[0] === targetBase) continue;
+    counts.set(raw, (counts.get(raw) ?? 0) + 1);
+  }
+  if (counts.size === 0) return fallback;
+  const sorted = Array.from(counts.entries()).sort((a, b) => {
+    const aIsEn = a[0].toLowerCase() === 'en' || a[0].toLowerCase().startsWith('en-');
+    const bIsEn = b[0].toLowerCase() === 'en' || b[0].toLowerCase().startsWith('en-');
+    if (aIsEn && !bIsEn) return -1;
+    if (!aIsEn && bIsEn) return 1;
+    return b[1] - a[1];
+  });
+  return sorted[0][0];
+}
+
 export function diagnoseLocalizationActivation(params: {
   project?: GameProject | null;
   targetCulture: string;
@@ -172,17 +315,25 @@ export function diagnoseLocalizationActivation(params: {
   georgianEntriesCount: number;
   pakMountPoint?: string;
   pakPath?: string;
+  pakVersion?: string;
   fonts?: GameFontAsset[];
   projectRootPrefix?: string;
-  cultureActivationStrategy?: 'new_culture' | 'override_existing';
+  localizationTargetName?: string;
+  stagedLocresPaths?: string[];
+  cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
 }): LocalizationActivationReport {
   const targetCulture = (params.targetCulture || 'ka').trim() || 'ka';
-  const strategy = params.cultureActivationStrategy || 'new_culture';
-  const overrideCult = (params.overrideCulture || 'en').trim();
-  const activeCultureForPath = strategy === 'override_existing' && overrideCult ? overrideCult : targetCulture;
+  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_existing';
+  const overrideCult = (params.overrideCulture || 'en').trim() || 'en';
+  const targetName = (params.localizationTargetName || 'Game').trim() || 'Game';
+  const activeCultureForPath =
+    strategy === 'new_culture' ? targetCulture : overrideCult;
   const projectRoot = params.projectRootPrefix || determineProjectRootPrefix(params.project, params.fonts);
-  const expectedLocresPath = `${projectRoot}/Content/Localization/Game/${activeCultureForPath}/Game.locres`;
+  const expectedLocresPath =
+    params.stagedLocresPaths && params.stagedLocresPaths.length > 0
+      ? params.stagedLocresPaths[0]
+      : `${projectRoot}/Content/Localization/${targetName}/${activeCultureForPath}/${targetName}.locres`;
   const pakMountPoint = params.pakMountPoint || '../../../';
   const pakName = (params.pakPath || '').split(/[\\/]/).pop() || '';
   const pakPatchPrioritySuffix = pakName ? /_p\.pak$/i.test(pakName) : true;
@@ -190,10 +341,13 @@ export function diagnoseLocalizationActivation(params: {
   const issuesKa: string[] = [];
   const issuesEn: string[] = [];
   const iniConfigHints = [
-    `[Internationalization]\n+LocalizationPaths=../../../${projectRoot}/Content/Localization/Game`,
+    `[Internationalization]\n+LocalizationPaths=../../../${projectRoot}/Content/Localization/${targetName}`,
   ];
 
-  const culturePathValid = expectedLocresPath.includes(`/${activeCultureForPath}/Game.locres`) && expectedLocresPath.startsWith(`${projectRoot}/Content/`);
+  const culturePathValid =
+    expectedLocresPath.includes(`/${activeCultureForPath}/`) &&
+    expectedLocresPath.toLowerCase().endsWith('.locres') &&
+    (expectedLocresPath.startsWith(`${projectRoot}/Content/`) || expectedLocresPath.startsWith('Engine/Content/'));
   if (params.locresBytesWritten <= 0 || params.locresEntriesWritten <= 0) {
     issuesKa.push('Game.locres ფაილი ცარიელია ან სტრიქონები ვერ ჩაიწერა.');
     issuesEn.push('Generated Game.locres is empty or contains 0 localized entries.');
@@ -201,6 +355,10 @@ export function diagnoseLocalizationActivation(params: {
   if (params.georgianEntriesCount <= 0) {
     issuesKa.push('პაჩში ნათარგმნი ქართული სტრიქონები არ არის ჩართული — თამაში ორიგინალ ენას აჩვენებს.');
     issuesEn.push('No Georgian translations were included in this build — the game will still display original text.');
+  }
+  if (strategy === 'new_culture') {
+    issuesKa.push(`გამოყენებულია ახალი კულტურის (${targetCulture}) რეჟიმი — თუ თამაში ავტომატურად ${overrideCult}-ს ტვირთავს, ქართული ტექსტი არ გამოჩნდება. რეკომენდებულია "აქტიური ენის ჩანაცვლება (${overrideCult})".`);
+    issuesEn.push(`Using new culture (${targetCulture}) mode — if the game launches in "${overrideCult}", Georgian text will not load. Prefer "Override active culture (${overrideCult})".`);
   }
   if (!pakPatchPrioritySuffix) {
     issuesKa.push('PAK ფაილს არ აქვს _P.pak სუფიქსი — Unreal Engine-მა შეიძლება ბაზის არქივი უპირატესად ჩატვირთოს.');
@@ -224,15 +382,18 @@ export function diagnoseLocalizationActivation(params: {
     status,
     targetCulture,
     expectedLocresPath,
+    stagedLocresPaths: params.stagedLocresPaths ?? [expectedLocresPath],
+    localizationTargetName: targetName,
     pakMountPoint,
     pakPatchPrioritySuffix,
+    pakVersion: params.pakVersion,
     locresBytesWritten: params.locresBytesWritten,
     locresEntriesWritten: params.locresEntriesWritten,
     georgianEntriesCount: params.georgianEntriesCount,
     culturePathValid,
     projectRootPrefix: projectRoot,
     cultureActivationStrategy: strategy,
-    overrideCulture: strategy === 'override_existing' ? overrideCult : undefined,
+    overrideCulture: strategy !== 'new_culture' ? overrideCult : undefined,
     iniConfigHints,
     issuesKa,
     issuesEn,

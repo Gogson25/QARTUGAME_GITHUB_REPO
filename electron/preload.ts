@@ -130,8 +130,10 @@ const api: ElectronQartuAPI = {
   runFfmpegConvert: (params) =>
     ipcRenderer.invoke('tool:ffmpeg', params) as ReturnType<ElectronQartuAPI['runFfmpegConvert']>,
   showItemInFolder: (targetPath) => ipcRenderer.invoke('shell:showItemInFolder', targetPath) as Promise<boolean>,
-  buildPatch: (projectId, entries, format, dryRun) =>
-    ipcRenderer.invoke('build:patch', projectId, entries, format, dryRun) as ReturnType<ElectronQartuAPI['buildPatch']>,
+  buildPatch: (projectId, entries, format, dryRun, options) =>
+    ipcRenderer.invoke('build:patch', projectId, entries, format, dryRun, options) as ReturnType<ElectronQartuAPI['buildPatch']>,
+  buildAndInstallPatch: (params) =>
+    ipcRenderer.invoke('build:patchAndInstall', params) as ReturnType<NonNullable<ElectronQartuAPI['buildAndInstallPatch']>>,
   createTestBuild: (params) =>
     ipcRenderer.invoke('build:createTest', params) as ReturnType<NonNullable<ElectronQartuAPI['createTestBuild']>>,
   detectGameExecutables: (gameDir) =>

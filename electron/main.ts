@@ -685,31 +685,35 @@ function registerIpcHandlers() {
     return true;
   });
 
-  ipcMain.handle(
-    'build:patch',
-    async (_event, projectId: unknown, entries: unknown, format: unknown, dryRun: unknown) => {
-      const id = typeof projectId === 'string' ? projectId : '';
-      const validEntries = Array.isArray(entries) ? (entries as TranslationEntry[]) : db.getEntries(id);
-    const validFormat =
-      format === 'locres' || format === 'po' || format === 'csv' || format === 'json' || format === 'pak'
-        ? format
-        : 'locres';
-    const project = db.getProjects().find((p) => p.id === id);
+  const executeMainBuild = async (params: {
+    projectId: string;
+    entries: TranslationEntry[];
+    format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
+    dryRun: boolean;
+    options?: {
+      deployToGame?: boolean;
+      cultureActivationStrategy?: 'override_existing' | 'both' | 'new_culture';
+      overrideCulture?: string;
+    };
+  }): Promise<BuildHistoryEntry> => {
+    const project = db.getProjects().find((p) => p.id === params.projectId);
     const targetLang = project?.targetLanguage ?? 'ka';
-    const projectFonts = db.getFonts(id);
-    const userFonts = db.getUserFonts(id);
+    const projectFonts = db.getFonts(params.projectId);
+    const userFonts = db.getUserFonts(params.projectId);
+    const strategy = params.options?.cultureActivationStrategy;
+    const overrideCulture = params.options?.overrideCulture;
 
     let build: BuildHistoryEntry;
-    if (validFormat === 'pak') {
+    if (params.format === 'pak') {
       const oodleState = getOodleConfigState(toolsDir, db);
       const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
       build = await buildPakPatchToDisk({
-        projectId: id,
+        projectId: params.projectId,
         projectName: project?.name ?? 'Game',
         buildsRoot: buildsDir,
         toolsDir,
-        entries: validEntries,
-        dryRun: Boolean(dryRun),
+        entries: params.entries,
+        dryRun: params.dryRun,
         targetLang,
         spawnEnv,
         dataDir,
@@ -717,20 +721,25 @@ function registerIpcHandlers() {
         fonts: projectFonts,
         db,
         project,
+        cultureActivationStrategy: strategy,
+        overrideCulture,
       });
     } else {
       build = buildRealPatchToDisk({
-        projectId: id,
+        projectId: params.projectId,
         buildsRoot: buildsDir,
-        entries: validEntries,
-        format: validFormat,
-        dryRun: Boolean(dryRun),
+        entries: params.entries,
+        format: params.format,
+        dryRun: params.dryRun,
         targetLang,
         fonts: projectFonts,
         userFonts,
         project,
+        cultureActivationStrategy: strategy,
+        overrideCulture,
       });
     }
+
     if (!build.dryRun && build.fontReplacements?.length) {
       const updatedFonts = projectFonts.map((f) => {
         const rep = build.fontReplacements?.find((r) => r.gameFontId === f.id);
@@ -746,10 +755,124 @@ function registerIpcHandlers() {
           }),
         };
       });
-      db.saveFonts(id, updatedFonts);
+      db.saveFonts(params.projectId, updatedFonts);
     }
-    db.saveBuild(build);
     return build;
+  };
+
+  ipcMain.handle(
+    'build:patch',
+    async (_event, projectId: unknown, entries: unknown, format: unknown, dryRun: unknown, options: unknown) => {
+      const id = typeof projectId === 'string' ? projectId : '';
+      const validEntries = Array.isArray(entries) ? (entries as TranslationEntry[]) : db.getEntries(id);
+      const validFormat =
+        format === 'locres' || format === 'po' || format === 'csv' || format === 'json' || format === 'pak'
+          ? format
+          : 'locres';
+      const opts =
+        options && typeof options === 'object'
+          ? (options as {
+              deployToGame?: boolean;
+              cultureActivationStrategy?: 'override_existing' | 'both' | 'new_culture';
+              overrideCulture?: string;
+            })
+          : undefined;
+
+      const build = await executeMainBuild({
+        projectId: id,
+        entries: validEntries,
+        format: validFormat,
+        dryRun: Boolean(dryRun),
+        options: opts,
+      });
+      db.saveBuild(build);
+      return build;
+    },
+  );
+
+  ipcMain.handle('build:patchAndInstall', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      throw new Error('Invalid Build & Install parameters.');
+    }
+    const p = params as {
+      projectId: string;
+      entries: TranslationEntry[];
+      format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
+      options?: {
+        cultureActivationStrategy?: 'override_existing' | 'both' | 'new_culture';
+        overrideCulture?: string;
+      };
+    };
+    const project = db.getProjects().find((pr) => pr.id === p.projectId);
+    const validEntries = Array.isArray(p.entries) ? p.entries : db.getEntries(p.projectId);
+    const validFormat =
+      p.format === 'locres' || p.format === 'po' || p.format === 'csv' || p.format === 'json' || p.format === 'pak'
+        ? p.format
+        : 'pak';
+
+    const build = await executeMainBuild({
+      projectId: p.projectId,
+      entries: validEntries,
+      format: validFormat,
+      dryRun: false,
+      options: { ...p.options, deployToGame: true },
+    });
+
+    let installed = false;
+    let restorePoint = undefined;
+    let backupCreated: ProjectBackupRecord | null = null;
+    let error: string | undefined;
+
+    if (!project) {
+      error = 'Project not found.';
+    } else if (build.status === 'blocked') {
+      error = 'Build validation failed; refusing to install into game folder.';
+    } else if (project.antiCheatDetected) {
+      error = `Refused deployment: ${project.antiCheatName ?? 'Anti-cheat'} detected.`;
+    } else {
+      const diag = build.localizationDiagnosis;
+      const activeCulture =
+        diag?.cultureActivationStrategy === 'new_culture'
+          ? project.targetLanguage || 'ka'
+          : diag?.overrideCulture || project.targetLanguage || 'ka';
+      const targetSubdir = resolveGameLocalizationInstallPath(
+        project.gameDir,
+        validFormat === 'pak' ? undefined : project.patchInstallPath,
+        validFormat,
+        activeCulture,
+        diag?.localizationTargetName || 'Game',
+      );
+      if (!targetSubdir) {
+        error = 'Verified patch install path is not configured for this project. Select the game folder first.';
+      } else {
+        try {
+          const bkp = createProjectBackup({
+            db,
+            projectBackupsRoot,
+            projectId: project.id,
+            trigger: 'pre_patch_install',
+            notes: `Auto backup before deploying ${build.outputFormat.toUpperCase()} build into game folder`,
+          });
+          backupCreated = bkp.backup;
+          restorePoint = installBuiltFileIntoGame({
+            projectId: project.id,
+            build,
+            gameDir: project.gameDir,
+            targetSubdir,
+            backupsRoot: backupsDir,
+            gameVersion: project.engineVersion,
+          });
+          db.saveRestorePoint(restorePoint);
+          installed = true;
+          build.installedToGame = true;
+        } catch (err) {
+          error = err instanceof Error ? err.message : 'Game folder deployment failed.';
+        }
+      }
+    }
+
+    db.saveBuild(build);
+    return { build, installed, restorePoint, backupCreated, error };
   });
 
   ipcMain.handle('build:createTest', async (_event, params: unknown) => {
@@ -811,11 +934,17 @@ function registerIpcHandlers() {
       if (project.antiCheatDetected) {
         error = `Refused deployment: ${project.antiCheatName ?? 'Anti-cheat'} detected.`;
       } else {
+        const diag = build.localizationDiagnosis;
+        const activeCulture =
+          diag?.cultureActivationStrategy === 'new_culture'
+            ? project.targetLanguage || 'ka'
+            : diag?.overrideCulture || project.targetLanguage || 'ka';
         const targetSubdir = resolveGameLocalizationInstallPath(
           project.gameDir,
           build.outputFormat === 'pak' ? undefined : project.patchInstallPath,
           build.outputFormat,
-          project.targetLanguage || 'ka',
+          activeCulture,
+          diag?.localizationTargetName || 'Game',
         );
         if (!targetSubdir) {
           error = 'Verified patch install path is not configured for this project.';
@@ -929,11 +1058,17 @@ function registerIpcHandlers() {
     if (project.antiCheatDetected) {
       return { installed: false, error: `Refusing to install patch: ${project.antiCheatName ?? 'Anti-cheat'} detected.` };
     }
+    const diag = build.localizationDiagnosis;
+    const activeCulture =
+      diag?.cultureActivationStrategy === 'new_culture'
+        ? project.targetLanguage || 'ka'
+        : diag?.overrideCulture || project.targetLanguage || 'ka';
     const targetSubdir = resolveGameLocalizationInstallPath(
       project.gameDir,
       build.outputFormat === 'pak' ? undefined : project.patchInstallPath,
       build.outputFormat,
-      project.targetLanguage || 'ka',
+      activeCulture,
+      diag?.localizationTargetName || 'Game',
     );
     if (!targetSubdir) {
       return { installed: false, error: 'Verified patch install path is not configured for this project.' };

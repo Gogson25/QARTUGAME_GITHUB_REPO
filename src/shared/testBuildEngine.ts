@@ -163,9 +163,10 @@ export function compilePatchPayloadBytes(
   if (format === 'locres') {
     const bin = writeLocresCompactV1(
       entries.map((e) => ({
-        namespace: e.namespace || 'Default',
+        namespace: e.namespace ?? '',
         key: e.sourceKey,
         sourceStringHash: e.sourceHash ?? 0,
+        sourceText: e.sourceText,
         value: e.translatedText.trim() || e.sourceText,
       })),
     );

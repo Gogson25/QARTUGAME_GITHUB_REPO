@@ -152,7 +152,7 @@ export function extractAssetsFromDisk(
             id: `${projectId}_loc_${entries.length + fileEntries.length + 1}`,
             projectId,
             sourceKey: item.key,
-            namespace: item.namespace || 'Default',
+            namespace: item.namespace ?? '',
             sourceHash: item.sourceStringHash,
             sourceText: item.value,
             translatedText: '',

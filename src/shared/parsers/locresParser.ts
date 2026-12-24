@@ -21,6 +21,8 @@ export interface LocresEntry {
   key: string;
   sourceStringHash: number;
   value: string;
+  /** Optional original source text used to compute UE FCrc::StrCrc32 when sourceStringHash is missing (0). */
+  sourceText?: string;
 }
 
 export interface LocresFile {
@@ -204,8 +206,37 @@ function hasMagic(bytes: Uint8Array): boolean {
   return true;
 }
 
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let crc = i;
+    for (let j = 0; j < 8; j += 1) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+    table[i] = crc >>> 0;
+  }
+  return table;
+})();
+
 /**
- * Simple FNV-1a 32-bit hash fallback when source string hash wasn't provided.
+ * Computes Unreal Engine's FCrc::StrCrc32 over UTF-16LE TCHAR code units (no null terminator).
+ * Matches SourceStringHash validation performed by UE FTextLocalizationResource at runtime.
+ */
+export function ueStrCrc32(str: string): number {
+  if (!str) return 0;
+  let crc = 0xffffffff;
+  for (let i = 0; i < str.length; i += 1) {
+    const unit = str.charCodeAt(i);
+    const lo = unit & 0xff;
+    const hi = (unit >>> 8) & 0xff;
+    crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ lo) & 0xff];
+    crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ hi) & 0xff];
+  }
+  return (~crc) >>> 0;
+}
+
+/**
+ * Simple FNV-1a 32-bit hash fallback when neither sourceStringHash nor sourceText is available.
  */
 export function ueStringHash32(str: string): number {
   let hash = 2166136261 >>> 0;
@@ -307,11 +338,44 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
  * without requiring CityHash64 hash tables. For games that strictly require v2/v3,
  * UnrealLocres CLI adapter should be used when installed.
  */
+const GEORGIAN_CHAR_RE = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+
 export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
+  // Deduplicate by (namespace, key), preferring entries with Georgian/translated text
+  const deduped = new Map<string, LocresEntry>();
+  for (const e of entries) {
+    const ns = e.namespace ?? '';
+    const dedupKey = `${ns}\0${e.key}`;
+    const existing = deduped.get(dedupKey);
+    if (!existing) {
+      deduped.set(dedupKey, { ...e, namespace: ns });
+      continue;
+    }
+    const curHasKa = GEORGIAN_CHAR_RE.test(e.value);
+    const prevHasKa = GEORGIAN_CHAR_RE.test(existing.value);
+    const curNonEmpty = e.value.trim().length > 0;
+    const prevNonEmpty = existing.value.trim().length > 0;
+    if ((curHasKa && !prevHasKa) || (curHasKa === prevHasKa && curNonEmpty && !prevNonEmpty)) {
+      deduped.set(dedupKey, {
+        ...e,
+        namespace: ns,
+        sourceStringHash: e.sourceStringHash || existing.sourceStringHash,
+        sourceText: e.sourceText ?? existing.sourceText,
+      });
+    } else if (!existing.sourceStringHash && e.sourceStringHash) {
+      deduped.set(dedupKey, {
+        ...existing,
+        sourceStringHash: e.sourceStringHash,
+        sourceText: existing.sourceText ?? e.sourceText,
+      });
+    }
+  }
+
+  const finalEntries = Array.from(deduped.values());
   const stringToIndex = new Map<string, number>();
   const uniqueStrings: string[] = [];
 
-  for (const e of entries) {
+  for (const e of finalEntries) {
     if (!stringToIndex.has(e.value)) {
       stringToIndex.set(e.value, uniqueStrings.length);
       uniqueStrings.push(e.value);
@@ -319,7 +383,7 @@ export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
   }
 
   const byNamespace = new Map<string, LocresEntry[]>();
-  for (const e of entries) {
+  for (const e of finalEntries) {
     const list = byNamespace.get(e.namespace) ?? [];
     list.push(e);
     byNamespace.set(e.namespace, list);
@@ -332,7 +396,15 @@ export function writeLocresCompactV1(entries: LocresEntry[]): Uint8Array {
     body.writeUInt32(list.length);
     for (const item of list) {
       body.writeFString(item.key);
-      body.writeUInt32(item.sourceStringHash || ueStringHash32(item.key));
+      // Preserve exact original SourceStringHash whenever known.
+      // Otherwise compute UE FCrc::StrCrc32 over the original source text (never FNV-1a of key if sourceText is known).
+      const resolvedHash =
+        item.sourceStringHash !== 0
+          ? item.sourceStringHash >>> 0
+          : item.sourceText !== undefined && item.sourceText.length > 0
+            ? ueStrCrc32(item.sourceText)
+            : 0;
+      body.writeUInt32(resolvedHash);
       body.writeInt32(stringToIndex.get(item.value) ?? 0);
     }
   }

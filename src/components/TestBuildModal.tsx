@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   BuildHistoryEntry,
+  CultureActivationStrategy,
   GameExecutableCandidate,
   GameFontAsset,
   GameProject,
@@ -26,8 +27,10 @@ import type {
 } from '../shared/types';
 import {
   computeFontCoveragePct,
+  detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
+  resolveActiveSourceCulture,
 } from '../shared/localizationDiagnostics';
 import {
   compilePatchPayloadBytes,
@@ -89,6 +92,8 @@ export function TestBuildModal({
 }: TestBuildModalProps) {
   const isKa = lang === 'ka';
   const [format, setFormat] = useState<TestBuildConfig['format']>('locres');
+  const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_existing');
+  const [overrideCulture, setOverrideCulture] = useState<string>('en');
   const [includeAiDrafts, setIncludeAiDrafts] = useState(true);
   const [includeNeedsReview, setIncludeNeedsReview] = useState(true);
   const [deployToGame, setDeployToGame] = useState(false);
@@ -101,6 +106,11 @@ export function TestBuildModal({
 
   useEffect(() => {
     if (!open || !project) return;
+    if (isDesktop && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))) {
+      setFormat('pak');
+    }
+    const detected = resolveActiveSourceCulture(entries, project.targetLanguage || 'ka', 'en');
+    setOverrideCulture(detected);
     setSelectedExe(project.launchExecutablePath || '');
     setStatusMsg(null);
     setErrorMsg(null);
@@ -115,7 +125,8 @@ export function TestBuildModal({
         })
         .catch(() => setExecutables([]));
     }
-  }, [open, project, isDesktop]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, project?.id, isDesktop]);
 
   const plan = useMemo(
     () => prepareTestBuildEntries(entries, { includeAiDrafts, includeNeedsReview }),
@@ -151,6 +162,8 @@ export function TestBuildModal({
         includeNeedsReview,
         deployToGame: deployToGame && canDeployToGame,
         workflowStage,
+        cultureActivationStrategy: cultureStrategy,
+        overrideCulture: overrideCulture.trim() || 'en',
       };
 
       if (isDesktop && window.qartuAPI?.createTestBuild) {
@@ -190,6 +203,9 @@ export function TestBuildModal({
           locresBytesWritten: bytes.byteLength,
           locresEntriesWritten: plan.compiledEntries.length,
           georgianEntriesCount: georgianCount,
+          fonts,
+          cultureActivationStrategy: cultureStrategy,
+          overrideCulture: overrideCulture.trim() || 'en',
         });
         const fntDiag = diagnoseFontRendering({
           fonts,
@@ -380,24 +396,30 @@ export function TestBuildModal({
               : 'Test Build works at any progress stage (even 1% translated). Untranslated and error-flagged lines are never blanked — their original source text is preserved cleanly.'}
           </p>
 
-          {fonts.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2 text-[11px] text-[var(--qg-text-secondary)]">
-              <span>
-                {isKa ? 'ფონტები პაკეტში:' : 'Fonts in build:'}{' '}
-                <strong className="font-mono text-[var(--qg-text)]">
-                  {fonts.filter((f) => Boolean(f.replacementFontId)).length}/{fonts.length}
-                </strong>{' '}
-                {isKa ? 'ჩანაცვლებული' : 'assigned'}
-              </span>
-              <span className="font-mono text-[10px] text-[var(--qg-text-muted)]">
-                Content/Localization/Game/{project.targetLanguage || 'ka'}/Game.locres
-              </span>
-            </div>
-          )}
+          {fonts.length > 0 && (() => {
+            const targets = detectLocalizationTargetsFromEntries(entries, undefined, overrideCulture || 'en');
+            const primary = targets.find((t) => !t.isEngineResource) ?? targets[0];
+            const previewCult = cultureStrategy === 'new_culture' ? project.targetLanguage || 'ka' : overrideCulture || 'en';
+            const previewPath = `${primary?.projectRoot || 'Game'}/Content/Localization/${primary?.targetName || 'Game'}/${previewCult}/${primary?.fileName || 'Game.locres'}`;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2 text-[11px] text-[var(--qg-text-secondary)]">
+                <span>
+                  {isKa ? 'ფონტები პაკეტში:' : 'Fonts in build:'}{' '}
+                  <strong className="font-mono text-[var(--qg-text)]">
+                    {fonts.filter((f) => Boolean(f.replacementFontId)).length}/{fonts.length}
+                  </strong>{' '}
+                  {isKa ? 'ჩანაცვლებული' : 'assigned'}
+                </span>
+                <span className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={previewPath}>
+                  {previewPath}{cultureStrategy === 'both' ? ` (+ ${project.targetLanguage || 'ka'})` : ''}
+                </span>
+              </div>
+            );
+          })()}
 
           {/* Build Config */}
           <div className="space-y-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
                   {isKa ? 'პაჩის ფორმატი' : 'Test Patch Format'}
@@ -407,15 +429,51 @@ export function TestBuildModal({
                   onChange={(e) => setFormat(e.target.value as TestBuildConfig['format'])}
                   className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2 text-xs text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
                 >
-                  <option value="locres">Unreal Binary .locres (Compact v1)</option>
                   {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
+                  <option value="locres">Unreal Binary .locres (Compact v1)</option>
                   <option value="po">Gettext .po</option>
                   <option value="csv">Spreadsheet .csv</option>
                   <option value="json">Structured .json</option>
                 </select>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 pt-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
+                  {isKa ? 'კულტურის აქტივაცია (UE)' : 'Culture Activation (UE)'}
+                </label>
+                <select
+                  value={cultureStrategy}
+                  onChange={(e) => setCultureStrategy(e.target.value as CultureActivationStrategy)}
+                  className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2 text-xs text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
+                >
+                  <option value="override_existing">
+                    {isKa ? `ჩანაცვლება (${overrideCulture || 'en'}) — რეკომ.` : `Override (${overrideCulture || 'en'}) — Rec.`}
+                  </option>
+                  <option value="both">
+                    {isKa ? `ორივე (${overrideCulture || 'en'} + ${project.targetLanguage || 'ka'})` : `Both (${overrideCulture || 'en'} + ${project.targetLanguage || 'ka'})`}
+                  </option>
+                  <option value="new_culture">
+                    {isKa ? `ახალი კულტურა (${project.targetLanguage || 'ka'})` : `New Culture (${project.targetLanguage || 'ka'})`}
+                  </option>
+                </select>
+              </div>
+
+              {cultureStrategy !== 'new_culture' && (
+                <div className="w-24">
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--qg-text-secondary)]">
+                    {isKa ? 'კულტურა' : 'Culture'}
+                  </label>
+                  <input
+                    type="text"
+                    value={overrideCulture}
+                    onChange={(e) => setOverrideCulture(e.target.value.trim())}
+                    placeholder="en"
+                    className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 py-2 font-mono text-xs text-[var(--qg-text)] focus:border-[var(--qg-accent)] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-4 pt-2">
                 <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--qg-text-secondary)]">
                   <input
                     type="checkbox"

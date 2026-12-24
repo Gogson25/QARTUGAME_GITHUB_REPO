@@ -14,6 +14,7 @@ import {
 import type {
   AudioAsset,
   BuildHistoryEntry,
+  CultureActivationStrategy,
   GameExecutableCandidate,
   GameFontAsset,
   GameProject,
@@ -27,8 +28,10 @@ import type {
 import {
   computeFontCompatibility,
   computeFontCoveragePct,
+  detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
+  resolveActiveSourceCulture,
 } from '../shared/localizationDiagnostics';
 import { writeLocresCompactV1 } from '../shared/parsers/locresParser';
 import { exportTranslationsToCsv, exportTranslationsToPo, triggerFileDownload } from '../shared/fileFormats';
@@ -97,16 +100,28 @@ export function BuildTestView({
   onNavigateToFonts,
 }: BuildTestViewProps) {
   const isKa = lang === 'ka';
-  const [format, setFormat] = useState<BuildFormat>('locres');
+  const [format, setFormat] = useState<BuildFormat>(() =>
+    isDesktop && project && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))
+      ? 'pak'
+      : 'locres',
+  );
+  const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_existing');
+  const [overrideCulture, setOverrideCulture] = useState<string>('en');
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [confirmInstallBuildId, setConfirmInstallBuildId] = useState<string | null>(null);
+  const [confirmBuildInGame, setConfirmBuildInGame] = useState(false);
   const [executables, setExecutables] = useState<GameExecutableCandidate[]>([]);
   const [selectedExe, setSelectedExe] = useState<string>('');
 
   useEffect(() => {
     if (!project) return;
+    if (isDesktop && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))) {
+      setFormat('pak');
+    }
+    const detected = resolveActiveSourceCulture(entries, project.targetLanguage || 'ka', 'en');
+    setOverrideCulture(detected);
     setSelectedExe(project.launchExecutablePath || '');
     if (isDesktop && window.qartuAPI?.detectGameExecutables && project.gameDir) {
       void window.qartuAPI
@@ -119,7 +134,9 @@ export function BuildTestView({
         })
         .catch(() => setExecutables([]));
     }
-  }, [project, isDesktop]);
+    // Only reset format/culture defaults when switching project
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, isDesktop]);
 
   if (!project) {
     return (
@@ -167,6 +184,12 @@ export function BuildTestView({
   const activeRestore = restorePoints.find((rp) => rp.projectId === project.id && rp.active) ?? null;
 
   const georgianCount = entries.filter((e) => /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText)).length;
+  const detectedTargets = detectLocalizationTargetsFromEntries(
+    entries,
+    undefined,
+    overrideCulture || 'en',
+  );
+  const primaryDetectedTarget = detectedTargets.find((t) => !t.isEngineResource) ?? detectedTargets[0];
   const latestBuild = builds[0] ?? null;
   const liveLocalizationDiag =
     latestBuild?.localizationDiagnosis ??
@@ -176,6 +199,14 @@ export function BuildTestView({
       locresBytesWritten: entries.length > 0 ? 128 : 0,
       locresEntriesWritten: entries.length,
       georgianEntriesCount: georgianCount,
+      fonts,
+      projectRootPrefix:
+        primaryDetectedTarget && primaryDetectedTarget.projectRoot !== 'Engine'
+          ? primaryDetectedTarget.projectRoot
+          : undefined,
+      localizationTargetName: primaryDetectedTarget?.targetName || 'Game',
+      cultureActivationStrategy: cultureStrategy,
+      overrideCulture: overrideCulture || 'en',
     });
   const liveFontDiag =
     latestBuild?.fontDiagnosis ??
@@ -184,6 +215,11 @@ export function BuildTestView({
       userFonts,
       dryRun: true,
     });
+  const canBuildInGameFolder =
+    isDesktop &&
+    !project.antiCheatDetected &&
+    Boolean(window.qartuAPI?.buildAndInstallPatch) &&
+    (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && (format === 'pak' || format === 'locres')));
 
   const buildFileInBrowser = (dryRun: boolean) => {
     const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -240,6 +276,14 @@ export function BuildTestView({
       locresBytesWritten: sizeBytes,
       locresEntriesWritten: entries.length,
       georgianEntriesCount: georgianCount,
+      fonts,
+      projectRootPrefix:
+        primaryDetectedTarget && primaryDetectedTarget.projectRoot !== 'Engine'
+          ? primaryDetectedTarget.projectRoot
+          : undefined,
+      localizationTargetName: primaryDetectedTarget?.targetName || 'Game',
+      cultureActivationStrategy: cultureStrategy,
+      overrideCulture: overrideCulture || 'en',
     });
     const fntDiag = diagnoseFontRendering({
       fonts,
@@ -305,7 +349,10 @@ export function BuildTestView({
     setBuildMsg(null);
     try {
       if (isDesktop && window.qartuAPI) {
-        const entry = await window.qartuAPI.buildPatch(project.id, entries, format, dryRun);
+        const entry = await window.qartuAPI.buildPatch(project.id, entries, format, dryRun, {
+          cultureActivationStrategy: cultureStrategy,
+          overrideCulture: overrideCulture.trim() || 'en',
+        });
         onRecordBuild(entry);
         setBuildMsg(
           dryRun
@@ -317,6 +364,55 @@ export function BuildTestView({
       }
     } catch (err) {
       setBuildMsg(err instanceof Error ? err.message : 'Build failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBuildInGameFolder = async () => {
+    if (!isDesktop || !window.qartuAPI?.buildAndInstallPatch) return;
+    if (entries.length === 0) {
+      setBuildMsg(isKa ? 'პროექტში არ არის სტრიქონები ასაგებად.' : 'No strings available to build.');
+      return;
+    }
+    if (blockingEntries.length > 0) {
+      setBuildMsg(
+        isKa
+          ? `აგება დაბლოკილია: ${blockingEntries.length} სტრიქონშია კრიტიკული შეცდომა.`
+          : `Build blocked: ${blockingEntries.length} entry(ies) have blocking errors.`,
+      );
+      return;
+    }
+    setBusy(true);
+    setConfirmBuildInGame(false);
+    setBuildMsg(null);
+    try {
+      const res = await window.qartuAPI.buildAndInstallPatch({
+        projectId: project.id,
+        entries,
+        format,
+        options: {
+          deployToGame: true,
+          cultureActivationStrategy: cultureStrategy,
+          overrideCulture: overrideCulture.trim() || 'en',
+        },
+      });
+      onRecordBuild(res.build, res.restorePoint, res.backupCreated);
+      if (res.installed) {
+        const destPaths = res.build.localizationDiagnosis?.stagedLocresPaths?.join(', ') || res.build.outputPath;
+        setBuildMsg(
+          isKa
+            ? `პაჩი აიგო და დაყენდა თამაშის საქაღალდეში SHA-256 აღდგენის წერტილით (${destPaths}).`
+            : `Patch built & installed into game folder with SHA-256 restore point (${destPaths}).`,
+        );
+      } else {
+        setBuildMsg(
+          res.error ??
+            (isKa ? 'პაჩი აიგო, მაგრამ თამაშის საქაღალდეში ვერ ჩაიწერა.' : 'Built patch, but deployment to game folder failed.'),
+        );
+      }
+    } catch (err) {
+      setBuildMsg(err instanceof Error ? err.message : 'Build & Install failed');
     } finally {
       setBusy(false);
     }
@@ -570,59 +666,146 @@ export function BuildTestView({
         </div>
       )}
 
-      {/* Format Selector & Real Actions */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
-        <select
-          value={format}
-          onChange={(e) => setFormat(e.target.value as BuildFormat)}
-          className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
-        >
-          <option value="locres">Unreal Binary .locres (Compact v1 UTF-16LE)</option>
-          {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
-          <option value="po">Gettext .po (UTF-8)</option>
-          <option value="csv">Spreadsheet .csv (Formula-safe)</option>
-          <option value="json">Structured .json</option>
-        </select>
+      {/* Format Selector, Culture Activation & Real Actions */}
+      <div className="space-y-4 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)] p-5">
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              {isKa ? 'პაჩის ფორმატი' : 'Patch Format'}
+            </label>
+            <select
+              value={format}
+              onChange={(e) => setFormat(e.target.value as BuildFormat)}
+              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+            >
+              {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
+              <option value="locres">Unreal Binary .locres (Compact v1 UTF-16LE)</option>
+              <option value="po">Gettext .po (UTF-8)</option>
+              <option value="csv">Spreadsheet .csv (Formula-safe)</option>
+              <option value="json">Structured .json</option>
+            </select>
+          </div>
 
-        <button
-          onClick={() => void handleRunBuild(true)}
-          disabled={entries.length === 0 || busy}
-          className="rounded-lg border border-[var(--qg-border)] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
-        >
-          {isKa ? 'სატესტო აგება (Dry Run)' : 'Dry Run'}
-        </button>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              {isKa ? 'კულტურის აქტივაცია (UE)' : 'Culture Activation (UE)'}
+            </label>
+            <select
+              value={cultureStrategy}
+              onChange={(e) => setCultureStrategy(e.target.value as CultureActivationStrategy)}
+              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+            >
+              <option value="override_existing">
+                {isKa ? `აქტიური ენის ჩანაცვლება (${overrideCulture || 'en'}) — რეკომენდებული` : `Override Active Culture (${overrideCulture || 'en'}) — Recommended`}
+              </option>
+              <option value="both">
+                {isKa ? `ორივე (${overrideCulture || 'en'} + ${project.targetLanguage || 'ka'})` : `Both (${overrideCulture || 'en'} + ${project.targetLanguage || 'ka'})`}
+              </option>
+              <option value="new_culture">
+                {isKa ? `ახალი კულტურა (${project.targetLanguage || 'ka'})` : `New Culture (${project.targetLanguage || 'ka'})`}
+              </option>
+            </select>
+          </div>
 
-        <button
-          onClick={() => void handleRunBuild(false)}
-          disabled={buildBlocked || busy}
-          className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
-        >
-          {isDesktop ? <PackageCheck className="h-4 w-4" /> : <Download className="h-4 w-4" />}
-          <span>
-            {isDesktop
-              ? isKa ? 'პაჩის აგება დისკზე' : 'Build Patch to Disk'
-              : isKa ? 'რეალური ფაილის აგება და ჩამოტვირთვა' : 'Compile & Download Patch'}
-          </span>
-        </button>
+          {cultureStrategy !== 'new_culture' && (
+            <div className="w-28">
+              <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                {isKa ? 'საწყისი კულტურა' : 'Target Culture'}
+              </label>
+              <input
+                type="text"
+                value={overrideCulture}
+                onChange={(e) => setOverrideCulture(e.target.value.trim())}
+                placeholder="en"
+                className="w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2.5 font-mono text-xs text-white focus:border-[var(--qg-accent)] focus:outline-none"
+              />
+            </div>
+          )}
+        </div>
 
-        {activeRestore && (
+        <div className="flex flex-wrap items-center gap-3">
           <button
-            onClick={() => void handleRestore()}
-            disabled={busy}
-            className="ml-auto flex items-center gap-2 rounded-lg border border-red-500/40 px-4 py-2.5 text-xs font-medium text-red-300 hover:bg-red-500/10"
+            onClick={() => void handleRunBuild(true)}
+            disabled={entries.length === 0 || busy}
+            className="rounded-lg border border-[var(--qg-border)] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--qg-surface)] disabled:opacity-40"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>{isKa ? 'ორიგინალის აღდგენა (SHA-256)' : 'Restore Original (SHA-256)'}</span>
+            {isKa ? 'სატესტო აგება (Dry Run)' : 'Dry Run'}
           </button>
-        )}
+
+          <button
+            onClick={() => void handleRunBuild(false)}
+            disabled={buildBlocked || busy}
+            className="flex items-center gap-2 rounded-lg border border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/15 px-4 py-2.5 text-xs font-semibold text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/25 disabled:opacity-40"
+          >
+            {isDesktop ? <PackageCheck className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+            <span>
+              {isDesktop
+                ? isKa ? 'პაჩის აგება დისკზე' : 'Build Patch to Disk'
+                : isKa ? 'რეალური ფაილის აგება და ჩამოტვირთვა' : 'Compile & Download Patch'}
+            </span>
+          </button>
+
+          {isDesktop && (
+            <button
+              type="button"
+              onClick={() =>
+                requireInstallConfirmation ? setConfirmBuildInGame(true) : void handleBuildInGameFolder()
+              }
+              disabled={buildBlocked || busy || !canBuildInGameFolder}
+              title={
+                project.antiCheatDetected
+                  ? isKa ? 'Anti-cheat აღმოჩენილია — დაყენება გამორთულია' : 'Anti-cheat detected — direct deploy disabled'
+                  : !project.gameDir
+                    ? isKa ? 'ჯერ აირჩიეთ თამაშის საქაღალდე' : 'Configure game folder first'
+                    : undefined
+              }
+              className="flex items-center gap-2 rounded-lg bg-[var(--qg-accent)] px-5 py-2.5 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:bg-[var(--qg-accent-hover)] disabled:opacity-40"
+            >
+              <Hammer className="h-4 w-4" />
+              <span>{busy ? (isKa ? 'იგება და ყენდება…' : 'Building & Deploying…') : isKa ? 'თამაშის საქაღალდეში აგება' : 'Build in Game Folder'}</span>
+            </button>
+          )}
+
+          {activeRestore && (
+            <button
+              onClick={() => void handleRestore()}
+              disabled={busy}
+              className="ml-auto flex items-center gap-2 rounded-lg border border-red-500/40 px-4 py-2.5 text-xs font-medium text-red-300 hover:bg-red-500/10"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{isKa ? 'ორიგინალის აღდგენა (SHA-256)' : 'Restore Original (SHA-256)'}</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {confirmBuildInGame && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
+          <span>
+            {isKa
+              ? `დაადასტურეთ პაჩის აგება და პირდაპირ თამაშის საქაღალდეში ჩაწერა (${project.gameDir}). ორიგინალი ფაილებისთვის შეიქმნება SHA-256 სარეზერვო ასლი.`
+              : `Confirm building and deploying directly into the game folder (${project.gameDir}). A SHA-256 restore point will be created first.`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setConfirmBuildInGame(false)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
+              {isKa ? 'გაუქმება' : 'Cancel'}
+            </button>
+            <button
+              onClick={() => void handleBuildInGameFolder()}
+              className="rounded bg-amber-500 px-3 py-1.5 font-semibold text-[#101119]"
+            >
+              {isKa ? 'დადასტურება და აგება' : 'Confirm Build & Deploy'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {confirmInstallBuildId && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100">
           <span>
             {isKa
-              ? `დაადასტურეთ პაჩის ჩაწერა მისამართზე: ${project.patchInstallPath} (შეიქმნება SHA-256 სარეზერვო ასლი).`
-              : `Confirm installing patch into: ${project.patchInstallPath} (a SHA-256 backup will be created first).`}
+              ? `დაადასტურეთ პაჩის ჩაწერა მისამართზე: ${project.patchInstallPath || project.gameDir} (შეიქმნება SHA-256 სარეზერვო ასლი).`
+              : `Confirm installing patch into: ${project.patchInstallPath || project.gameDir} (a SHA-256 backup will be created first).`}
           </span>
           <div className="flex items-center gap-2">
             <button onClick={() => setConfirmInstallBuildId(null)} className="rounded border border-[var(--qg-border)] px-3 py-1.5 text-slate-200">
@@ -665,13 +848,30 @@ export function BuildTestView({
           </div>
           <div className="mt-3 space-y-1.5 text-[11px] text-slate-300">
             <div className="flex justify-between gap-3">
-              <span className="text-slate-400">{isKa ? 'მოსალოდნელი მისამართი:' : 'Expected path:'}</span>
-              <span className="truncate font-mono text-white">{liveLocalizationDiag.expectedLocresPath}</span>
+              <span className="text-slate-400">{isKa ? 'აქტივაციის რეჟიმი:' : 'Strategy:'}</span>
+              <span className="font-mono text-emerald-300">
+                {liveLocalizationDiag.cultureActivationStrategy.toUpperCase()}
+                {liveLocalizationDiag.overrideCulture ? ` (${liveLocalizationDiag.overrideCulture})` : ''}
+              </span>
             </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-400">{isKa ? 'მოსალოდნელი მისამართი:' : 'Staged path:'}</span>
+              <span className="truncate font-mono text-white" title={(liveLocalizationDiag.stagedLocresPaths ?? [liveLocalizationDiag.expectedLocresPath]).join('\n')}>
+                {liveLocalizationDiag.expectedLocresPath}
+              </span>
+            </div>
+            {liveLocalizationDiag.stagedLocresPaths && liveLocalizationDiag.stagedLocresPaths.length > 1 && (
+              <div className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 font-mono text-[10px] text-slate-300">
+                {liveLocalizationDiag.stagedLocresPaths.map((p) => (
+                  <div key={p} className="truncate">{p}</div>
+                ))}
+              </div>
+            )}
             <div className="flex justify-between gap-3">
               <span className="text-slate-400">PAK Mount / Priority:</span>
               <span className="font-mono text-slate-200">
                 {liveLocalizationDiag.pakMountPoint} · {liveLocalizationDiag.pakPatchPrioritySuffix ? '_P.pak' : 'base pak'}
+                {liveLocalizationDiag.pakVersion ? ` · ${liveLocalizationDiag.pakVersion}` : ''}
               </span>
             </div>
             <div className="flex justify-between gap-3">

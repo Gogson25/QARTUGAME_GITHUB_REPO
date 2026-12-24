@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type {
   BuildHistoryEntry,
+  CultureActivationStrategy,
   FontBuildManifestEntry,
   GameFontAsset,
   GameProject,
@@ -19,10 +20,13 @@ import {
 } from '../../src/shared/testBuildEngine.js';
 import {
   computeFontCoveragePct,
+  detectLocalizationTargetsFromEntries,
   determineProjectRootPrefix,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
+  resolveActiveSourceCulture,
 } from '../../src/shared/localizationDiagnostics.js';
+import { inspectPakFooter } from './aesKeyService.js';
 import { assertPathInside } from './pathGuard.js';
 import { packArchive } from './archiveService.js';
 import type { QartuDatabase } from './database.js';
@@ -41,6 +45,181 @@ export interface BackupEntry {
 }
 
 /**
+ * Detects the real Unreal Engine project subfolder name on disk by locating <Sub>/Content/Paks.
+ * Avoids using sanitized store/display titles (e.g. "I_Have_No_Change" instead of "IHaveNoChange").
+ */
+export function detectUnrealProjectRootFromGameDir(gameDir?: string): string | null {
+  if (!gameDir || !fs.existsSync(gameDir)) return null;
+  try {
+    const topEntries = fs.readdirSync(gameDir, { withFileTypes: true });
+    for (const d of topEntries) {
+      if (!d.isDirectory()) continue;
+      if (d.name.toLowerCase() === 'engine') continue;
+      const paksDir = path.join(gameDir, d.name, 'Content', 'Paks');
+      if (fs.existsSync(paksDir) && fs.statSync(paksDir).isDirectory()) {
+        return d.name;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Reads the Unreal FPakInfo version from the game's base .pak file so repak writes a matching archive format.
+ */
+export function detectBasePakVersionFromGameDir(gameDir?: string): string | undefined {
+  if (!gameDir || !fs.existsSync(gameDir)) return undefined;
+  const candidateDirs: string[] = [];
+  const rootSub = detectUnrealProjectRootFromGameDir(gameDir);
+  if (rootSub) candidateDirs.push(path.join(gameDir, rootSub, 'Content', 'Paks'));
+  candidateDirs.push(path.join(gameDir, 'Content', 'Paks'));
+
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const files = fs.readdirSync(dir, { withFileTypes: true });
+      for (const f of files) {
+        if (!f.isFile() || !f.name.toLowerCase().endsWith('.pak')) continue;
+        if (/^zzz_qartugame_/i.test(f.name)) continue;
+        const footer = inspectPakFooter(path.join(dir, f.name));
+        if (footer.isPak && footer.version) {
+          if (footer.version === 8) return 'V8B';
+          if (footer.version >= 1 && footer.version <= 11) return `V${footer.version}`;
+          if (footer.version > 11) return 'V11';
+        }
+      }
+    } catch {
+      // Ignore unreadable directories
+    }
+  }
+  return undefined;
+}
+
+interface StagedLocresSummary {
+  projectRoot: string;
+  primaryTargetName: string;
+  stagedRelativePaths: string[];
+  totalBytesWritten: number;
+  totalEntriesWritten: number;
+  primaryLocresValid: boolean;
+  warnings: string[];
+}
+
+function stageLocalizationTargetsToDir(params: {
+  stageRoot: string;
+  entries: TranslationEntry[];
+  project?: GameProject | null;
+  fonts: GameFontAsset[];
+  gameDir?: string;
+  targetLang: string;
+  strategy: CultureActivationStrategy;
+  overrideCulture: string;
+}): StagedLocresSummary {
+  const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
+  const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, params.fonts);
+  const fallbackCulture = resolveActiveSourceCulture(params.entries, params.targetLang, params.overrideCulture || 'en');
+  const targets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, fallbackCulture);
+
+  const nonEngineTarget = targets.find((t) => !t.isEngineResource);
+  const resolvedProjectRoot =
+    diskRoot || (nonEngineTarget && nonEngineTarget.projectRoot !== 'Engine' ? nonEngineTarget.projectRoot : fallbackRoot);
+  const primaryTargetName = nonEngineTarget?.targetName || targets[0]?.targetName || 'Game';
+
+  const stagedRelativePaths: string[] = [];
+  const warnings: string[] = [];
+  let totalBytesWritten = 0;
+  let totalEntriesWritten = 0;
+  let primaryLocresValid = true;
+  let wroteAny = false;
+
+  const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+
+  for (const target of targets) {
+    // Skip untouched Engine localization resources so we do not bloat override PAKs needlessly
+    const targetHasKa = target.entries.some((e) => georgianRe.test(e.translatedText));
+    if (target.isEngineResource && !targetHasKa && targets.length > 1) {
+      continue;
+    }
+
+    const effectiveRoot = target.isEngineResource ? 'Engine' : resolvedProjectRoot;
+    const locresBin = Buffer.from(
+      writeLocresCompactV1(
+        target.entries.map((e) => ({
+          namespace: e.namespace ?? '',
+          key: e.sourceKey,
+          sourceStringHash: e.sourceHash ?? 0,
+          sourceText: e.sourceText,
+          value: e.translatedText.trim() || e.sourceText,
+        })),
+      ),
+    );
+
+    const validation = validateCompiledBuildOutput('locres', locresBin, target.entries.length);
+    if (!validation.valid) primaryLocresValid = false;
+    warnings.push(...validation.warnings);
+
+    // Determine exact cultures to emit
+    const overrideCult = (params.overrideCulture || target.sourceCulture || 'en').trim() || 'en';
+    const culturesToWrite: string[] = [];
+    if (params.strategy === 'override_existing') {
+      culturesToWrite.push(overrideCult);
+    } else if (params.strategy === 'both') {
+      culturesToWrite.push(overrideCult);
+      if (params.targetLang && params.targetLang.toLowerCase() !== overrideCult.toLowerCase()) {
+        culturesToWrite.push(params.targetLang);
+      }
+    } else {
+      culturesToWrite.push(params.targetLang || 'ka');
+    }
+
+    for (const cult of culturesToWrite) {
+      const relPosix = path.posix.join(
+        effectiveRoot,
+        'Content',
+        'Localization',
+        target.targetName,
+        cult,
+        target.fileName,
+      );
+      const absOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relPosix));
+      fs.mkdirSync(path.dirname(absOut), { recursive: true });
+      fs.writeFileSync(absOut, locresBin);
+      stagedRelativePaths.push(relPosix);
+      wroteAny = true;
+    }
+
+    totalBytesWritten += locresBin.byteLength;
+    totalEntriesWritten += target.entries.length;
+  }
+
+  // Fallback safeguard if entries array was completely empty
+  if (!wroteAny) {
+    const emptyBin = Buffer.from(writeLocresCompactV1([]));
+    const overrideCult = (params.overrideCulture || 'en').trim() || 'en';
+    const cult = params.strategy === 'new_culture' ? params.targetLang || 'ka' : overrideCult;
+    const relPosix = path.posix.join(resolvedProjectRoot, 'Content', 'Localization', 'Game', cult, 'Game.locres');
+    const absOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relPosix));
+    fs.mkdirSync(path.dirname(absOut), { recursive: true });
+    fs.writeFileSync(absOut, emptyBin);
+    stagedRelativePaths.push(relPosix);
+    totalBytesWritten = emptyBin.byteLength;
+    primaryLocresValid = false;
+  }
+
+  return {
+    projectRoot: resolvedProjectRoot,
+    primaryTargetName,
+    stagedRelativePaths,
+    totalBytesWritten,
+    totalEntriesWritten,
+    primaryLocresValid,
+    warnings,
+  };
+}
+
+/**
  * Safely resolves the relative target install subdirectory inside a game folder.
  */
 export function resolveGameLocalizationInstallPath(
@@ -48,30 +227,27 @@ export function resolveGameLocalizationInstallPath(
   explicitPath: string | undefined,
   format: string,
   targetLang = 'ka',
+  locTargetName = 'Game',
 ): string {
   if (explicitPath && explicitPath.trim().length > 0) {
     return explicitPath.trim();
   }
   if (!gameDir || !fs.existsSync(gameDir)) return '';
 
-  // Find Unreal <GameName>/Content/Paks directory if present
-  try {
-    const topEntries = fs.readdirSync(gameDir, { withFileTypes: true });
-    for (const d of topEntries) {
-      if (!d.isDirectory()) continue;
-      const paksDir = path.join(gameDir, d.name, 'Content', 'Paks');
-      if (fs.existsSync(paksDir) && fs.statSync(paksDir).isDirectory()) {
-        if (format === 'pak') {
-          return path.join(d.name, 'Content', 'Paks', '~mods');
-        }
-        return path.join(d.name, 'Content', 'Localization', 'Game', targetLang);
-      }
+  const diskRoot = detectUnrealProjectRootFromGameDir(gameDir);
+  if (diskRoot) {
+    if (format === 'pak') {
+      return path.join(diskRoot, 'Content', 'Paks', '~mods');
     }
+    return path.join(diskRoot, 'Content', 'Localization', locTargetName, targetLang);
+  }
+
+  try {
     const directPaks = path.join(gameDir, 'Content', 'Paks');
     if (fs.existsSync(directPaks) && fs.statSync(directPaks).isDirectory()) {
       return format === 'pak'
         ? path.join('Content', 'Paks', '~mods')
-        : path.join('Content', 'Localization', 'Game', targetLang);
+        : path.join('Content', 'Localization', locTargetName, targetLang);
     }
   } catch {
     return '';
@@ -93,6 +269,8 @@ export function buildRealPatchToDisk(params: {
   fonts?: GameFontAsset[];
   userFonts?: UserFontItem[];
   project?: GameProject | null;
+  cultureActivationStrategy?: CultureActivationStrategy;
+  overrideCulture?: string;
 }): BuildHistoryEntry {
   const buildId = `bld_${Date.now()}`;
   const outDir = path.join(params.buildsRoot, params.projectId, buildId);
@@ -111,6 +289,16 @@ export function buildRealPatchToDisk(params: {
   const fonts = params.fonts ?? [];
   const userFonts = params.userFonts ?? [];
   const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
+  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_existing';
+  const detectedSourceCulture = resolveActiveSourceCulture(params.entries, params.targetLang, 'en');
+  const overrideCult = (params.overrideCulture || detectedSourceCulture || 'en').trim() || 'en';
+  const diskRoot = detectUnrealProjectRootFromGameDir(params.project?.gameDir);
+  const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, fonts);
+  const targets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, overrideCult);
+  const primaryTarget = targets.find((t) => !t.isEngineResource) ?? targets[0];
+  const resolvedRoot =
+    diskRoot || (primaryTarget && primaryTarget.projectRoot !== 'Engine' ? primaryTarget.projectRoot : fallbackRoot);
+
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
@@ -118,6 +306,11 @@ export function buildRealPatchToDisk(params: {
     locresEntriesWritten: params.entries.length,
     georgianEntriesCount,
     pakMountPoint: '../../../',
+    fonts,
+    projectRootPrefix: resolvedRoot,
+    localizationTargetName: primaryTarget?.targetName || 'Game',
+    cultureActivationStrategy: strategy,
+    overrideCulture: overrideCult,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,
@@ -210,40 +403,26 @@ export async function createTestBuildToDisk(params: {
 
   if (params.config.format === 'pak') {
     const safeName = (params.projectName || 'Game').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const pakFileName = `zzz_QartuGame_TEST_${testBuildNumber}_${safeName}_${params.targetLang}_P.pak`;
+    const paddedNum = String(testBuildNumber).padStart(4, '0');
+    const pakFileName = `zzz_QartuGame_TEST_${paddedNum}_${safeName}_${params.targetLang}_P.pak`;
     const pakOutPath = path.join(outDir, pakFileName);
 
-    const locresBin = Buffer.from(
-      writeLocresCompactV1(
-        plan.compiledEntries.map((e) => ({
-          namespace: e.namespace || 'Default',
-          key: e.sourceKey,
-          sourceStringHash: e.sourceHash ?? 0,
-          value: e.translatedText.trim() || e.sourceText,
-        })),
-      ),
-    );
-
-    const locresValidation = validateCompiledBuildOutput('locres', locresBin, plan.compiledEntries.length);
-    warnings.push(...locresValidation.warnings);
-
-    const strategy = params.config.cultureActivationStrategy || 'new_culture';
-    const overrideCult = params.config.overrideCulture || 'en';
-    const activeCultureForPath = strategy === 'override_existing' && overrideCult ? overrideCult : params.targetLang;
-    const projectRoot = determineProjectRootPrefix(params.project, fonts);
-
+    const strategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_existing';
+    const detectedSourceCulture = resolveActiveSourceCulture(plan.compiledEntries, params.targetLang, 'en');
+    const overrideCult = (params.config.overrideCulture || detectedSourceCulture || 'en').trim() || 'en';
     const stageRoot = path.join(outDir, 'stage');
-    const locresStagePath = path.join(
+
+    const stagedLoc = stageLocalizationTargetsToDir({
       stageRoot,
-      projectRoot,
-      'Content',
-      'Localization',
-      'Game',
-      activeCultureForPath,
-      'Game.locres',
-    );
-    fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
-    fs.writeFileSync(locresStagePath, locresBin);
+      entries: plan.compiledEntries,
+      project: params.project,
+      fonts,
+      gameDir: params.gameDir,
+      targetLang: params.targetLang,
+      strategy,
+      overrideCulture: overrideCult,
+    });
+    warnings.push(...stagedLoc.warnings);
 
     let fontReplacements: FontBuildManifestEntry[] = [];
     let stagedFontFiles: string[] = [];
@@ -256,16 +435,20 @@ export async function createTestBuildToDisk(params: {
         projectId: params.projectId,
         fonts,
         db: params.db,
+        project: params.project,
+        projectRootPrefix: stagedLoc.projectRoot,
       });
       fontReplacements = rebuilt.replacements;
       stagedFontFiles = rebuilt.stagedRelativeFiles;
       warnings.push(...rebuilt.warnings);
     }
 
+    const basePakVersion = detectBasePakVersionFromGameDir(params.gameDir);
     const packRes = await packArchive({
       inputDir: stageRoot,
       outputPakPath: pakOutPath,
       toolsDir: params.toolsDir,
+      version: basePakVersion,
       mountPoint: '../../../',
       jobId: `test_pack_${buildId}`,
       spawnEnv: params.spawnEnv,
@@ -282,13 +465,16 @@ export async function createTestBuildToDisk(params: {
     const localizationDiagnosis = diagnoseLocalizationActivation({
       project: params.project,
       targetCulture: params.targetLang,
-      locresBytesWritten: locresBin.byteLength,
-      locresEntriesWritten: plan.compiledEntries.length,
+      locresBytesWritten: stagedLoc.totalBytesWritten,
+      locresEntriesWritten: stagedLoc.totalEntriesWritten,
       georgianEntriesCount,
       pakMountPoint: '../../../',
       pakPath: pakOutPath,
+      pakVersion: basePakVersion,
       fonts,
-      projectRootPrefix: projectRoot,
+      projectRootPrefix: stagedLoc.projectRoot,
+      localizationTargetName: stagedLoc.primaryTargetName,
+      stagedLocresPaths: stagedLoc.stagedRelativePaths,
       cultureActivationStrategy: strategy,
       overrideCulture: overrideCult,
     });
@@ -309,15 +495,16 @@ export async function createTestBuildToDisk(params: {
       fileName: pakFileName,
       sizeBytes: pakSize,
       sha256: sha256File(pakOutPath),
+      pakVersion: basePakVersion,
       includedCount: plan.includedCount,
       excludedCount: plan.excludedCount,
       untranslatedPreservedCount: plan.untranslatedPreservedCount,
       errorSkippedCount: plan.errorSkippedCount,
-      stagedFiles: [`Content/Localization/Game/${params.targetLang}/Game.locres`, ...stagedFontFiles],
+      stagedFiles: [...stagedLoc.stagedRelativePaths, ...stagedFontFiles],
       fontReplacements,
       localizationDiagnosis,
       fontDiagnosis,
-      validationPassed: locresValidation.valid && pakSize > 0,
+      validationPassed: stagedLoc.primaryLocresValid && pakSize > 0,
       createdAt: new Date().toISOString(),
     };
     fs.writeFileSync(path.join(outDir, 'test-build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -362,6 +549,19 @@ export async function createTestBuildToDisk(params: {
     warnings.push('Assigned font replacements are packaged inside .pak Test Builds; loose localization files only test text.');
   }
 
+  const looseStrategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_existing';
+  const looseDetectedCulture = resolveActiveSourceCulture(plan.compiledEntries, params.targetLang, 'en');
+  const looseOverrideCult = (params.config.overrideCulture || looseDetectedCulture || 'en').trim() || 'en';
+  const looseDiskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
+  const looseFallbackRoot = looseDiskRoot || determineProjectRootPrefix(params.project, fonts);
+  const looseTargets = detectLocalizationTargetsFromEntries(plan.compiledEntries, looseFallbackRoot, looseOverrideCult);
+  const loosePrimaryTarget = looseTargets.find((t) => !t.isEngineResource) ?? looseTargets[0];
+  const looseRoot =
+    looseDiskRoot ||
+    (loosePrimaryTarget && loosePrimaryTarget.projectRoot !== 'Engine'
+      ? loosePrimaryTarget.projectRoot
+      : looseFallbackRoot);
+
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
@@ -369,6 +569,11 @@ export async function createTestBuildToDisk(params: {
     locresEntriesWritten: plan.compiledEntries.length,
     georgianEntriesCount,
     pakMountPoint: '../../../',
+    fonts,
+    projectRootPrefix: looseRoot,
+    localizationTargetName: loosePrimaryTarget?.targetName || 'Game',
+    cultureActivationStrategy: looseStrategy,
+    overrideCulture: looseOverrideCult,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,
@@ -449,6 +654,8 @@ export async function buildPakPatchToDisk(params: {
   fonts?: GameFontAsset[];
   db?: QartuDatabase;
   project?: GameProject | null;
+  cultureActivationStrategy?: CultureActivationStrategy;
+  overrideCulture?: string;
 }): Promise<BuildHistoryEntry> {
   const buildId = `bld_${Date.now()}`;
   const outDir = path.join(params.buildsRoot, params.projectId, buildId);
@@ -465,18 +672,29 @@ export async function buildPakPatchToDisk(params: {
   const userFonts = params.db ? params.db.getUserFonts(params.projectId) : [];
   const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
 
-  const locresBin = Buffer.from(
-    writeLocresCompactV1(
-      params.entries.map((e) => ({
-        namespace: e.namespace || 'Default',
-        key: e.sourceKey,
-        sourceStringHash: e.sourceHash ?? 0,
-        value: e.translatedText.trim() || e.sourceText,
-      })),
-    ),
-  );
+  const strategy: CultureActivationStrategy = params.cultureActivationStrategy || 'override_existing';
+  const detectedSourceCulture = resolveActiveSourceCulture(params.entries, params.targetLang, 'en');
+  const overrideCult = (params.overrideCulture || detectedSourceCulture || 'en').trim() || 'en';
+  const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
+  const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, fonts);
+  const detectedTargets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, overrideCult);
+  const primaryTarget = detectedTargets.find((t) => !t.isEngineResource) ?? detectedTargets[0];
+  const resolvedRoot =
+    diskRoot || (primaryTarget && primaryTarget.projectRoot !== 'Engine' ? primaryTarget.projectRoot : fallbackRoot);
+  const basePakVersion = detectBasePakVersionFromGameDir(params.gameDir);
 
   if (params.dryRun) {
+    const locresBin = Buffer.from(
+      writeLocresCompactV1(
+        params.entries.map((e) => ({
+          namespace: e.namespace ?? '',
+          key: e.sourceKey,
+          sourceStringHash: e.sourceHash ?? 0,
+          sourceText: e.sourceText,
+          value: e.translatedText.trim() || e.sourceText,
+        })),
+      ),
+    );
     const localizationDiagnosis = diagnoseLocalizationActivation({
       project: params.project,
       targetCulture: params.targetLang,
@@ -485,6 +703,12 @@ export async function buildPakPatchToDisk(params: {
       georgianEntriesCount,
       pakMountPoint: '../../../',
       pakPath: pakOutPath,
+      pakVersion: basePakVersion,
+      fonts,
+      projectRootPrefix: resolvedRoot,
+      localizationTargetName: primaryTarget?.targetName || 'Game',
+      cultureActivationStrategy: strategy,
+      overrideCulture: overrideCult,
     });
     const fontDiagnosis = diagnoseFontRendering({
       fonts,
@@ -515,23 +739,19 @@ export async function buildPakPatchToDisk(params: {
     };
   }
 
-  const projectRoot = determineProjectRootPrefix(params.project, fonts);
-  const activeCultureForPath = params.targetLang;
-
   const stageRoot = path.join(outDir, 'stage');
-  const locresStagePath = path.join(
+  const stagedLoc = stageLocalizationTargetsToDir({
     stageRoot,
-    projectRoot,
-    'Content',
-    'Localization',
-    'Game',
-    activeCultureForPath,
-    'Game.locres',
-  );
-  fs.mkdirSync(path.dirname(locresStagePath), { recursive: true });
-  fs.writeFileSync(locresStagePath, locresBin);
+    entries: params.entries,
+    project: params.project,
+    fonts,
+    gameDir: params.gameDir,
+    targetLang: params.targetLang,
+    strategy,
+    overrideCulture: overrideCult,
+  });
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...stagedLoc.warnings];
   let fontReplacements: FontBuildManifestEntry[] = [];
   let stagedFontFiles: string[] = [];
   if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
@@ -543,6 +763,8 @@ export async function buildPakPatchToDisk(params: {
       projectId: params.projectId,
       fonts,
       db: params.db,
+      project: params.project,
+      projectRootPrefix: stagedLoc.projectRoot,
     });
     fontReplacements = rebuilt.replacements;
     stagedFontFiles = rebuilt.stagedRelativeFiles;
@@ -553,6 +775,7 @@ export async function buildPakPatchToDisk(params: {
     inputDir: stageRoot,
     outputPakPath: pakOutPath,
     toolsDir: params.toolsDir,
+    version: basePakVersion,
     mountPoint: '../../../',
     jobId: `pack_${buildId}`,
     spawnEnv: params.spawnEnv,
@@ -569,13 +792,18 @@ export async function buildPakPatchToDisk(params: {
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
-    locresBytesWritten: locresBin.byteLength,
-    locresEntriesWritten: params.entries.length,
+    locresBytesWritten: stagedLoc.totalBytesWritten,
+    locresEntriesWritten: stagedLoc.totalEntriesWritten,
     georgianEntriesCount,
     pakMountPoint: '../../../',
     pakPath: pakOutPath,
+    pakVersion: basePakVersion,
     fonts,
-    projectRootPrefix: projectRoot,
+    projectRootPrefix: stagedLoc.projectRoot,
+    localizationTargetName: stagedLoc.primaryTargetName,
+    stagedLocresPaths: stagedLoc.stagedRelativePaths,
+    cultureActivationStrategy: strategy,
+    overrideCulture: overrideCult,
   });
   const fontDiagnosis = diagnoseFontRendering({
     fonts,
@@ -591,7 +819,8 @@ export async function buildPakPatchToDisk(params: {
     fileName: pakFileName,
     sizeBytes: pakSize,
     sha256: sha256File(pakOutPath),
-    stagedFiles: [`Content/Localization/Game/${params.targetLang}/Game.locres`, ...stagedFontFiles],
+    pakVersion: basePakVersion,
+    stagedFiles: [...stagedLoc.stagedRelativePaths, ...stagedFontFiles],
     fontReplacements,
     localizationDiagnosis,
     fontDiagnosis,
@@ -680,7 +909,31 @@ export function installBuiltFileIntoGame(params: {
   const fileName = path.basename(builtFile);
   const relDest = path.join(params.targetSubdir, fileName);
   const absDest = assertPathInside(params.gameDir, path.join(params.gameDir, relDest));
+  const absTargetDir = assertPathInside(params.gameDir, path.join(params.gameDir, params.targetSubdir));
   const alreadyExists = fs.existsSync(absDest);
+
+  // Clean up any stale older QartuGame _P.pak builds in the same ~mods directory
+  // (backing them up first so Restore Original reverses cleanly). Never touch base/other mod .pak files!
+  const staleQartuPaks: string[] = [];
+  if (
+    params.build.outputFormat === 'pak' &&
+    /^zzz_qartugame_/i.test(fileName) &&
+    fs.existsSync(absTargetDir)
+  ) {
+    try {
+      for (const f of fs.readdirSync(absTargetDir, { withFileTypes: true })) {
+        if (!f.isFile()) continue;
+        if (!/^zzz_qartugame_.*\.pak$/i.test(f.name)) continue;
+        if (f.name.toLowerCase() === fileName.toLowerCase()) continue;
+        staleQartuPaks.push(path.join(params.targetSubdir, f.name));
+      }
+    } catch {
+      // Ignore unreadable dir
+    }
+  }
+
+  const filesToReplace = [...(alreadyExists ? [relDest] : []), ...staleQartuPaks];
+  const filesToAdd = alreadyExists ? [] : [relDest];
 
   const rp = createRestorePointForFiles({
     projectId: params.projectId,
@@ -688,9 +941,17 @@ export function installBuiltFileIntoGame(params: {
     gameDir: params.gameDir,
     backupsRoot: params.backupsRoot,
     gameVersion: params.gameVersion,
-    filesToAdd: alreadyExists ? [] : [relDest],
-    filesToReplace: alreadyExists ? [relDest] : [],
+    filesToAdd,
+    filesToReplace,
   });
+
+  // Remove stale QartuGame .pak files only AFTER their SHA-256 backups are safely written
+  for (const staleRel of staleQartuPaks) {
+    const staleAbs = assertPathInside(params.gameDir, path.join(params.gameDir, staleRel));
+    if (fs.existsSync(staleAbs)) {
+      fs.unlinkSync(staleAbs);
+    }
+  }
 
   fs.mkdirSync(path.dirname(absDest), { recursive: true });
   fs.copyFileSync(builtFile, absDest);

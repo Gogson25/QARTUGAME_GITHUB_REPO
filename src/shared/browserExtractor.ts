@@ -202,7 +202,7 @@ export async function analyzeAndExtractFileList(
             id: `${projectId}_loc_${entriesRaw.length + 1}`,
             projectId,
             sourceKey: item.key,
-            namespace: item.namespace || 'Default',
+            namespace: item.namespace ?? '',
             sourceHash: item.sourceStringHash,
             sourceText: item.value,
             translatedText: '',

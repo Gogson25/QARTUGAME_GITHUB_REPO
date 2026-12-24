@@ -12,6 +12,7 @@ import type {
   FontReferenceCategory,
   GameFontAsset,
   GameFontScanResult,
+  GameProject,
   UserFontItem,
 } from '../../src/shared/types.js';
 import { listArchiveEntries } from './archiveService.js';
@@ -601,6 +602,8 @@ export async function rebuildAssignedFontsForBuild(params: {
   projectId: string;
   fonts: GameFontAsset[];
   db: QartuDatabase;
+  project?: GameProject | null;
+  projectRootPrefix?: string;
 }): Promise<{
   replacements: FontBuildManifestEntry[];
   warnings: string[];
@@ -680,7 +683,8 @@ export async function rebuildAssignedFontsForBuild(params: {
       continue;
     }
 
-    const projectRoot = determineProjectRootPrefix(undefined, params.fonts);
+    const projectRoot =
+      params.projectRootPrefix || determineProjectRootPrefix(params.project, params.fonts);
     const cleanRel = gFont.internalPath.replace(/\\/g, '/').replace(/^\/+/, '');
     const lowerRel = cleanRel.toLowerCase();
     let stagedRel = cleanRel;
