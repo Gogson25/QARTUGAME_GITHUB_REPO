@@ -255,8 +255,10 @@ test('6. better-sqlite3 packaging configuration and atomic database restart reco
   assert.ok(builderYml.includes('**/*.node'), 'electron-builder.yml must unpack native .node addons from asar');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-db-'));
+  let db1: QartuDatabase | null = null;
+  let db2: QartuDatabase | null = null;
   try {
-    const db1 = new QartuDatabase(tmpDir);
+    db1 = new QartuDatabase(tmpDir);
     await db1.init();
     db1.saveProject({
       id: 'proj-persist',
@@ -320,7 +322,8 @@ test('6. better-sqlite3 packaging configuration and atomic database restart reco
       }),
     ]);
 
-    const db2 = new QartuDatabase(tmpDir);
+    db1.close();
+    db2 = new QartuDatabase(tmpDir);
     await db2.init();
     const check = db2.runIntegrityCheck();
     assert.equal(check.ok, true);
@@ -328,6 +331,8 @@ test('6. better-sqlite3 packaging configuration and atomic database restart reco
     assert.equal(loadedEntries.length, 1);
     assert.equal(loadedEntries[0].translatedText, 'გამარჯობა');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    db1?.close();
+    db2?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

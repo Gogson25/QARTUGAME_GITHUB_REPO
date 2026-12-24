@@ -383,6 +383,7 @@ test('pathGuard: blocks traversal, sibling-prefix escapes, unsafe URLs, and non-
 
 test('database & patchService: persists data, builds real .locres, backs up, installs, and SHA-256 restores', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qartugame-test-'));
+  let db: QartuDatabase | null = null;
   try {
     const dbDir = path.join(tmpRoot, 'db');
     const gameDir = path.join(tmpRoot, 'game');
@@ -395,7 +396,7 @@ test('database & patchService: persists data, builds real .locres, backs up, ins
     fs.writeFileSync(originalLocresPath, origBytes);
     const originalHash = sha256File(originalLocresPath);
 
-    const db = new QartuDatabase(dbDir);
+    db = new QartuDatabase(dbDir);
     await db.init();
 
     const project: GameProject = {
@@ -509,7 +510,8 @@ test('database & patchService: persists data, builds real .locres, backs up, ins
     db.deleteProject(project.id);
     assert.equal(db.getProjects().length, 0);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    db?.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

@@ -342,8 +342,9 @@ test('geminiService: classifies daily quota and invalid JSON errors and tracks p
 
 test('QartuDatabase v5: exposes driver info, paginated search, entry counts, usage history, KB, fingerprints, and backups', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-db-v5-'));
+  let db: QartuDatabase | null = null;
   try {
-    const db = new QartuDatabase(tmpDir);
+    db = new QartuDatabase(tmpDir);
     await db.init();
     const project = makeProject('p_v5');
     db.saveProject(project);
@@ -419,7 +420,8 @@ test('QartuDatabase v5: exposes driver info, paginated search, entry counts, usa
     const backupPath = db.createDatabaseBackup();
     assert.ok(backupPath && fs.existsSync(backupPath));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    db?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -844,8 +846,9 @@ test('tmEngine: previewTmImport classifies new, duplicate, conflict, and invalid
 
 test('QartuDatabase v6: TM pagination, upsert, delete, and usage events persist', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartugame-tm-v6-'));
+  let db: QartuDatabase | null = null;
   try {
-    const db = new QartuDatabase(tmpDir);
+    db = new QartuDatabase(tmpDir);
     const rec = normalizeTmRecord({
       id: 'tm_db_1',
       sourceText: 'Options',
@@ -883,7 +886,8 @@ test('QartuDatabase v6: TM pagination, upsert, delete, and usage events persist'
     db.deleteTmRecord(rec.id);
     assert.equal(db.getTmPage({ offset: 0, limit: 10 }).total, 0);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    db?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

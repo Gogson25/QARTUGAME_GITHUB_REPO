@@ -1816,6 +1816,11 @@ export class QartuDatabase {
   close(): void {
     if (this.sqliteDb) {
       try {
+        this.sqliteDb.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Ignore checkpoint errors during shutdown
+      }
+      try {
         this.sqliteDb.close?.();
       } catch {
         // Ignore close errors during shutdown

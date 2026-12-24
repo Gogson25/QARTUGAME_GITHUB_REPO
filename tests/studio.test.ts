@@ -312,8 +312,9 @@ test('selective auto-extraction: prioritizes localization/fonts, tags unstructur
 
 test('QartuDatabase: incremental upserts, fonts/audio/subtitles/checkpoints/artwork cache, and cascade delete', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-db-'));
+  let db: QartuDatabase | null = null;
   try {
-    const db = new QartuDatabase(tmpDir);
+    db = new QartuDatabase(tmpDir);
     const project = makeProject('p_studio');
     db.saveProject(project);
 
@@ -433,7 +434,8 @@ test('QartuDatabase: incremental upserts, fonts/audio/subtitles/checkpoints/artw
     assert.equal(db.getSubtitles(project.id).length, 0);
     assert.equal(db.getArtworkCache(project.id), null);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    db?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

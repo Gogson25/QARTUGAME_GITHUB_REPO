@@ -127,6 +127,8 @@ test('detectOodleLibraries finds multi-version game & UE Oodle DLLs read-only an
 
 test('configureOodleDll rejects incompatible DLLs, stages valid x64 safely in toolsDir, persists in DB, and does not claim archive-verified prematurely', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu_oodle_cfg_'));
+  let db: QartuDatabase | null = null;
+  let dbReloaded: QartuDatabase | null = null;
   try {
     const toolsDir = path.join(tmpRoot, 'tools');
     const dataDir = path.join(tmpRoot, 'data');
@@ -134,7 +136,7 @@ test('configureOodleDll rejects incompatible DLLs, stages valid x64 safely in to
     fs.mkdirSync(path.join(toolsDir, 'repak'), { recursive: true });
     fs.mkdirSync(gameDir, { recursive: true });
 
-    const db = new QartuDatabase(dataDir);
+    db = new QartuDatabase(dataDir);
     await db.init();
 
     const x86Path = path.join(gameDir, 'oo2core_7_win32.dll');
@@ -169,7 +171,8 @@ test('configureOodleDll rejects incompatible DLLs, stages valid x64 safely in to
     assert.equal(repakBefore.archiveVerified, false);
 
     // Persist across a fresh QartuDatabase instance
-    const dbReloaded = new QartuDatabase(dataDir);
+    db.close();
+    dbReloaded = new QartuDatabase(dataDir);
     await dbReloaded.init();
     const persisted = getOodleConfigState(toolsDir, dbReloaded);
     assert.equal(persisted.configured, true);
@@ -197,7 +200,9 @@ test('configureOodleDll rejects incompatible DLLs, stages valid x64 safely in to
     assert.equal(fs.existsSync(accept.state.stagedPath), false);
     assert.equal(fs.existsSync(x64Path), true);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    db?.close();
+    dbReloaded?.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

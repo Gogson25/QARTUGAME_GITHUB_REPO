@@ -186,7 +186,8 @@ test('edition detection and hardened portable PowerShell replacement script', ()
 test('QartuUpdaterService handles update check, downgrade block, error recovery, flush handshake, and channel switch', async () => {
   const dir = makeTempDir('qartu-updater-nsis-');
   const db = new QartuDatabase(dir);
-  await db.init();
+  try {
+    await db.init();
 
   const states: UpdaterState[] = [];
   let flushCalled = 0;
@@ -265,14 +266,17 @@ test('QartuUpdaterService handles update check, downgrade block, error recovery,
   assert.equal(switched.availableRelease, null);
   assert.ok(db.getLogs().some((l) => l.operation === 'updater'));
   assert.ok(states.length >= 5);
-
-  fs.rmSync(dir, { recursive: true, force: true });
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
 
 test('QartuUpdaterService portable download verifies PE header and SHA-256 checksum', async () => {
   const dir = makeTempDir('qartu-updater-portable-');
   const db = new QartuDatabase(dir);
-  await db.init();
+  try {
+    await db.init();
 
   const validExeBytes = makeFakePeBytes(2048);
   const validSha = sha256Hex(validExeBytes);
@@ -338,6 +342,8 @@ test('QartuUpdaterService portable download verifies PE header and SHA-256 check
   assert.ok(okRes.filePath && fs.existsSync(okRes.filePath));
   assert.equal(service.getState().stage, 'downloaded');
   assert.equal(service.getState().portableUpdateReadyPath, okRes.filePath);
-
-  fs.rmSync(dir, { recursive: true, force: true });
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
