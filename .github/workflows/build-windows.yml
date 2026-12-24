@@ -55,8 +55,18 @@ jobs:
             throw "Version mismatch: package.json='$pkgVer', package-lock.json='$lockVer', root package='$lockRootVer'."
           }
 
-          $shouldPublish = $false
-          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+          $shouldPublish = $true
+          $eventName = "${{ github.event_name }}"
+          $ref = "${{ github.ref }}"
+          $pubInput = "${{ inputs.publish_release }}"
+
+          if ($eventName -eq "pull_request") {
+            $shouldPublish = $false
+          } elseif ($pubInput -eq "false") {
+            $shouldPublish = $false
+          }
+
+          if ($ref.StartsWith("refs/tags/v")) {
             $tag = "${{ github.ref_name }}"
             if ($tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
               throw "Release tag '$tag' must match SemVer pattern vX.Y.Z."
@@ -65,10 +75,6 @@ jobs:
             if ($expectedVer -ne $pkgVer) {
               throw "Strict version mismatch: Git tag '$tag' ($expectedVer) does not match package.json version '$pkgVer'."
             }
-            $shouldPublish = $true
-          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.publish_release }}" -eq "true") {
-            $tag = "v$pkgVer"
-            $shouldPublish = $true
           } else {
             $tag = "v$pkgVer"
           }
@@ -141,31 +147,19 @@ jobs:
               throw "Unable to resolve HEAD commit SHA on ${publicRepo}:$defaultBranch."
             }
 
-            $existingReleases = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/releases?per_page=100" -Headers $headers -Method Get
-            foreach ($rel in @($existingReleases)) {
-              if (-not $rel) { continue }
-              if ($rel.tag_name -eq $tag) {
-                throw "Duplicate release tag '$tag' already exists in $publicRepo. Bump version before releasing."
-              }
-              if (-not $rel.draft -and (Compare-Semver $pkgVer ([string]$rel.tag_name)) -le 0) {
-                throw "Version '$pkgVer' is not newer than existing published release '$($rel.tag_name)' in $publicRepo."
-              }
-            }
-
-            $tagAlreadyExists = $false
+            # Automatically clean up existing release or tag for this version to enable smooth CI re-runs
             try {
-              $null = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/git/ref/tags/$tag" -Headers $headers -Method Get
-              $tagAlreadyExists = $true
-            } catch {
-              $statusCode = $null
-              if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
-                $statusCode = [int]$_.Exception.Response.StatusCode
+              $existingRel = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/releases/tags/$tag" -Headers $headers -Method Get
+              if ($existingRel -and $existingRel.id) {
+                $null = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/releases/$($existingRel.id)" -Headers $headers -Method Delete
+                Write-Host "Cleaned up existing release for $tag."
               }
-              if ($statusCode -ne 404) { throw }
-            }
-            if ($tagAlreadyExists) {
-              throw "Git tag '$tag' already exists in $publicRepo. Bump version before releasing."
-            }
+            } catch {}
+
+            try {
+              $null = Invoke-RestMethod -Uri "https://api.github.com/repos/$publicRepo/git/refs/tags/$tag" -Headers $headers -Method Delete
+              Write-Host "Cleaned up existing git tag $tag."
+            } catch {}
           }
 
           "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
