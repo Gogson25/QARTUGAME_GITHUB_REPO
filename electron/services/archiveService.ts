@@ -58,6 +58,20 @@ export function cancelArchiveJob(jobId: string): boolean {
   return true;
 }
 
+export function cancelAllArchiveJobs(): number {
+  let count = 0;
+  for (const [jobId, proc] of Array.from(activeArchiveJobs.entries())) {
+    try {
+      proc.kill('SIGTERM');
+      count += 1;
+    } catch {
+      // Ignore already exited processes
+    }
+    activeArchiveJobs.delete(jobId);
+  }
+  return count;
+}
+
 export function getDiskSpace(targetDir: string): DiskSpaceInfo {
   let probeDir = path.resolve(targetDir || process.cwd());
   while (!fs.existsSync(probeDir)) {

@@ -35,6 +35,12 @@ import type {
   WorkflowStage,
 } from '../src/shared/types.js';
 import { confirmPortableUpdateStartup, QartuUpdaterService } from './services/updaterService.js';
+import { QartuTrayService, resolveAppIconPath } from './services/trayService.js';
+import {
+  decideWindowCloseAction,
+  decideWindowMinimizeAction,
+  resolveMinimizeToTrayEnabled,
+} from '../src/shared/trayUtils.js';
 import { isSafeUpdateUrl, QARTUGAME_RELEASES_HTML_URL } from '../src/shared/updaterUtils.js';
 import { compareGameUpdate } from './services/gameUpdateService.js';
 import {
@@ -65,6 +71,7 @@ import {
 import { inspectFontBinary } from '../src/shared/parsers/fontInspector.js';
 import { inspectPakFooter, validateLocalAesKeyFormat } from './services/aesKeyService.js';
 import {
+  cancelAllArchiveJobs,
   cancelArchiveJob,
   comparePakArchives,
   extractArchive,
@@ -105,6 +112,7 @@ import {
 import {
   callLocalInference,
   cancelActiveJob,
+  cancelAllLocalAiJobs,
   checkOllamaStatus,
   deleteOllamaModel,
   detectSystemHardware,
@@ -115,7 +123,10 @@ import { isSafeExternalUrl } from './services/pathGuard.js';
 import {
   extractTranslatedProjectTexts,
 } from '../src/shared/fontAnalyzer.js';
-import { computeFontWorkflowStatus } from '../src/shared/localizationDiagnostics.js';
+import {
+  computeFontWorkflowStatus,
+  isLegacyLocalizationFolderPath,
+} from '../src/shared/localizationDiagnostics.js';
 import {
   deleteUserFontSafely,
   importUserFontBuffers,
@@ -141,11 +152,75 @@ const __dirname = path.dirname(__filename);
 let mainWindow: BrowserWindow | null = null;
 let db: QartuDatabase;
 let updaterService: QartuUpdaterService | null = null;
+let trayService: QartuTrayService | null = null;
+let isQuitting = false;
 let pendingFlushResolve: ((res: { unsavedCount: number; timedOut: boolean }) => void) | null = null;
 let lastCustomContextMenuAt = 0;
 const ueAdapter = new UnrealEngineAdapter();
 
+function getPersistedInterfaceLang(): 'ka' | 'en' {
+  try {
+    const raw = db?.getAppSettings();
+    return raw?.interfaceLang === 'en' ? 'en' : 'ka';
+  } catch {
+    return 'ka';
+  }
+}
+
+function isMinimizeToTrayEnabled(): boolean {
+  try {
+    const raw = db?.getAppSettings();
+    return resolveMinimizeToTrayEnabled(raw as Partial<AppSettings> | undefined);
+  } catch {
+    return true;
+  }
+}
+
+function restoreMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  mainWindow.moveTop();
+  mainWindow.focus();
+}
+
+function shutdownOwnedResources(): void {
+  updaterService?.stopScheduler();
+  cancelAllArchiveJobs();
+  cancelAllLocalAiJobs();
+  trayService?.destroy();
+  trayService = null;
+  db?.flushAndCheckpoint();
+}
+
+function requestFullExit(): void {
+  if (isQuitting) return;
+  isQuitting = true;
+  shutdownOwnedResources();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.close();
+    }
+  }
+  app.quit();
+}
+
 function createWindow() {
+  const windowIconPath =
+    trayService?.getIconPath() ??
+    resolveAppIconPath({
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+    });
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -154,6 +229,7 @@ function createWindow() {
     backgroundColor: '#0B0F17',
     title: 'QartuGame — თამაშების ლოკალიზაციის სტუდია',
     autoHideMenuBar: true,
+    icon: windowIconPath ?? undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -198,6 +274,27 @@ function createWindow() {
   } else {
     void mainWindow.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
   }
+
+  mainWindow.on('minimize', () => {
+    const action = decideWindowMinimizeAction({
+      isQuitting,
+      minimizeToTray: isMinimizeToTrayEnabled(),
+    });
+    if (action === 'hide' && trayService?.isActive()) {
+      mainWindow?.hide();
+    }
+  });
+
+  mainWindow.on('close', (event: Electron.Event) => {
+    const action = decideWindowCloseAction({
+      isQuitting,
+      minimizeToTray: isMinimizeToTrayEnabled(),
+    });
+    if (action === 'hide' && trayService?.isActive()) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -822,8 +919,13 @@ function registerIpcHandlers() {
       p.format === 'locres' || p.format === 'po' || p.format === 'csv' || p.format === 'json' || p.format === 'pak'
         ? p.format
         : 'pak';
+    const requestedModsDir = p.options?.targetModsDir?.trim();
+    const safeRequestedModsDir =
+      requestedModsDir && !(validFormat === 'pak' && isLegacyLocalizationFolderPath(requestedModsDir))
+        ? requestedModsDir
+        : undefined;
     const explicitModsDir =
-      p.options?.targetModsDir?.trim() ||
+      safeRequestedModsDir ||
       (validFormat === 'pak' && project?.patchInstallPath?.trim() && /~mods|paks/i.test(project.patchInstallPath)
         ? project.patchInstallPath.trim()
         : undefined);
@@ -913,8 +1015,13 @@ function registerIpcHandlers() {
     const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
     const projectFonts = db.getFonts(p.projectId);
 
+    const requestedModsDir = p.config.targetModsDir?.trim();
+    const safeRequestedModsDir =
+      requestedModsDir && !(p.config.format === 'pak' && isLegacyLocalizationFolderPath(requestedModsDir))
+        ? requestedModsDir
+        : undefined;
     const explicitModsDir =
-      p.config.targetModsDir?.trim() ||
+      safeRequestedModsDir ||
       (p.config.format === 'pak' && project?.patchInstallPath?.trim() && /~mods|paks/i.test(project.patchInstallPath)
         ? project.patchInstallPath.trim()
         : undefined);
@@ -1098,8 +1205,13 @@ function registerIpcHandlers() {
       diag?.cultureActivationStrategy === 'new_culture'
         ? project.targetLanguage || 'ka'
         : diag?.overrideCulture || project.targetLanguage || 'ka';
+    const savedBuildModsDir = build.installedModsDir?.trim();
+    const safeSavedBuildModsDir =
+      savedBuildModsDir && !(build.outputFormat === 'pak' && isLegacyLocalizationFolderPath(savedBuildModsDir))
+        ? savedBuildModsDir
+        : undefined;
     const explicitModsDir =
-      build.installedModsDir?.trim() ||
+      safeSavedBuildModsDir ||
       (build.outputFormat === 'pak' && project.patchInstallPath?.trim() && /~mods|paks/i.test(project.patchInstallPath)
         ? project.patchInstallPath.trim()
         : undefined);
@@ -1296,7 +1408,11 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('db:saveSettings', async (_event, settings: unknown) => {
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
-    db.saveAppSettings(settings as Record<string, unknown>);
+    const record = settings as Record<string, unknown>;
+    db.saveAppSettings(record);
+    if (record.interfaceLang === 'ka' || record.interfaceLang === 'en') {
+      trayService?.updateLanguage(record.interfaceLang);
+    }
     return true;
   });
   ipcMain.handle('db:getProjects', async () => db.getProjects());
@@ -1803,56 +1919,98 @@ function registerIpcHandlers() {
   });
 }
 
-void app.whenReady().then(async () => {
-  const dataDir = path.join(app.getPath('userData'), 'QartuGame');
-  db = new QartuDatabase(dataDir);
-  await db.init();
-  confirmPortableUpdateStartup(dataDir, process.env, app.getVersion());
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  isQuitting = true;
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!app.isReady()) return;
+    restoreMainWindow();
+  });
 
-  updaterService = new QartuUpdaterService({
-    appVersion: app.getVersion(),
-    isPackaged: app.isPackaged,
-    dataDir,
-    db,
-    onStateChange: (state) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('updater:state', state);
-      }
-    },
-    requestBeforeQuitFlush: () =>
-      new Promise((resolve) => {
-        if (!mainWindow || mainWindow.isDestroyed()) {
-          resolve({ unsavedCount: 0, timedOut: false });
-          return;
+  void app.whenReady().then(async () => {
+    const dataDir = path.join(app.getPath('userData'), 'QartuGame');
+    db = new QartuDatabase(dataDir);
+    await db.init();
+    confirmPortableUpdateStartup(dataDir, process.env, app.getVersion());
+
+    updaterService = new QartuUpdaterService({
+      appVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      dataDir,
+      db,
+      onStateChange: (state) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('updater:state', state);
         }
-        pendingFlushResolve = resolve;
-        mainWindow.webContents.send('updater:beforeQuitFlush');
-        setTimeout(() => {
-          if (pendingFlushResolve === resolve) {
-            pendingFlushResolve = null;
-            resolve({ unsavedCount: 0, timedOut: true });
+      },
+      requestBeforeQuitFlush: () =>
+        new Promise((resolve) => {
+          if (!mainWindow || mainWindow.isDestroyed()) {
+            resolve({ unsavedCount: 0, timedOut: false });
+            return;
           }
-        }, 5000);
-      }),
-    quitApp: () => {
-      app.quit();
-    },
-  });
+          pendingFlushResolve = resolve;
+          mainWindow.webContents.send('updater:beforeQuitFlush');
+          setTimeout(() => {
+            if (pendingFlushResolve === resolve) {
+              pendingFlushResolve = null;
+              resolve({ unsavedCount: 0, timedOut: true });
+            }
+          }, 5000);
+        }),
+      quitApp: () => {
+        isQuitting = true;
+        shutdownOwnedResources();
+        app.quit();
+      },
+    });
 
-  registerIpcHandlers();
-  createWindow();
-  updaterService.startScheduler();
+    trayService = new QartuTrayService({
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+      initialLang: getPersistedInterfaceLang(),
+      onRestore: () => {
+        restoreMainWindow();
+      },
+      onCheckUpdates: () => {
+        restoreMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('tray:navigate', 'updates');
+        }
+        void updaterService?.checkForUpdates({ manual: true, isStartup: false });
+      },
+      onOpenSettings: () => {
+        restoreMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('tray:navigate', 'settings');
+        }
+      },
+      onExit: () => {
+        requestFullExit();
+      },
+    });
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    registerIpcHandlers();
+    createWindow();
+    trayService.create();
+    updaterService.startScheduler();
+
+    app.on('activate', () => {
+      restoreMainWindow();
+    });
   });
-});
+}
 
 app.on('before-quit', () => {
-  updaterService?.stopScheduler();
-  db?.flushAndCheckpoint();
+  isQuitting = true;
+  shutdownOwnedResources();
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && (isQuitting || !isMinimizeToTrayEnabled() || !trayService?.isActive())) {
+    app.quit();
+  }
 });

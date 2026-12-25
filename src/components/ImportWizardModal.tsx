@@ -25,6 +25,7 @@ import type {
   TranslationEntry,
 } from '../shared/types';
 import { analyzeAndExtractFileList } from '../shared/browserExtractor';
+import { resolveTargetUeModsDir } from '../shared/localizationDiagnostics';
 import { CoverImage } from './CoverImage';
 import { Button, InlineNotice, Input, ModalShell, Panel, ProgressBar, Select } from './ui/Primitives';
 
@@ -101,6 +102,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
   const [archiveFormats, setArchiveFormats] = useState<string[]>([]);
   const [antiCheatDetected, setAntiCheatDetected] = useState(false);
   const [antiCheatName, setAntiCheatName] = useState<string | undefined>(undefined);
+  const [detectedPatchInstallPath, setDetectedPatchInstallPath] = useState('');
   const [sourceLang, setSourceLang] = useState('en');
   const [targetLang, setTargetLang] = useState('ka');
   const [aesKeyInput, setAesKeyInput] = useState('');
@@ -147,6 +149,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setArchiveFormats([]);
       setAntiCheatDetected(false);
       setAntiCheatName(undefined);
+      setDetectedPatchInstallPath('');
       setAesKeyInput('');
       setShowEngineOptions(false);
       setSelectedFiles([]);
@@ -255,6 +258,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       if (inspected.engine) setEngine(inspected.engine);
       if (inspected.engineVersion) setEngineVersion(inspected.engineVersion);
       if (inspected.archiveFormats) setArchiveFormats(inspected.archiveFormats);
+      setDetectedPatchInstallPath(inspected.patchInstallPath?.trim() || '');
       if (inspected.antiCheatDetected) {
         setAntiCheatDetected(true);
         setAntiCheatName(inspected.antiCheatName);
@@ -495,7 +499,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       antiCheatName,
       status: finalEntries.length > 0 ? 'extracted' : 'imported',
       patchInstallPath: isDesktop && importMode === 'folder' && gameDir
-        ? `${gameDir}/Content/Localization/Game/${targetLang}`
+        ? detectedPatchInstallPath.trim() ||
+          resolveTargetUeModsDir({
+            name: gameName.trim() || 'Untitled Project',
+            gameDir,
+            engine,
+            archiveFormats,
+          } as GameProject)
         : '',
       patchPathVerified: false,
       aiProfile: 'natural_ka',

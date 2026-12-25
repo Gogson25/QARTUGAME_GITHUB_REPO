@@ -697,19 +697,19 @@ test('locToolService: reports missing tools honestly instead of faking success',
   }
 });
 
-test('build/icon.ico: valid multi-size Windows PNG-in-ICO header (16, 32, 48, 256)', () => {
+test('build/icon.ico: valid multi-size Windows PNG-in-ICO header (16, 20, 24, 32, 48, 64, 256)', () => {
   const icoPath = path.resolve('build/icon.ico');
   assert.ok(fs.existsSync(icoPath), 'build/icon.ico must exist for electron-builder');
   const buf = fs.readFileSync(icoPath);
   assert.ok(buf.length > 1000);
   assert.equal(buf.readUInt16LE(0), 0); // reserved
   assert.equal(buf.readUInt16LE(2), 1); // ICO type
-  assert.equal(buf.readUInt16LE(4), 4); // 4 embedded images
-  const widths = [0, 1, 2, 3].map((i) => {
+  assert.equal(buf.readUInt16LE(4), 7); // 7 embedded images
+  const widths = [0, 1, 2, 3, 4, 5, 6].map((i) => {
     const w = buf[6 + i * 16];
     return w === 0 ? 256 : w;
   });
-  assert.deepEqual(widths, [16, 32, 48, 256]);
+  assert.deepEqual(widths, [16, 20, 24, 32, 48, 64, 256]);
 });
 
 test('releaseConfig & ollamaSetup: only accepts real published Windows .exe releases and official Ollama HTTPS host', () => {

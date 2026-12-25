@@ -194,6 +194,20 @@ export function cancelActiveJob(jobId: string): boolean {
   return true;
 }
 
+export function cancelAllLocalAiJobs(): number {
+  let count = 0;
+  for (const [jobId, controller] of Array.from(activeJobs.entries())) {
+    try {
+      controller.abort();
+      count += 1;
+    } catch {
+      // Ignore abort errors on shutdown
+    }
+    activeJobs.delete(jobId);
+  }
+  return count;
+}
+
 export async function callLocalInference(payload: {
   jobId?: string;
   endpoint: string;

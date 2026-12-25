@@ -227,11 +227,56 @@ export function AboutView({
           </div>
           <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5">
             <div className="text-[11px] text-[var(--qg-text-muted)]">
-              {isKa ? 'ბოლო შემოწმება' : 'Last Check'}
+              {isKa ? 'ბოლო წარმატებული შემოწმება' : 'Last Successful Check'}
             </div>
             <div className="mt-1 text-xs font-medium text-[var(--qg-text-secondary)] tabular-nums">
-              {formatCheckedAt(updaterState?.lastCheckedAt, isKa)}
+              {formatCheckedAt(updaterState?.lastSuccessfulCheckAt ?? (stage !== 'error' ? updaterState?.lastCheckedAt : undefined), isKa)}
             </div>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3 text-[11px]">
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 flex items-center justify-between">
+            <span className="text-[var(--qg-text-muted)]">{isKa ? 'არხი' : 'Channel'}</span>
+            <span className="font-mono font-medium uppercase text-[var(--qg-text-secondary)]">{activeChannel}</span>
+          </div>
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 flex items-center justify-between">
+            <span className="text-[var(--qg-text-muted)]">{isKa ? 'მეტამონაცემები (latest.yml)' : 'Metadata (latest.yml)'}</span>
+            <StatusText
+              tone={
+                updaterState?.metadataVerified === true
+                  ? 'success'
+                  : updaterState?.metadataVerified === false
+                    ? 'error'
+                    : 'neutral'
+              }
+            >
+              {updaterState?.metadataVerified === true
+                ? updaterState.latestYmlVersion
+                  ? `v${updaterState.latestYmlVersion}`
+                  : isKa ? 'ვალიდური' : 'Verified'
+                : updaterState?.metadataVerified === false
+                  ? isKa ? 'შეცდომა' : 'Failed'
+                  : '—'}
+            </StatusText>
+          </div>
+          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 flex items-center justify-between">
+            <span className="text-[var(--qg-text-muted)]">{isKa ? 'რელიზის ფაილები' : 'Required Assets'}</span>
+            <StatusText
+              tone={
+                updaterState?.requiredAssetsAvailable === true
+                  ? 'success'
+                  : updaterState?.requiredAssetsAvailable === false
+                    ? 'error'
+                    : 'neutral'
+              }
+            >
+              {updaterState?.requiredAssetsAvailable === true
+                ? isKa ? 'ხელმისაწვდომია' : 'Available'
+                : updaterState?.requiredAssetsAvailable === false
+                  ? isKa ? 'აკლია' : 'Missing'
+                  : '—'}
+            </StatusText>
           </div>
         </div>
 
@@ -272,6 +317,9 @@ export function AboutView({
                   {updaterState.error}
                   {updaterState.errorCode ? (
                     <span className="ml-1.5 font-mono text-[10px] opacity-80">[{updaterState.errorCode}]</span>
+                  ) : null}
+                  {updaterState.diagnosticDetails ? (
+                    <span className="ml-1.5 font-mono text-[10px] opacity-75">· {updaterState.diagnosticDetails}</span>
                   ) : null}
                 </div>
               )}

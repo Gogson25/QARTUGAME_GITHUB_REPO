@@ -306,6 +306,8 @@ export function parseGitHubReleaseToMetadata(dto: GitHubReleaseDto): ReleaseVali
     nsisAsset,
     portableAsset,
     checksumsUrl: checksumsAsset?.url,
+    latestYmlUrl: latestYmlAsset?.url,
+    latestYmlAssetName: latestYmlAsset?.name,
     latestYmlPresent: Boolean(latestYmlAsset),
     blockmapPresent,
     checksumsPresent: Boolean(checksumsAsset),
@@ -455,13 +457,20 @@ export async function fetchGitHubReleasesWithDiagnostics(options?: {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     let res: Response;
+    const isBrowserRuntime = typeof window !== 'undefined' && typeof window.document !== 'undefined';
     try {
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
+      if (!isBrowserRuntime) {
+        headers['Cache-Control'] = 'no-cache';
+        headers['Pragma'] = 'no-cache';
+        if (options?.userAgent) headers['User-Agent'] = options.userAgent;
+      }
       res = await fetchFn(nextUrl, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          ...(options?.userAgent ? { 'User-Agent': options.userAgent } : {}),
-        },
+        headers,
+        cache: 'no-store',
         signal: controller.signal,
       });
     } catch (err) {
@@ -581,6 +590,115 @@ export async function fetchGitHubReleasesWithDiagnostics(options?: {
   }
 
   return collected;
+}
+
+/**
+ * Fetches and validates `latest.yml` directly from GitHub Releases to catch missing files,
+ * corrupt YAML, missing sha512 digests, or release-tag/metadata version mismatches.
+ */
+export async function fetchAndValidateLatestYml(params: {
+  latestYmlUrl: string | undefined;
+  expectedVersion: string;
+  expectedInstallerName?: string;
+  fetchFn?: typeof fetch;
+  userAgent?: string;
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  version?: string;
+  path?: string;
+  errorCode?: UpdateErrorCode;
+  errorEn?: string;
+  errorKa?: string;
+}> {
+  if (!params.latestYmlUrl || !isSafeUpdateUrl(params.latestYmlUrl)) {
+    return {
+      ok: false,
+      errorCode: 'MISSING_UPDATE_ASSETS',
+      errorEn: 'Release is missing a valid latest.yml metadata asset URL.',
+      errorKa: 'რელიზს აკლია latest.yml მეტამონაცემების მისამართი.',
+    };
+  }
+
+  const fetchFn = params.fetchFn ?? fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), params.timeoutMs ?? 12000);
+  try {
+    const headers: Record<string, string> = {};
+    if (typeof window === 'undefined' && params.userAgent) {
+      headers['User-Agent'] = params.userAgent;
+      headers['Cache-Control'] = 'no-cache';
+    }
+    const res = await fetchFn(params.latestYmlUrl, {
+      headers,
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (res.url && !isSafeUpdateUrl(res.url)) {
+      return {
+        ok: false,
+        errorCode: 'UPDATE_ACCESS_DENIED',
+        errorEn: 'latest.yml redirected to an untrusted host.',
+        errorKa: 'latest.yml გადამისამართდა არასანდო სერვერზე.',
+      };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        errorCode: 'MISSING_UPDATE_ASSETS',
+        errorEn: `latest.yml was not found for release v${params.expectedVersion} (HTTP 404).`,
+        errorKa: `ვერსიისთვის v${params.expectedVersion} latest.yml ვერ მოიძებნა (HTTP 404).`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorCode: 'UPDATE_SOURCE_UNAVAILABLE',
+        errorEn: `Failed to download latest.yml metadata (HTTP ${res.status}).`,
+        errorKa: `latest.yml მეტამონაცემების ჩატვირთვა ვერ მოხერხდა (HTTP ${res.status}).`,
+      };
+    }
+
+    const rawText = await res.text();
+    const { validateLatestYmlAgainstRelease } = await import('./releaseVersioning.js');
+    const check = validateLatestYmlAgainstRelease(
+      rawText,
+      params.expectedVersion,
+      params.expectedInstallerName ?? QARTU_RELEASE_ASSETS.SETUP_EXE,
+    );
+    if (!check.valid) {
+      return {
+        ok: false,
+        version: check.parsed.version,
+        path: check.parsed.path,
+        errorCode: 'INVALID_RELEASE_METADATA',
+        errorEn: check.error || 'latest.yml metadata validation failed.',
+        errorKa: `latest.yml ვალიდაცია ჩავარდა: ${check.error || 'მეტამონაცემები არ ემთხვევა რელიზს.'}`,
+      };
+    }
+
+    return {
+      ok: true,
+      version: check.parsed.version,
+      path: check.parsed.path,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      errorCode: isAbort ? 'UPDATE_TIMEOUT' : 'UPDATE_NETWORK_ERROR',
+      errorEn: isAbort
+        ? 'Timed out while retrieving latest.yml metadata.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to retrieve latest.yml metadata.',
+      errorKa: isAbort
+        ? 'latest.yml მეტამონაცემების ჩამოტვირთვის დრო ამოიწურა.'
+        : 'latest.yml მეტამონაცემების ჩატვირთვა ვერ მოხერხდა.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function formatMissingAssetsLabel(

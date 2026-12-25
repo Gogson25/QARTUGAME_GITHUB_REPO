@@ -15,12 +15,14 @@ import type {
 import {
   classifyReleaseChannel,
   compareSemver,
+  fetchAndValidateLatestYml,
   fetchGitHubReleasesWithDiagnostics,
   formatMissingAssetsLabel,
   getDefaultUpdateSettings,
   isSafeUpdateUrl,
   isValidPeExecutableHeader,
   parseSha256SumsText,
+  QARTUGAME_FALLBACK_APP_VERSION,
   QARTUGAME_GITHUB_OWNER,
   QARTUGAME_GITHUB_REPO,
   QARTUGAME_GITHUB_REPO_SLUG,
@@ -112,7 +114,7 @@ async function sha256FileStream(filePath: string): Promise<{ sha256: string; siz
 export function confirmPortableUpdateStartup(
   dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
-  appVersion = '1.0.1',
+  appVersion = QARTUGAME_FALLBACK_APP_VERSION,
 ): void {
   const updatesDir = path.join(dataDir, 'updates');
   const handshakeFile = env.QARTU_UPDATE_HANDSHAKE_FILE?.trim();
@@ -317,6 +319,9 @@ export class QartuUpdaterService {
       isStartupCheck: false,
       availableRelease: null,
       latestKnownRelease: null,
+      metadataVerified: null,
+      requiredAssetsAvailable: null,
+      latestYmlVersion: null,
       progress: null,
       error: null,
       errorCode: null,
@@ -555,11 +560,15 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: null,
+          metadataVerified: true,
+          requiredAssetsAvailable: null,
+          latestYmlVersion: null,
           error: null,
           errorCode: null,
           statusCode: 'NO_PUBLISHED_RELEASES',
           diagnosticDetails: 'Repository reachable; 0 releases published.',
           lastCheckedAt: now,
+          lastSuccessfulCheckAt: now,
           lastCheckMessage: msgEn,
           lastCheckMessageKa: msgKa,
         });
@@ -591,8 +600,12 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: best,
+          metadataVerified: true,
+          requiredAssetsAvailable: true,
+          latestYmlVersion: best.latestYmlPresent ? best.version : null,
           statusCode: 'UP_TO_DATE',
           lastCheckedAt: now,
+          lastSuccessfulCheckAt: now,
           lastCheckMessage: `Version ${best.version} is skipped. Installed: ${this.deps.appVersion}.`,
           lastCheckMessageKa: `ვერსია ${best.version} გამოტოვებულია. დაყენებულია: ${this.deps.appVersion}.`,
         });
@@ -610,6 +623,9 @@ export class QartuUpdaterService {
             isStartupCheck: isStartup,
             availableRelease: null,
             latestKnownRelease: incompleteNewerCandidate,
+            metadataVerified: false,
+            requiredAssetsAvailable: false,
+            latestYmlVersion: null,
             error: msgEn,
             errorCode: 'MISSING_UPDATE_ASSETS',
             statusCode: 'MISSING_UPDATE_ASSETS',
@@ -630,6 +646,9 @@ export class QartuUpdaterService {
             isStartupCheck: isStartup,
             availableRelease: null,
             latestKnownRelease: null,
+            metadataVerified: false,
+            requiredAssetsAvailable: false,
+            latestYmlVersion: null,
             error: msgEn,
             errorCode: 'INVALID_RELEASE_METADATA',
             statusCode: 'INVALID_RELEASE_METADATA',
@@ -655,11 +674,19 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: latestCheckedCandidate,
+          metadataVerified: hasPublishedValidRelease,
+          requiredAssetsAvailable: latestCheckedCandidate
+            ? checkEdition === 'portable'
+              ? Boolean(latestCheckedCandidate.portableAsset)
+              : latestCheckedCandidate.nsisAutoUpdateComplete
+            : null,
+          latestYmlVersion: latestCheckedCandidate?.latestYmlPresent ? latestCheckedCandidate.version : null,
           error: null,
           errorCode: null,
           statusCode: hasPublishedValidRelease ? 'NO_NEWER_VERSION' : 'NO_PUBLISHED_RELEASES',
           diagnosticDetails: null,
           lastCheckedAt: now,
+          lastSuccessfulCheckAt: now,
           lastCheckMessage: msgEn,
           lastCheckMessageKa: msgKa,
         });
@@ -673,11 +700,50 @@ export class QartuUpdaterService {
           isStartupCheck: false,
           availableRelease: null,
           latestKnownRelease: latestCheckedCandidate,
+          metadataVerified: true,
+          requiredAssetsAvailable: true,
+          latestYmlVersion: latestCheckedCandidate?.latestYmlPresent ? latestCheckedCandidate.version : null,
           statusCode: 'NO_NEWER_VERSION',
           lastCheckedAt: now,
+          lastSuccessfulCheckAt: now,
           lastCheckMessage: `QartuGame v${this.deps.appVersion} is up to date.`,
           lastCheckMessageKa: `QartuGame v${this.deps.appVersion} განახლებულია.`,
         });
+      }
+
+      // For NSIS/dev editions, fetch and cross-verify latest.yml against the GitHub release tag
+      let verifiedLatestYmlVersion: string | null = best.latestYmlPresent ? best.version : null;
+      if (checkEdition !== 'portable' && best.latestYmlUrl) {
+        const ymlValidation = await fetchAndValidateLatestYml({
+          latestYmlUrl: best.latestYmlUrl,
+          expectedVersion: best.version,
+          fetchFn: this.deps.fetchFn,
+          userAgent: `QartuGame/${this.deps.appVersion}`,
+        });
+        if (!ymlValidation.ok) {
+          const code: UpdateErrorCode = ymlValidation.errorCode ?? 'INVALID_RELEASE_METADATA';
+          const msgEn = ymlValidation.errorEn ?? 'latest.yml metadata validation failed.';
+          const msgKa = ymlValidation.errorKa ?? 'latest.yml მეტამონაცემების ვალიდაცია ჩავარდა.';
+          this.logEvent('warn', msgEn, code);
+          return this.emit({
+            stage: 'error',
+            checkInProgress: false,
+            isStartupCheck: isStartup,
+            availableRelease: null,
+            latestKnownRelease: best,
+            metadataVerified: false,
+            requiredAssetsAvailable: best.nsisAutoUpdateComplete,
+            latestYmlVersion: ymlValidation.version ?? null,
+            error: msgEn,
+            errorCode: code,
+            statusCode: code,
+            diagnosticDetails: `Release ${best.tagName} latest.yml check failed`,
+            lastCheckedAt: now,
+            lastCheckMessage: msgEn,
+            lastCheckMessageKa: msgKa,
+          });
+        }
+        verifiedLatestYmlVersion = ymlValidation.version ?? best.version;
       }
 
       this.logEvent('info', `Update available: v${best.version} (${best.channel}) over installed v${this.deps.appVersion}.`);
@@ -687,10 +753,14 @@ export class QartuUpdaterService {
         isStartupCheck: isStartup,
         availableRelease: best,
         latestKnownRelease: best,
+        metadataVerified: true,
+        requiredAssetsAvailable: checkEdition === 'portable' ? Boolean(best.portableAsset) : best.nsisAutoUpdateComplete,
+        latestYmlVersion: verifiedLatestYmlVersion,
         deferredByUser: false,
         statusCode: 'UPDATE_AVAILABLE',
         diagnosticDetails: null,
         lastCheckedAt: now,
+        lastSuccessfulCheckAt: now,
         lastCheckMessage: `QartuGame v${best.version} (${best.channel}) is available.`,
         lastCheckMessageKa: `ხელმისაწვდომია QartuGame v${best.version} (${best.channel}).`,
       });
@@ -707,6 +777,8 @@ export class QartuUpdaterService {
           stage: 'error',
           checkInProgress: false,
           isStartupCheck: isStartup,
+          metadataVerified: false,
+          requiredAssetsAvailable: null,
           error: err.message,
           errorCode: err.code,
           statusCode: err.code,
@@ -725,6 +797,8 @@ export class QartuUpdaterService {
         stage: 'error',
         checkInProgress: false,
         isStartupCheck: isStartup,
+        metadataVerified: false,
+        requiredAssetsAvailable: null,
         error: friendly,
         errorCode: code,
         statusCode: code,
@@ -777,7 +851,10 @@ export class QartuUpdaterService {
 
     try {
       updater.allowPrerelease = this.state.channel !== 'stable';
-      updater.channel = this.state.channel === 'stable' ? null : this.state.channel;
+      updater.channel =
+        release.latestYmlAssetName?.toLowerCase() === 'latest.yml' || this.state.channel === 'stable'
+          ? null
+          : this.state.channel;
       this.emit({
         stage: 'downloading',
         error: null,

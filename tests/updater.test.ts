@@ -16,6 +16,7 @@ import type { UpdaterState } from '../src/shared/types.js';
 import {
   classifyReleaseChannel,
   compareSemver,
+  fetchAndValidateLatestYml,
   fetchGitHubReleasesWithDiagnostics,
   isChannelAllowed,
   isSafeUpdateUrl,
@@ -34,6 +35,14 @@ import {
   selectBestReleaseForChannel,
   type GitHubReleaseDto,
 } from '../src/shared/updaterUtils.js';
+import {
+  calculateNextReleaseVersion,
+  findLatestPublishedStableVersion,
+  incrementSemver,
+  parseLatestYml,
+  validateLatestYmlAgainstRelease,
+} from '../src/shared/releaseVersioning.js';
+import { syncVersionInRepoFiles } from '../scripts/release-version.mjs';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -350,7 +359,20 @@ test('QartuUpdaterService accurately differentiates 404 errors, empty releases, 
       },
     };
 
-    let mode: '404' | 'empty' | 'incomplete_newer' | 'older' | 'newer' = '404';
+    const sampleSha512 = Buffer.alloc(64, 0xab).toString('base64');
+    const makeLatestYml = (ver: string, fileName = QARTU_RELEASE_ASSETS.SETUP_EXE) =>
+      [
+        `version: ${ver}`,
+        'files:',
+        `  - url: ${fileName}`,
+        `    sha512: ${sampleSha512}`,
+        '    size: 1024',
+        `path: ${fileName}`,
+        `sha512: ${sampleSha512}`,
+        `releaseDate: '2026-12-25T00:00:00.000Z'`,
+      ].join('\n');
+
+    let mode: '404' | 'empty' | 'incomplete_newer' | 'older' | 'newer' | 'mismatched_yml' = '404';
     const service = new QartuUpdaterService({
       appVersion: '1.0.1',
       isPackaged: true,
@@ -358,7 +380,14 @@ test('QartuUpdaterService accurately differentiates 404 errors, empty releases, 
       db,
       platform: 'win32',
       env: {},
-      fetchFn: async () => {
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/latest.yml')) {
+          if (mode === 'mismatched_yml') {
+            return new Response(makeLatestYml('1.0.1'), { status: 200 });
+          }
+          return new Response(makeLatestYml('1.2.0'), { status: 200 });
+        }
         if (mode === '404') return new Response('Not Found', { status: 404 });
         if (mode === 'empty') return new Response('[]', { status: 200 });
         if (mode === 'incomplete_newer') {
@@ -416,11 +445,24 @@ test('QartuUpdaterService accurately differentiates 404 errors, empty releases, 
     assert.equal(upToDate.statusCode, 'NO_NEWER_VERSION');
     assert.equal(upToDate.availableRelease, null);
 
+    // Mismatched latest.yml version vs release tag must fail with INVALID_RELEASE_METADATA
+    const prevSuccessTs = upToDate.lastSuccessfulCheckAt;
+    assert.ok(prevSuccessTs);
+    mode = 'mismatched_yml';
+    const badYml = await service.checkForUpdates({ manual: true });
+    assert.equal(badYml.stage, 'error');
+    assert.equal(badYml.errorCode, 'INVALID_RELEASE_METADATA');
+    assert.equal(badYml.metadataVerified, false);
+    assert.equal(badYml.lastSuccessfulCheckAt, prevSuccessTs);
+
     // Newer complete release detected & downloaded
     mode = 'newer';
     const found = await service.checkForUpdates({ manual: true });
     assert.equal(found.stage, 'available');
     assert.equal(found.availableRelease?.version, '1.2.0');
+    assert.equal(found.metadataVerified, true);
+    assert.equal(found.requiredAssetsAvailable, true);
+    assert.equal(found.latestYmlVersion, '1.2.0');
 
     const dl = await service.downloadAvailableUpdate();
     assert.equal(dl.ok, true);
@@ -552,4 +594,160 @@ test('QartuUpdaterService portable download enforces mandatory SHA-256 verificat
     db.close();
     safeRemoveTempDir(dir);
   }
+});
+
+test('automatic semantic versioning handles rollover, bump types, recovery, and non-destructive duplicate protection', () => {
+  assert.equal(incrementSemver('1.0.1', 'patch'), '1.0.2');
+  assert.equal(incrementSemver('1.0.9', 'patch'), '1.0.10');
+  assert.equal(incrementSemver('1.0.99', 'patch'), '1.0.100');
+  assert.equal(incrementSemver('1.9.9', 'minor'), '1.10.0');
+  assert.equal(incrementSemver('1.99.99', 'minor'), '1.100.0');
+  assert.equal(incrementSemver('1.0.1', 'minor'), '1.1.0');
+  assert.equal(incrementSemver('1.0.1', 'major'), '2.0.0');
+
+  assert.equal(compareSemver('1.0.9', '1.0.10'), -1);
+  assert.equal(compareSemver('1.0.10', '1.0.9'), 1);
+
+  const releases = [
+    makeReleaseDto({ tag_name: 'v1.0.1' }),
+    makeReleaseDto({ tag_name: 'v1.0.9' }),
+    makeReleaseDto({ tag_name: 'v1.0.10-beta.1', prerelease: true }),
+    makeReleaseDto({ tag_name: 'v2.0.0', draft: true }),
+  ];
+  assert.equal(findLatestPublishedStableVersion(releases), '1.0.9');
+
+  // Auto-recovery when source repo sync lagged behind public repo
+  const recovered = calculateNextReleaseVersion({
+    localVersion: '1.0.1',
+    publishedReleases: releases,
+    bumpType: 'patch',
+  });
+  assert.equal(recovered.version, '1.0.10');
+  assert.equal(recovered.tagName, 'v1.0.10');
+  assert.equal(recovered.source, 'auto_bump');
+
+  // Retry of unpublished version reuses local version without creating gaps
+  const retried = calculateNextReleaseVersion({
+    localVersion: '1.0.10',
+    publishedReleases: releases,
+    bumpType: 'patch',
+  });
+  assert.equal(retried.version, '1.0.10');
+  assert.equal(retried.source, 'local_ahead');
+
+  // First release uses package.json version as-is
+  const first = calculateNextReleaseVersion({
+    localVersion: '1.0.1',
+    publishedReleases: [],
+    bumpType: 'patch',
+  });
+  assert.equal(first.version, '1.0.1');
+  assert.equal(first.source, 'first_release');
+
+  // Explicit MINOR / MAJOR bump
+  assert.equal(
+    calculateNextReleaseVersion({ localVersion: '1.0.9', publishedReleases: releases, bumpType: 'minor' }).version,
+    '1.1.0',
+  );
+  assert.equal(
+    calculateNextReleaseVersion({ localVersion: '1.0.9', publishedReleases: releases, bumpType: 'major' }).version,
+    '2.0.0',
+  );
+
+  // Explicit tag matching an already published release MUST throw (never delete/overwrite)
+  assert.throws(() =>
+    calculateNextReleaseVersion({
+      localVersion: '1.0.9',
+      publishedReleases: releases,
+      explicitTag: 'v1.0.9',
+    }),
+  );
+});
+
+test('latest.yml parsing and cross-verification catch missing files, version mismatches, wrong installer, and bad sha512', async () => {
+  const goodSha512 = Buffer.alloc(64, 0xcd).toString('base64');
+  const validYml = [
+    'version: 1.0.2',
+    'files:',
+    '  - url: QartuGame-Setup.exe',
+    `    sha512: ${goodSha512}`,
+    '    size: 52428800',
+    'path: QartuGame-Setup.exe',
+    `sha512: ${goodSha512}`,
+  ].join('\n');
+
+  const parsed = parseLatestYml(validYml);
+  assert.equal(parsed.valid, true);
+  assert.equal(parsed.version, '1.0.2');
+  assert.equal(validateLatestYmlAgainstRelease(validYml, '1.0.2').valid, true);
+  assert.equal(validateLatestYmlAgainstRelease(validYml, '1.0.3').valid, false);
+  assert.equal(validateLatestYmlAgainstRelease(validYml.replace(/QartuGame-Setup\.exe/g, 'Other.exe'), '1.0.2').valid, false);
+  assert.equal(validateLatestYmlAgainstRelease(validYml.replace(new RegExp(goodSha512.replace(/[+/=]/g, '\\$&'), 'g'), 'short'), '1.0.2').valid, false);
+
+  const missingRes = await fetchAndValidateLatestYml({
+    latestYmlUrl: `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases/download/v1.0.2/latest.yml`,
+    expectedVersion: '1.0.2',
+    fetchFn: async () => new Response('Not Found', { status: 404 }),
+  });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.errorCode, 'MISSING_UPDATE_ASSETS');
+
+  const mismatchRes = await fetchAndValidateLatestYml({
+    latestYmlUrl: `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases/download/v1.0.3/latest.yml`,
+    expectedVersion: '1.0.3',
+    fetchFn: async () => new Response(validYml, { status: 200 }),
+  });
+  assert.equal(mismatchRes.ok, false);
+  assert.equal(mismatchRes.errorCode, 'INVALID_RELEASE_METADATA');
+});
+
+test('syncVersionInRepoFiles updates package.json, package-lock.json, and updater fallback atomically', () => {
+  const dir = makeTempDir('qartu-ver-sync-');
+  try {
+    fs.mkdirSync(path.join(dir, 'src', 'shared'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'qartugame', version: '1.0.1' }, null, 2) + '\n');
+    fs.writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify({ name: 'qartugame', version: '1.0.1', packages: { '': { name: 'qartugame', version: '1.0.1' } } }, null, 2) + '\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'shared', 'updaterUtils.ts'),
+      `export const QARTUGAME_FALLBACK_APP_VERSION = '1.0.1';\n`,
+    );
+
+    const changed = syncVersionInRepoFiles(dir, '1.0.2');
+    assert.deepEqual(changed, ['package.json', 'package-lock.json', 'src/shared/updaterUtils.ts']);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8')) as { version: string };
+    const lock = JSON.parse(fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf-8')) as {
+      version: string;
+      packages: Record<string, { version: string }>;
+    };
+    const utils = fs.readFileSync(path.join(dir, 'src', 'shared', 'updaterUtils.ts'), 'utf-8');
+    assert.equal(pkg.version, '1.0.2');
+    assert.equal(lock.version, '1.0.2');
+    assert.equal(lock.packages[''].version, '1.0.2');
+    assert.ok(utils.includes("QARTUGAME_FALLBACK_APP_VERSION = '1.0.2';"));
+  } finally {
+    safeRemoveTempDir(dir);
+  }
+});
+
+test('GitHub Actions release workflow enforces concurrency, automatic SemVer, safe non-destructive tags, explicit PAT, RELEASE_NOTES.md, and [skip ci] version sync', () => {
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  const workflow = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'build-windows.yml'), 'utf-8');
+
+  assert.match(workflow, /concurrency:/);
+  assert.match(workflow, /bump_type:/);
+  assert.match(workflow, /default:\s*'patch'/);
+  assert.ok(workflow.includes('scripts/release-version.mjs'));
+  assert.ok(workflow.includes('token: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}'));
+  assert.ok(workflow.includes('repository: ${{ steps.release_meta.outputs.public_repo }}'));
+  assert.ok(workflow.includes('release/RELEASE_NOTES.md'));
+  assert.ok(workflow.includes('verify-published-release'));
+  assert.ok(workflow.includes('sync-version:'));
+  assert.ok(workflow.includes('token: ${{ secrets.GITHUB_TOKEN }}'));
+  assert.ok(workflow.includes('[skip ci]'));
+  assert.ok(!workflow.includes('-Method Delete'), 'workflow must never delete already-published releases or tags');
+  assert.ok(!/env:\s*\n\s*GITHUB_TOKEN:\s*\$\{\{\s*secrets\.QARTUGAME_RELEASES_TOKEN\s*\}\}/.test(workflow));
 });

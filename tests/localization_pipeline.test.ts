@@ -351,6 +351,20 @@ test('9. resolveTargetUeModsDir and inferUnrealRootFromModsPath target exact I H
   const inferredFromPaks = inferUnrealRootFromModsPath('C:\\Games\\I Have No Change\\IHaveNoChange\\Content\\Paks');
   assert.ok(inferredFromPaks);
   assert.equal(inferredFromPaks.modsDir, DEFAULT_UNREAL_MODS_DIR);
+
+  const legacyProject = {
+    name: 'I Have No Change',
+    gameDir: 'C:\\Games\\I Have No Change',
+    patchInstallPath: 'C:\\Games\\I Have No Change\\Content\\Localization\\Game\\ka',
+  } as any;
+  assert.equal(resolveTargetUeModsDir(legacyProject), DEFAULT_UNREAL_MODS_DIR);
+
+  const genericLegacyProject = {
+    name: 'OtherGame',
+    gameDir: 'C:\\Games\\OtherGame',
+    patchInstallPath: 'C:\\Games\\OtherGame\\Content\\Localization\\Game\\ka',
+  } as any;
+  assert.equal(resolveTargetUeModsDir(genericLegacyProject), 'C:\\Games\\OtherGame\\OtherGame\\Content\\Paks\\~mods');
 });
 
 test('10. installBuiltArtifactsIntoModsFolder copies .pak, .utoc, and .ucas directly to ~mods and cleans stale QartuGame files', () => {

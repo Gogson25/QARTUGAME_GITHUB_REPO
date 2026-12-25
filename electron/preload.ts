@@ -307,6 +307,15 @@ const api: ElectronQartuAPI = {
   },
   updaterConfirmFlushComplete: (payload) =>
     ipcRenderer.invoke('updater:confirmFlushComplete', payload) as Promise<boolean>,
+  onTrayNavigate: (callback: (target: 'settings' | 'updates') => void) => {
+    const listener = (_event: unknown, payload: unknown) => {
+      if (payload === 'settings' || payload === 'updates') {
+        callback(payload);
+      }
+    };
+    ipcRenderer.on('tray:navigate', listener);
+    return () => ipcRenderer.removeListener('tray:navigate', listener);
+  },
   clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:writeText', text) as Promise<boolean>,
   contextMenuClaimCustom: () => ipcRenderer.sendSync('context-menu:claim') as boolean,

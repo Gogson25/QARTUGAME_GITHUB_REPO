@@ -1300,7 +1300,7 @@ internal static class Program
             {
                 mountedFiles = provider.Files.Count;
                 var fontAssets = new Dictionary<string, DiscoveredFontDto>(StringComparer.OrdinalIgnoreCase);
-                var pairedUfonts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var pairedUfontToParent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var ufontBasePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 foreach (var kv in provider.Files)
@@ -1420,6 +1420,7 @@ internal static class Program
 
                         string noExtVirtual = vPath[..^7];
                         string rawNoExtKey = kv.Key.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? kv.Key[..^7] : kv.Key;
+                        bool hasCompanionUfont = false;
                         foreach (string compExt in new[] { ".uexp", ".ubulk", ".ufont" })
                         {
                             string compV = noExtVirtual + compExt;
@@ -1434,7 +1435,11 @@ internal static class Program
                                 if (compBytes != null && compBytes.Length > 0)
                                 {
                                     File.WriteAllBytes(Path.Combine(tempInspectRoot, compV.Replace('/', Path.DirectorySeparatorChar)), compBytes);
-                                    if (compExt == ".ufont") pairedUfonts.Add(compV);
+                                    if (compExt == ".ufont")
+                                    {
+                                        hasCompanionUfont = true;
+                                        pairedUfontToParent[compV] = vPath;
+                                    }
                                 }
                             }
                         }
@@ -1460,6 +1465,14 @@ internal static class Program
                                 if (dto.ExtractedPreviewPath != null) extractedPreviewsCount++;
                                 fontAssets[vPath] = dto;
                             }
+                            else if (hasCompanionUfont)
+                            {
+                                warnings.Add($"Font asset '{vPath}' parsed without FontFace/Font exports; retaining standalone .ufont payload.");
+                            }
+                        }
+                        else if (hasCompanionUfont)
+                        {
+                            warnings.Add($"Font asset '{vPath}' could not be loaded by UAssetAPI; retaining standalone .ufont payload.");
                         }
                     }
                 }
@@ -1527,8 +1540,15 @@ internal static class Program
 
                 foreach (var kv in fontAssets)
                 {
-                    // Skip duplicate standalone .ufont entry if its parent .uasset is already listed
-                    if (kv.Value.Kind == "ufont_container" && pairedUfonts.Contains(kv.Key)) continue;
+                    // Skip duplicate standalone .ufont entry ONLY if its parent .uasset is actually present and tracks a .ufont companion
+                    if (kv.Value.Kind == "ufont_container"
+                        && pairedUfontToParent.TryGetValue(kv.Key, out var parentUassetPath)
+                        && fontAssets.TryGetValue(parentUassetPath, out var parentDto)
+                        && (string.Equals(parentDto.StorageKind, "ufont_container", StringComparison.OrdinalIgnoreCase)
+                            || parentDto.Companions.Any(c => c.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase))))
+                    {
+                        continue;
+                    }
                     var dto = kv.Value;
                     if (referenceMap.TryGetValue(dto.AssetName, out var refs) && refs.Count > 0)
                     {

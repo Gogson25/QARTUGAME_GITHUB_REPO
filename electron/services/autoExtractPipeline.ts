@@ -17,6 +17,7 @@ import type {
 } from '../../src/shared/types.js';
 import { extractArchive, listArchiveEntries } from './archiveService.js';
 import { extractAssetsFromDisk } from './assetExtractor.js';
+import { findSfntOffsetNode } from './fontService.js';
 import { inspectGameDirectory } from './gameDetector.js';
 import { extractStringsWithUeHelper, runUeHelper } from './locToolService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
@@ -425,7 +426,24 @@ export async function autoAnalyzeAndExtractGame(params: {
           inputPath: absUfont,
           outputPath: outTtf,
         });
-        if (fontRes.ok && fs.existsSync(outTtf)) {
+        let previewExtracted = fontRes.ok && fs.existsSync(outTtf);
+        let fallbackNote: string | undefined;
+
+        if (!previewExtracted) {
+          try {
+            const rawUfont = fs.readFileSync(absUfont);
+            const sfntOffset = findSfntOffsetNode(rawUfont);
+            if (sfntOffset >= 0) {
+              fs.writeFileSync(outTtf, rawUfont.subarray(sfntOffset));
+              previewExtracted = true;
+              fallbackNote = 'Extracted SFNT preview directly from .ufont container (Node fallback).';
+            }
+          } catch {
+            // keep previewExtracted false and still register as replaceable .ufont container
+          }
+        }
+
+        if (previewExtracted) {
           const parsedFont = extractAssetsFromDisk(
             params.projectId,
             archOutDir,
@@ -441,8 +459,12 @@ export async function autoAnalyzeAndExtractGame(params: {
               format: 'ufont',
               unrealClass: 'FontFace',
               storageKind: 'ufont_container',
+              assetCategory: urel.toLowerCase().startsWith('engine/') || urel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
               archivePath: arch.relativePath,
               extractedPreviewPath: outTtf,
+              extractionState: 'complete',
+              compatibilityStatus: 'full',
+              adapterNote: fallbackNote ?? pf.adapterNote,
             });
           }
           resourceReports.push(...parsedFont.resourceReports);
@@ -457,15 +479,22 @@ export async function autoAnalyzeAndExtractGame(params: {
             id: `${params.projectId}_ufnt_${fonts.length + 1}`,
             projectId: params.projectId,
             name: path.basename(urel),
+            assetName: path.basename(urel, path.extname(urel)),
             internalPath: urel,
             format: 'ufont',
+            unrealClass: 'FontFace',
+            storageKind: 'ufont_container',
+            assetCategory: urel.toLowerCase().startsWith('engine/') || urel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
+            archivePath: arch.relativePath,
             sizeBytes: uSize,
             usedInGame: true,
             hasGeorgianGlyphs: false,
             georgianCoveragePct: 0,
             missingCharsSample: [],
-            status: 'unsupported',
-            adapterNote: fontRes.error || 'Could not extract usable SFNT font from .ufont package (QartuUeHelper unavailable or non-SFNT format).',
+            status: 'needs_replacement',
+            extractionState: 'partial',
+            compatibilityStatus: 'manual_inspection',
+            adapterNote: fontRes.error || 'Embedded SFNT preview could not be parsed automatically, but the .ufont container can still be replaced directly during build.',
           });
         }
       }

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 
-const SIZES = [16, 32, 48, 256];
+const SIZES = [16, 20, 24, 32, 48, 64, 256];
 
 function crc32(buf) {
   let c = 0xffffffff;

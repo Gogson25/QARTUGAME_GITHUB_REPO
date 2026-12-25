@@ -64,8 +64,8 @@ export const CURATED_GEORGIAN_FONTS: ReplacementFont[] = [
     supportedRanges: ['Georgian Mkhedruli', 'Latin Extended', 'Symbols'],
     georgianCoveragePct: 91,
     sourceUrl: 'https://dejavu-fonts.github.io/',
-    notesKa: 'კარგი თავსებადობა სიმბოლოებთან, მაგრამ არ შეიცავს სრულ თანამედროვე მთავრულს.',
-    notesEn: 'Wide symbol compatibility; lacks full modern Mtavruli uppercase coverage.',
+    notesKa: 'კარგი თავსებადობა სიმბოლოებთან, მაგრამ არ შეიცავს თანამედროვე მთავრულს (U+1C90–U+1CBF) — UE5 ToUpper() სათაურებსა და სუბტიტრებში შეიძლება უჩინარი ან X სიმბოლოები გამოჩნდეს. ამჯობინეთ Noto Sans Georgian ან FiraGO.',
+    notesEn: 'Wide symbol compatibility, but lacks modern Mtavruli uppercase (U+1C90–U+1CBF) — UE5 ToUpper() titles and subtitles may render blank or fallback X glyphs. Prefer Noto Sans Georgian or FiraGO.',
   },
 ];
 

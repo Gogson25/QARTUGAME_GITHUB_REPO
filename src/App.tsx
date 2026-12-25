@@ -161,6 +161,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   tmSettings: DEFAULT_TM_SETTINGS,
   theme: DEFAULT_THEME_SETTINGS,
   updateSettings: getDefaultUpdateSettings(),
+  minimizeToTray: true,
 };
 
 interface NavGroupItem {
@@ -323,6 +324,9 @@ export default function App() {
     isStartupCheck: false,
     availableRelease: null,
     latestKnownRelease: null,
+    metadataVerified: null,
+    requiredAssetsAvailable: null,
+    latestYmlVersion: null,
     progress: null,
     error: null,
     errorCode: null,
@@ -400,9 +404,24 @@ export default function App() {
       });
     }
 
+    let unsubTrayNav: (() => void) | undefined;
+    if (api.onTrayNavigate) {
+      unsubTrayNav = api.onTrayNavigate((target) => {
+        if (target === 'updates') {
+          setSettingsTab('about');
+          setSectionRaw('settings');
+          return;
+        }
+        if (target === 'settings') {
+          setSectionRaw('settings');
+        }
+      });
+    }
+
     return () => {
       unsubState?.();
       unsubFlush?.();
+      unsubTrayNav?.();
     };
   }, [isDesktop]);
 
@@ -450,11 +469,15 @@ export default function App() {
           checkInProgress: false,
           availableRelease: null,
           latestKnownRelease: null,
+          metadataVerified: true,
+          requiredAssetsAvailable: null,
+          latestYmlVersion: null,
           error: null,
           errorCode: null,
           statusCode: 'NO_PUBLISHED_RELEASES',
           diagnosticDetails: 'Repository reachable; 0 releases published.',
           lastCheckedAt: now,
+          lastSuccessfulCheckAt: now,
           lastCheckMessage: `No published releases found on ${QARTUGAME_GITHUB_REPO_SLUG} yet. Installed: v${prev.currentVersion}.`,
           lastCheckMessageKa: `${QARTUGAME_GITHUB_REPO_SLUG}-ზე გამოქვეყნებული რელიზები ჯერ არ არის. დაყენებულია: v${prev.currentVersion}.`,
         }));
@@ -485,6 +508,9 @@ export default function App() {
             checkInProgress: false,
             availableRelease: null,
             latestKnownRelease: incompleteNewerCandidate,
+            metadataVerified: false,
+            requiredAssetsAvailable: false,
+            latestYmlVersion: null,
             error: msgEn,
             errorCode: 'MISSING_UPDATE_ASSETS',
             statusCode: 'MISSING_UPDATE_ASSETS',
@@ -505,6 +531,9 @@ export default function App() {
             checkInProgress: false,
             availableRelease: null,
             latestKnownRelease: null,
+            metadataVerified: false,
+            requiredAssetsAvailable: false,
+            latestYmlVersion: null,
             error: msgEn,
             errorCode: 'INVALID_RELEASE_METADATA',
             statusCode: 'INVALID_RELEASE_METADATA',
@@ -521,10 +550,16 @@ export default function App() {
           checkInProgress: false,
           availableRelease: null,
           latestKnownRelease: latestCheckedCandidate,
+          metadataVerified: Boolean(latestCheckedCandidate),
+          requiredAssetsAvailable: latestCheckedCandidate
+            ? Boolean(latestCheckedCandidate.nsisAsset || latestCheckedCandidate.portableAsset)
+            : null,
+          latestYmlVersion: latestCheckedCandidate?.latestYmlPresent ? latestCheckedCandidate.version : null,
           error: null,
           errorCode: null,
           statusCode: latestCheckedCandidate ? 'NO_NEWER_VERSION' : 'NO_PUBLISHED_RELEASES',
           lastCheckedAt: now,
+          lastSuccessfulCheckAt: now,
           lastCheckMessage: `QartuGame v${prev.currentVersion} is up to date (${channel} channel).`,
           lastCheckMessageKa: `QartuGame v${prev.currentVersion} განახლებულია (${channel} არხი).`,
         }));
@@ -537,9 +572,13 @@ export default function App() {
         checkInProgress: false,
         availableRelease: best,
         latestKnownRelease: best,
+        metadataVerified: best.latestYmlPresent,
+        requiredAssetsAvailable: Boolean(best.nsisAsset || best.portableAsset),
+        latestYmlVersion: best.latestYmlPresent ? best.version : null,
         deferredByUser: false,
         statusCode: 'UPDATE_AVAILABLE',
         lastCheckedAt: now,
+        lastSuccessfulCheckAt: now,
         lastCheckMessage: `QartuGame v${best.version} (${best.channel}) is available on GitHub.`,
         lastCheckMessageKa: `GitHub-ზე ხელმისაწვდომია QartuGame v${best.version} (${best.channel}).`,
       }));
@@ -549,6 +588,8 @@ export default function App() {
           ...prev,
           stage: 'error',
           checkInProgress: false,
+          metadataVerified: false,
+          requiredAssetsAvailable: null,
           error: err.message,
           errorCode: err.code,
           statusCode: err.code,
@@ -564,6 +605,8 @@ export default function App() {
         ...prev,
         stage: 'error',
         checkInProgress: false,
+        metadataVerified: false,
+        requiredAssetsAvailable: null,
         error: msg,
         errorCode: 'UPDATE_NETWORK_ERROR',
         statusCode: 'UPDATE_NETWORK_ERROR',

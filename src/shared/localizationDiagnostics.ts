@@ -104,6 +104,14 @@ export function inferUnrealRootFromModsPath(inputPath?: string): {
  * BuildTestView and TestBuildModal. Targets C:\Games\I Have No Change\IHaveNoChange\Content\Paks\~mods
  * when matching the I Have No Change project or when no custom game folder is set yet.
  */
+export function isLegacyLocalizationFolderPath(p?: string): boolean {
+  if (!p) return false;
+  const trimmed = p.trim();
+  if (!trimmed) return false;
+  if (/(?:^|[\\/])(?:~mods|paks)(?:[\\/]|$)/i.test(trimmed)) return false;
+  return /[\\/]content[\\/]localization(?:[\\/]|$)/i.test(trimmed);
+}
+
 export function resolveTargetUeModsDir(project?: GameProject | null, explicitOverride?: string): string {
   const override = explicitOverride?.trim();
   if (override) {
@@ -112,7 +120,7 @@ export function resolveTargetUeModsDir(project?: GameProject | null, explicitOve
 
   if (project) {
     const patchPath = project.patchInstallPath?.trim();
-    if (patchPath) {
+    if (patchPath && !isLegacyLocalizationFolderPath(patchPath)) {
       if (isAbsoluteFsPath(patchPath)) {
         const inferred = inferUnrealRootFromModsPath(patchPath);
         return inferred ? inferred.modsDir : patchPath;
@@ -157,14 +165,17 @@ export function computeFontCompatibility(font: GameFontAsset): GameFontCompatibi
   if (font.isOfflineAtlas || font.storageKind === 'offline_atlas') {
     return 'unsupported';
   }
+  if (font.storageKind === 'ufont_container' || font.format === 'ufont') {
+    if (font.extractionState === 'unsupported') return 'manual_inspection';
+    return font.extractionState === 'failed' || font.extractionState === 'partial' || font.status === 'unsupported'
+      ? 'manual_inspection'
+      : 'full';
+  }
   if (font.status === 'unsupported' || font.extractionState === 'unsupported') {
     return 'unsupported';
   }
   if (font.format === 'ttf' || font.format === 'otf' || font.storageKind === 'standalone_sfnt') {
     return 'full';
-  }
-  if (font.storageKind === 'ufont_container' || font.format === 'ufont') {
-    return font.extractionState === 'failed' ? 'manual_inspection' : 'full';
   }
   if (font.format === 'composite' || font.storageKind === 'composite_font') {
     return 'partial';
@@ -647,6 +658,14 @@ export function diagnoseLocalizationActivation(params: {
   if (params.hasLocmeta === false) {
     issuesKa.push('ორიგინალი .locmeta ფაილი ვერ მოიძებნა — დარწმუნდით, რომ ლოკალიზაციის სამიზნე სწორია.');
     issuesEn.push('No original .locmeta metadata file detected — verify localization target name matches the game.');
+    if (strategy === 'override_all' && stagedLocresPaths.length === 1) {
+      issuesKa.push(
+        `მხოლოდ 1 კულტურა (${activeCultureForPath}) იქნა ჩასმული — თუ თამაში სხვა ენების საქაღალდეებსაც შეიცავს (მაგ. ru), გადაასკანირეთ არქივი ან მიუთითეთ ისინი override cultures-ში.`,
+      );
+      issuesEn.push(
+        `Only 1 culture (${activeCultureForPath}) was staged without .locmeta — if the game ships sibling cultures (e.g., ru), re-scan archives or add them to override cultures.`,
+      );
+    }
   }
   if (params.roundTripValidated === false) {
     issuesKa.push(`.locres ხელახალი გახსნის ვალიდაცია ჩავარდა: ${params.roundTripError || 'გასაღებები არ ემთხვევა'}.`);
@@ -950,6 +969,62 @@ export function diagnoseFontRendering(params: {
     );
   }
 
+  const isEngineSlatePath = (p: string) =>
+    p.replace(/\\/g, '/').toLowerCase().startsWith('engine/content/slate/fonts/');
+  const hasAnyUfontOrGameFont = fonts.some(
+    (f) =>
+      f.format === 'ufont' ||
+      f.storageKind === 'ufont_container' ||
+      (f.assetCategory !== 'engine' && !isEngineSlatePath(f.internalPath)),
+  );
+  const onlyEngineSlateDiscovered = totalGameFonts > 0 && !hasAnyUfontOrGameFont;
+
+  const uniqueProjectMissing = Array.from(
+    new Set(usedUserFonts.flatMap((u) => u.inspection.projectMissingChars ?? [])),
+  );
+  const allMtavruliOk =
+    usedUserFonts.length === 0 ? true : usedUserFonts.every((u) => u.inspection.mkhedruliComplete && u.inspection.mtavruliComplete);
+  const allMkhedruliOk =
+    usedUserFonts.length === 0 ? true : usedUserFonts.every((u) => u.inspection.mkhedruliComplete);
+  const fontsMissingMtavruli = usedUserFonts.filter(
+    (u) => u.inspection.mkhedruliComplete && !u.inspection.mtavruliComplete,
+  );
+  const pakFontCount = params.pakVerification?.fontPaths.length ?? 0;
+  const pakHasOnlySlateFonts = Boolean(
+    params.pakVerification?.reopened &&
+      pakFontCount > 0 &&
+      params.pakVerification.fontPaths.every((p) => isEngineSlatePath(p)),
+  );
+
+  if (onlyEngineSlateDiscovered || pakHasOnlySlateFonts) {
+    warningsKa.push(
+      'სკანირებაში/PAK-ში ნაპოვნია მხოლოდ Engine Slate (.ttf) ფონტები — თამაშის UI და სუბტიტრების .ufont ფონტები (მაგ. EngineFonts/Faces/*.ufont, Content/*UI*/*.ufont) აკლია. განაახლეთ QartuUeHelper და თავიდან გაუშვით Scan Game Fonts.',
+    );
+    warningsEn.push(
+      'Only Engine/Content/Slate/Fonts/*.ttf assets were found/packed — game UI and subtitle .ufont fonts (e.g., EngineFonts/Faces/*.ufont or UI .ufont assets) are missing. Update QartuUeHelper and re-run Scan Game Fonts.',
+    );
+  }
+
+  if (fontsMissingMtavruli.length > 0) {
+    const names = fontsMissingMtavruli.map((u) => u.name).join(', ');
+    warningsKa.push(
+      `ფონტს (${names}) აკლია ქართული მთავრული (U+1C90–U+1CBF). Unreal Engine-ის ToUpper() / ზედა რეგისტრის სათაურები და სუბტიტრები შეიძლება უჩინარი, ცარიელი ან X სიმბოლოებით გამოჩნდეს — გამოიყენეთ სრული მხედრული+მთავრული ფონტი (მაგ. Noto Sans Georgian).`,
+    );
+    warningsEn.push(
+      `Assigned font(s) (${names}) lack Georgian Mtavruli uppercase (U+1C90–U+1CBF). Unreal Engine ToUpper() / ALL-CAPS titles and subtitles may render invisible, blank, or as X/fallback symbols — use a full Mkhedruli+Mtavruli font (e.g., Noto Sans Georgian).`,
+    );
+  }
+
+  if (uniqueProjectMissing.length > 0) {
+    const sample = uniqueProjectMissing.slice(0, 12).join(' ');
+    warningsKa.push(
+      `მინიჭებულ ფონტს აკლია პროექტის თარგმანში გამოყენებული ${uniqueProjectMissing.length} სიმბოლო: ${sample}`,
+    );
+    warningsEn.push(
+      `Assigned font(s) are missing ${uniqueProjectMissing.length} character(s) used in project translations: ${sample}`,
+    );
+  }
+
   const variableUserFonts = usedUserFonts.filter((u) => Boolean(u.inspection?.metrics?.isVariableFont));
   if (variableUserFonts.length > 0) {
     const vNames = variableUserFonts.map((u) => u.name).join(', ');
@@ -963,13 +1038,8 @@ export function diagnoseFontRendering(params: {
 
   // Evaluate 8-stage font integration pipeline honestly
   const loadedStageOk = totalGameFonts > 0 && (usedUserFonts.length > 0 || (params.userFonts?.length ?? 0) > 0 || needsReplacementCount === 0);
-  const allMtavruliOk =
-    usedUserFonts.length === 0 ? true : usedUserFonts.every((u) => u.inspection.mkhedruliComplete && u.inspection.mtavruliComplete);
-  const allMkhedruliOk =
-    usedUserFonts.length === 0 ? true : usedUserFonts.every((u) => u.inspection.mkhedruliComplete);
-  const projectMissingAny = usedUserFonts.flatMap((u) => u.inspection.projectMissingChars ?? []);
+  const projectMissingAny = uniqueProjectMissing;
   const projectCharsOk = usedUserFonts.length > 0 && allMkhedruliOk && projectMissingAny.length === 0;
-  const pakFontCount = params.pakVerification?.fontPaths.length ?? 0;
 
   const fontVerificationStages: FontVerificationStage[] = [
     {
@@ -1061,21 +1131,25 @@ export function diagnoseFontRendering(params: {
       status:
         totalGameFonts === 0
           ? 'pending'
-          : compositeUnmappedWarnings.length > 0 || uncoveredScreens.length > 0
+          : onlyEngineSlateDiscovered || compositeUnmappedWarnings.length > 0 || uncoveredScreens.length > 0
             ? 'warning'
             : 'pass',
       detailKa:
-        compositeUnmappedWarnings.length > 0
-          ? compositeUnmappedWarnings[0]
-          : uncoveredScreens.length > 0
-            ? `დაუფარავი ეკრანები: ${uncoveredScreens.join(', ')}`
-            : 'იდენტიფიცირებული UI/Subtitles კავშირები დაფარულია',
+        onlyEngineSlateDiscovered
+          ? 'ნაპოვნია მხოლოდ Slate .ttf ფონტები — თამაშის UI/.ufont ფონტები აკლია'
+          : compositeUnmappedWarnings.length > 0
+            ? compositeUnmappedWarnings[0]
+            : uncoveredScreens.length > 0
+              ? `დაუფარავი ეკრანები: ${uncoveredScreens.join(', ')}`
+              : 'იდენტიფიცირებული UI/Subtitles კავშირები დაფარულია',
       detailEn:
-        compositeUnmappedWarnings.length > 0
-          ? compositeUnmappedWarnings[0]
-          : uncoveredScreens.length > 0
-            ? `Uncovered screens: ${uncoveredScreens.join(', ')}`
-            : 'Identified UI/subtitle references covered',
+        onlyEngineSlateDiscovered
+          ? 'Only Slate .ttf fonts discovered — game UI/.ufont assets missing'
+          : compositeUnmappedWarnings.length > 0
+            ? compositeUnmappedWarnings[0]
+            : uncoveredScreens.length > 0
+              ? `Uncovered screens: ${uncoveredScreens.join(', ')}`
+              : 'Identified UI/subtitle references covered',
     },
     {
       id: 'packaged',
@@ -1109,20 +1183,24 @@ export function diagnoseFontRendering(params: {
       labelEn: 'Verified Inside Built PAK',
       status: !params.pakVerification
         ? 'pending'
-        : params.pakVerification.reopened && pakFontCount > 0
+        : params.pakVerification.reopened && pakFontCount > 0 && !pakHasOnlySlateFonts
           ? 'pass'
-          : params.pakVerification.reopened && validatedRebuiltCount === 0
+          : params.pakVerification.reopened && (pakHasOnlySlateFonts || validatedRebuiltCount === 0)
             ? 'warning'
             : 'fail',
       detailKa: !params.pakVerification
         ? 'PAK არქივი ჯერ არ გადამოწმებულა'
         : params.pakVerification.reopened
-          ? `არქივში ნაპოვნია ${pakFontCount} ფონტის ფაილი`
+          ? pakHasOnlySlateFonts
+            ? `${pakFontCount} Slate .ttf ფონტი — თამაშის .ufont ფონტები აკლია`
+            : `არქივში ნაპოვნია ${pakFontCount} ფონტის ფაილი`
           : 'არქივის გახსნა ვერ მოხერხდა',
       detailEn: !params.pakVerification
         ? 'Not verified against a built .pak archive yet'
         : params.pakVerification.reopened
-          ? `${pakFontCount} font asset(s) confirmed inside built archive`
+          ? pakHasOnlySlateFonts
+            ? `${pakFontCount} Slate .ttf font(s) only — game .ufont assets missing`
+            : `${pakFontCount} font asset(s) confirmed inside built archive`
           : 'Archive reopen verification failed',
     },
     {
@@ -1153,6 +1231,10 @@ export function diagnoseFontRendering(params: {
     failedRebuilds.length > 0 ||
     offlineAtlasCount > 0 ||
     compositeUnmappedWarnings.length > 0 ||
+    onlyEngineSlateDiscovered ||
+    pakHasOnlySlateFonts ||
+    !allMtavruliOk ||
+    uniqueProjectMissing.length > 0 ||
     (replacedCount > 0 && !params.dryRun && validatedRebuiltCount === 0)
   ) {
     status = 'partial';

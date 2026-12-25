@@ -1590,6 +1590,8 @@ export interface UpdateReleaseMetadata {
   nsisAsset?: UpdateReleaseAsset;
   portableAsset?: UpdateReleaseAsset;
   checksumsUrl?: string;
+  latestYmlUrl?: string;
+  latestYmlAssetName?: string;
   latestYmlPresent: boolean;
   blockmapPresent: boolean;
   checksumsPresent?: boolean;
@@ -1605,8 +1607,12 @@ export interface UpdaterState {
   channel: UpdateChannel;
   isStartupCheck: boolean;
   lastCheckedAt?: string;
+  lastSuccessfulCheckAt?: string;
   availableRelease?: UpdateReleaseMetadata | null;
   latestKnownRelease?: UpdateReleaseMetadata | null;
+  metadataVerified?: boolean | null;
+  requiredAssetsAvailable?: boolean | null;
+  latestYmlVersion?: string | null;
   progress?: UpdateProgress | null;
   error?: string | null;
   errorCode?: UpdateErrorCode | string | null;
@@ -1656,6 +1662,7 @@ export interface AppSettings {
   tmSettings?: TmSettings;
   theme?: ThemeSettings;
   updateSettings?: UpdateSettings;
+  minimizeToTray?: boolean;
 }
 
 export interface ScanProgressEvent {
@@ -2052,6 +2059,7 @@ export interface ElectronQartuAPI {
   onUpdaterState?: (callback: (state: UpdaterState) => void) => () => void;
   onUpdaterBeforeQuitFlush?: (callback: () => void) => () => void;
   updaterConfirmFlushComplete?: (payload: { unsavedCount: number }) => Promise<boolean>;
+  onTrayNavigate?: (callback: (target: 'settings' | 'updates') => void) => () => void;
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<boolean>;
   contextMenuClaimCustom?: () => boolean;

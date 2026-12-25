@@ -549,7 +549,17 @@ export async function scanAndExtractProjectFonts(params: {
             lower.endsWith('.ttf') ||
             lower.endsWith('.otf') ||
             lower.endsWith('.ufont') ||
-            (lower.endsWith('.uasset') && (hasCompanionUfont || lower.includes('/fonts/') || lower.includes('/font/') || lower.includes('fontface') || lower.includes('compositefont')))
+            (lower.endsWith('.uasset') &&
+              (hasCompanionUfont ||
+                lower.includes('/fonts/') ||
+                lower.includes('/font/') ||
+                lower.includes('/5_ui/') ||
+                lower.includes('/ui/') ||
+                lower.includes('_ui/') ||
+                lower.includes('fontface') ||
+                lower.includes('compositefont') ||
+                lower.includes('textstyle') ||
+                lower.includes('fontstyle')))
           ) {
             sawArchive = true;
             registerDto(
@@ -568,8 +578,9 @@ export async function scanAndExtractProjectFonts(params: {
             );
           }
         }
-      } catch {
-        // archive might require Oodle or AES key
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        warnings.push(`Fallback archive font scan skipped "${path.basename(arch)}": ${msg}`);
       }
     }
   }
@@ -595,7 +606,7 @@ export async function scanAndExtractProjectFonts(params: {
   };
 }
 
-function findSfntOffsetNode(buf: Buffer): number {
+export function findSfntOffsetNode(buf: Buffer): number {
   for (let i = 0; i <= buf.length - 16; i += 1) {
     const isTtf = buf[i] === 0x00 && buf[i + 1] === 0x01 && buf[i + 2] === 0x00 && buf[i + 3] === 0x00;
     const isOtf = buf[i] === 0x4f && buf[i + 1] === 0x54 && buf[i + 2] === 0x54 && buf[i + 3] === 0x4f;

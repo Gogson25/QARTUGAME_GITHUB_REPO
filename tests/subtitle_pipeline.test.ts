@@ -24,11 +24,14 @@ import {
   validateCompiledBuildOutput,
 } from '../src/shared/testBuildEngine.js';
 import {
+  computeFontCompatibility,
   detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
+  diagnoseLocalizationActivation,
   partitionEntriesByBuildTarget,
 } from '../src/shared/localizationDiagnostics.js';
 import { selectArchiveLocalizationTargetsDetailed } from '../electron/services/autoExtractPipeline.js';
+import { findSfntOffsetNode } from '../electron/services/fontService.js';
 import { createTestBuildToDisk } from '../electron/services/patchService.js';
 import type { GameFontAsset, TranslationEntry, UserFontItem } from '../src/shared/types.js';
 import { safeRemoveTempDir } from './helpers/cleanup.js';
@@ -418,4 +421,171 @@ test('9. createTestBuildToDisk warns honestly when DataTable subtitle assets are
   } finally {
     await safeRemoveTempDir(tmpDir);
   }
+});
+
+test('10. QartuUeHelper retains standalone .ufont files when parent .uasset fails to load or lacks FontFace exports', () => {
+  const cs = fs.readFileSync(path.resolve('tools/QartuUeHelper/Program.cs'), 'utf-8');
+  assert.ok(!cs.includes('pairedUfonts.Contains(kv.Key)'), 'must not unconditionally skip paired .ufont entries');
+  assert.ok(cs.includes('pairedUfontToParent.TryGetValue(kv.Key, out var parentUassetPath)'));
+  assert.ok(cs.includes('fontAssets.TryGetValue(parentUassetPath, out var parentDto)'));
+  assert.ok(cs.includes('retaining standalone .ufont payload.'));
+});
+
+test('11. computeFontCompatibility keeps .ufont containers replaceable even with legacy unsupported status', () => {
+  const legacyUfont: GameFontAsset = {
+    id: 'gf_legacy_ufont',
+    projectId: 'p1',
+    name: 'PTSans-Regular.ufont',
+    internalPath: 'IHaveNoChange/Content/5_UI/PTSans-Regular.ufont',
+    format: 'ufont',
+    storageKind: 'ufont_container',
+    sizeBytes: 120000,
+    usedInGame: true,
+    hasGeorgianGlyphs: false,
+    georgianCoveragePct: 0,
+    missingCharsSample: [],
+    status: 'unsupported',
+    extractionState: 'partial',
+  };
+  assert.equal(computeFontCompatibility(legacyUfont), 'manual_inspection');
+
+  const offlineAtlas: GameFontAsset = {
+    ...legacyUfont,
+    id: 'gf_offline',
+    storageKind: 'offline_atlas',
+    isOfflineAtlas: true,
+  };
+  assert.equal(computeFontCompatibility(offlineAtlas), 'unsupported');
+});
+
+test('12. diagnoseFontRendering flags Slate-only font scans/PAKs, missing Mtavruli, and missing project chars honestly', () => {
+  const slateFont: GameFontAsset = {
+    id: 'gf_slate_1',
+    projectId: 'p1',
+    name: 'Roboto-Regular.ttf',
+    internalPath: 'Engine/Content/Slate/Fonts/Roboto-Regular.ttf',
+    format: 'ttf',
+    storageKind: 'standalone_sfnt',
+    assetCategory: 'engine',
+    sizeBytes: 160000,
+    usedInGame: false,
+    hasGeorgianGlyphs: false,
+    georgianCoveragePct: 0,
+    missingCharsSample: [],
+    status: 'assigned',
+    replacementFontId: 'uf_dejavu',
+    rebuildValidated: true,
+  };
+  const dejavuFont: UserFontItem = {
+    id: 'uf_dejavu',
+    projectId: 'p1',
+    name: 'DejaVu Sans Condensed Bold',
+    fileName: 'DejaVuSansCondensed-Bold.ttf',
+    storedPath: '/tmp/DejaVuSansCondensed-Bold.ttf',
+    format: 'ttf',
+    sha256: 'def',
+    sizeBytes: 600000,
+    license: 'DejaVu',
+    redistributable: true,
+    addedAt: new Date().toISOString(),
+    inspection: {
+      valid: true,
+      format: 'TTF',
+      familyName: 'DejaVu Sans',
+      subfamilyName: 'Condensed Bold',
+      fullName: 'DejaVu Sans Condensed Bold',
+      version: '2.37',
+      license: 'DejaVu',
+      totalGlyphCount: 2500,
+      ranges: [],
+      mkhedruliComplete: true,
+      mtavruliComplete: false,
+      overallGeorgianPct: 50,
+      projectMissingChars: ['Დ', 'Ზ'],
+      metrics: {
+        unitsPerEm: 2048,
+        ascent: 1901,
+        descent: -483,
+        lineGap: 0,
+        lineHeightNormalized: 1.16,
+        ascentNormalized: 0.92,
+        descentNormalized: -0.24,
+        avgAdvanceWidthNormalized: 0.52,
+        weightClass: 700,
+        widthClass: 3,
+        isItalic: false,
+        isBold: true,
+        fsType: 0,
+        embeddingAllowed: true,
+        isVariableFont: false,
+        variableAxes: [],
+      },
+    },
+  };
+
+  const report = diagnoseFontRendering({
+    fonts: [slateFont],
+    userFonts: [dejavuFont],
+    replacements: [
+      {
+        gameFontId: slateFont.id,
+        gameFontName: slateFont.name,
+        originalInternalPath: slateFont.internalPath,
+        originalFormat: 'ttf',
+        replacementFontId: dejavuFont.id,
+        replacementFontName: dejavuFont.name,
+        replacementFormat: 'ttf',
+        outputRelativePath: slateFont.internalPath,
+        rebuiltMethod: 'sfnt_direct',
+        validated: true,
+      },
+    ],
+    pakVerification: {
+      reopened: true,
+      pakPath: '/tmp/test_P.pak',
+      mountPoint: '../../../',
+      pakVersion: 'V11',
+      entryCount: 2,
+      locresPaths: ['IHaveNoChange/Content/Localization/Game/en/Game.locres'],
+      fontPaths: ['Engine/Content/Slate/Fonts/Roboto-Regular.ttf'],
+      duplicatePaths: [],
+      unexpectedRoots: [],
+      missingExpectedPaths: [],
+    },
+    dryRun: false,
+  });
+
+  assert.equal(report.status, 'partial');
+  assert.ok(report.warningsEn.some((w) => w.includes('Only Engine/Content/Slate/Fonts/*.ttf')));
+  assert.ok(report.warningsEn.some((w) => w.includes('Mtavruli uppercase (U+1C90–U+1CBF)')));
+  assert.ok(report.warningsEn.some((w) => w.includes('Დ Ზ')));
+  assert.equal(report.fontVerificationStages?.find((s) => s.id === 'georgian_coverage')?.status, 'warning');
+  assert.equal(report.fontVerificationStages?.find((s) => s.id === 'project_chars')?.status, 'warning');
+  assert.equal(report.fontVerificationStages?.find((s) => s.id === 'references_mapped')?.status, 'warning');
+  assert.equal(report.fontVerificationStages?.find((s) => s.id === 'archive_verified')?.status, 'warning');
+});
+
+test('13. findSfntOffsetNode locates embedded TTF inside .ufont wrapper and activation report warns on single culture without .locmeta', () => {
+  // 24-byte Unreal bulk header + valid TTF SFNT signature with numTables=8 + table directory space
+  const wrapper = Buffer.alloc(24 + 12 + 8 * 16 + 32);
+  wrapper.writeUInt32BE(0x00010000, 24);
+  wrapper.writeUInt16BE(8, 28);
+  assert.equal(findSfntOffsetNode(wrapper), 24);
+  assert.equal(findSfntOffsetNode(Buffer.alloc(16)), -1);
+
+  const act = diagnoseLocalizationActivation({
+    targetCulture: 'ka',
+    locresBytesWritten: 4096,
+    locresEntriesWritten: 1018,
+    georgianEntriesCount: 1001,
+    hasLocmeta: false,
+    projectRootPrefix: 'IHaveNoChange',
+    localizationTargetName: 'Game',
+    stagedLocresPaths: ['IHaveNoChange/Content/Localization/Game/en/Game.locres'],
+    cultureActivationStrategy: 'override_all',
+    overrideCulture: 'en',
+    roundTripValidated: true,
+  });
+  assert.ok(act.issuesEn.some((msg) => msg.includes('Only 1 culture (en) was staged without .locmeta')));
+  assert.ok(act.issuesKa.some((msg) => msg.includes('მხოლოდ 1 კულტურა (en)')));
 });
