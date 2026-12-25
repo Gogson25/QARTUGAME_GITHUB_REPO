@@ -10,6 +10,7 @@ import type {
   GameProject,
   PakIndexVerificationReport,
   RestorePoint,
+  SubtitleCue,
   TestBuildConfig,
   TranslationEntry,
   UserFontItem,
@@ -19,6 +20,12 @@ import {
   verifyLocresRoundTrip,
   writeLocresOptimizedV3,
 } from '../../src/shared/parsers/locresParser.js';
+import { serializeSubtitles } from '../../src/shared/parsers/textFormats.js';
+import {
+  findUnresolvedMaskPlaceholders,
+  hasUnbalancedRichTextTags,
+  isInvisibleOnlyText,
+} from '../../src/shared/tokenProtector.js';
 import {
   compilePatchPayloadBytes,
   prepareTestBuildEntries,
@@ -34,6 +41,7 @@ import {
   inferUnrealRootFromModsPath,
   isAbsoluteFsPath,
   parseCultureList,
+  partitionEntriesByBuildTarget,
   resolveActiveSourceCulture,
 } from '../../src/shared/localizationDiagnostics.js';
 import { inspectPakFooter } from './aesKeyService.js';
@@ -41,6 +49,7 @@ import { assertPathInside } from './pathGuard.js';
 import { listArchiveEntries, packArchive } from './archiveService.js';
 import type { QartuDatabase } from './database.js';
 import { rebuildAssignedFontsForBuild } from './fontService.js';
+import { runUeHelper } from './locToolService.js';
 
 export function sha256File(filePath: string): string {
   const hash = crypto.createHash('sha256');
@@ -701,6 +710,281 @@ async function verifyPackedArchiveIndex(params: {
   }
 }
 
+function findOriginalUassetPath(params: {
+  relPath: string;
+  gameDir?: string;
+  dataDir?: string;
+  projectId?: string;
+  projectRoot: string;
+}): string | null {
+  const cleanRel = params.relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleanRel) return null;
+
+  const candidates: string[] = [];
+  if (params.gameDir) {
+    candidates.push(
+      path.join(params.gameDir, cleanRel),
+      path.join(params.gameDir, params.projectRoot, cleanRel),
+    );
+  }
+  if (params.dataDir && params.projectId) {
+    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+    candidates.push(
+      path.join(extractRoot, cleanRel),
+      path.join(extractRoot, params.projectRoot, cleanRel),
+    );
+  }
+
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+    } catch {
+      // ignore unreadable candidate
+    }
+  }
+
+  // Fallback: match by relative suffix or basename inside extracted cache
+  if (params.dataDir && params.projectId) {
+    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+    if (fs.existsSync(extractRoot)) {
+      const targetBase = path.basename(cleanRel).toLowerCase();
+      const targetSuffix = cleanRel.toLowerCase();
+      let found: string | null = null;
+      const walk = (dir: string, depth: number) => {
+        if (found || depth > 10) return;
+        try {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (found) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              walk(full, depth + 1);
+            } else if (entry.isFile() && entry.name.toLowerCase() === targetBase) {
+              const relPosix = path.relative(extractRoot, full).replace(/\\/g, '/').toLowerCase();
+              if (relPosix.endsWith(targetSuffix) || !cleanRel.includes('/')) {
+                found = full;
+              }
+            }
+          }
+        } catch {
+          // ignore unreadable dir
+        }
+      };
+      walk(extractRoot, 0);
+      return found;
+    }
+  }
+
+  return null;
+}
+
+async function stageNonLocresUassetTargetsToDir(params: {
+  stageRoot: string;
+  outDir: string;
+  uassetEntries: TranslationEntry[];
+  projectRoot: string;
+  toolsDir: string;
+  gameDir?: string;
+  dataDir?: string;
+  projectId?: string;
+}): Promise<{ stagedRelativePaths: string[]; warnings: string[]; updatedCount: number }> {
+  const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+  const translated = params.uassetEntries.filter(
+    (e) =>
+      !isInvisibleOnlyText(e.translatedText) &&
+      (georgianRe.test(e.translatedText) || e.translatedText !== e.sourceText),
+  );
+  if (translated.length === 0) {
+    return { stagedRelativePaths: [], warnings: [], updatedCount: 0 };
+  }
+
+  const byFile = new Map<string, TranslationEntry[]>();
+  for (const e of translated) {
+    const key = (e.filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!key) continue;
+    const list = byFile.get(key) ?? [];
+    list.push(e);
+    byFile.set(key, list);
+  }
+
+  const stagedRelativePaths: string[] = [];
+  const warnings: string[] = [];
+  let updatedCount = 0;
+
+  for (const [relFile, list] of byFile.entries()) {
+    const lowerRel = relFile.toLowerCase();
+    const isUasset = lowerRel.endsWith('.uasset');
+    if (!isUasset) {
+      warnings.push(
+        `Skipped ${list.length} translated DataTable/StringTable entry/entries from "${relFile}" because no source .uasset path is associated.`,
+      );
+      continue;
+    }
+
+    const origPath = findOriginalUassetPath({
+      relPath: relFile,
+      gameDir: params.gameDir,
+      dataDir: params.dataDir,
+      projectId: params.projectId,
+      projectRoot: params.projectRoot,
+    });
+    if (!origPath) {
+      warnings.push(
+        `Could not patch ${list.length} translated entry/entries into "${relFile}" because the original .uasset/.uexp was not extracted to disk. Run a Full/Advanced scan to extract DataTable/StringTable assets (e.g. voice-line/subtitle tables).`,
+      );
+      continue;
+    }
+
+    let stagedRel = relFile;
+    if (!lowerRel.startsWith('engine/') && !lowerRel.startsWith(`${params.projectRoot.toLowerCase()}/`)) {
+      if (lowerRel.startsWith('content/')) {
+        stagedRel = path.posix.join(params.projectRoot, relFile);
+      }
+    }
+
+    const tempJson = path.join(
+      params.outDir,
+      `uasset_updates_${path.basename(relFile, path.extname(relFile))}_${Date.now()}.json`,
+    );
+    const outUasset = assertPathInside(params.stageRoot, path.join(params.stageRoot, stagedRel));
+    fs.mkdirSync(path.dirname(tempJson), { recursive: true });
+    fs.mkdirSync(path.dirname(outUasset), { recursive: true });
+
+    const payload = list.map((e) => ({
+      namespace: e.namespace ?? '',
+      key: e.sourceKey,
+      sourceText: e.sourceText,
+      translatedText: e.translatedText,
+    }));
+    fs.writeFileSync(tempJson, JSON.stringify(payload, null, 2), 'utf-8');
+
+    try {
+      const res = await runUeHelper({
+        toolsDir: params.toolsDir,
+        mode: 'import-strings',
+        inputPath: origPath,
+        extraJsonPath: tempJson,
+        outputPath: outUasset,
+      });
+      if (!res.ok) {
+        warnings.push(
+          `Could not rebuild "${relFile}" (${list.length} translated entry/entries): ${res.error || 'QartuUeHelper import-strings failed.'}`,
+        );
+        continue;
+      }
+
+      let fileUpdated = 0;
+      try {
+        const parsed = JSON.parse(res.stdout) as { updatedCount?: number };
+        fileUpdated = typeof parsed.updatedCount === 'number' ? parsed.updatedCount : 0;
+      } catch {
+        fileUpdated = 0;
+      }
+
+      if (fileUpdated === 0 || !fs.existsSync(outUasset)) {
+        warnings.push(
+          `QartuUeHelper import-strings updated 0/${list.length} entry/entries in "${relFile}" — verify FText keys and source asset format.`,
+        );
+        try {
+          if (fs.existsSync(outUasset)) fs.unlinkSync(outUasset);
+          const emptyUexp = outUasset.replace(/\.uasset$/i, '.uexp');
+          if (fs.existsSync(emptyUexp)) fs.unlinkSync(emptyUexp);
+        } catch {
+          // ignore cleanup failure
+        }
+        continue;
+      }
+
+      updatedCount += fileUpdated;
+      stagedRelativePaths.push(stagedRel);
+      const outUexp = outUasset.replace(/\.uasset$/i, '.uexp');
+      if (fs.existsSync(outUexp)) {
+        stagedRelativePaths.push(stagedRel.replace(/\.uasset$/i, '.uexp'));
+      }
+      if (fileUpdated < list.length) {
+        warnings.push(
+          `Partially rebuilt "${relFile}": updated ${fileUpdated}/${list.length} translated entry/entries.`,
+        );
+      }
+    } finally {
+      try {
+        if (fs.existsSync(tempJson)) fs.unlinkSync(tempJson);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+
+  return { stagedRelativePaths, warnings, updatedCount };
+}
+
+function stageSubtitleFilesToDir(params: {
+  stageRoot: string;
+  subtitleEntries: TranslationEntry[];
+  projectRoot: string;
+}): { stagedRelativePaths: string[]; warnings: string[]; stagedCount: number } {
+  const stagedRelativePaths: string[] = [];
+  const warnings: string[] = [];
+  const byFile = new Map<string, TranslationEntry[]>();
+
+  for (const e of params.subtitleEntries) {
+    const clean = (e.filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean) continue;
+    const list = byFile.get(clean) ?? [];
+    list.push(e);
+    byFile.set(clean, list);
+  }
+
+  let stagedCount = 0;
+  for (const [relFile, list] of byFile.entries()) {
+    const lower = relFile.toLowerCase();
+    const format: 'srt' | 'vtt' | null = lower.endsWith('.srt') ? 'srt' : lower.endsWith('.vtt') ? 'vtt' : null;
+    if (!format) {
+      warnings.push(
+        `Skipped ${list.length} subtitle entry/entries from "${relFile}" because it is neither .srt/.vtt nor a .locres/.uasset target.`,
+      );
+      continue;
+    }
+
+    const cues: SubtitleCue[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const e = list[i];
+      const timingMatch = (e.contextNote || '').match(/^([0-9:.,]+)\s*-->\s*([0-9:.,]+)/);
+      if (!timingMatch) continue;
+      const idxMatch = e.sourceKey.match(/(\d+)$/);
+      cues.push({
+        id: e.id,
+        index: idxMatch ? Number(idxMatch[1]) : i + 1,
+        startTime: timingMatch[1],
+        endTime: timingMatch[2],
+        speaker: e.speaker,
+        originalText: e.sourceText,
+        translatedText: isInvisibleOnlyText(e.translatedText) ? '' : e.translatedText,
+        format,
+      });
+    }
+
+    if (cues.length === 0) {
+      warnings.push(`Could not serialize subtitle file "${relFile}" — timing cues are missing.`);
+      continue;
+    }
+
+    cues.sort((a, b) => a.index - b.index);
+    let stagedRel = relFile;
+    if (!lower.startsWith('engine/') && !lower.startsWith(`${params.projectRoot.toLowerCase()}/`) && lower.startsWith('content/')) {
+      stagedRel = path.posix.join(params.projectRoot, relFile);
+    }
+
+    const serialized = serializeSubtitles(cues, format);
+    const outPath = assertPathInside(params.stageRoot, path.join(params.stageRoot, stagedRel));
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, serialized, 'utf-8');
+    stagedRelativePaths.push(stagedRel);
+    stagedCount += cues.length;
+  }
+
+  return { stagedRelativePaths, warnings, stagedCount };
+}
+
 function stageLocalizationTargetsToDir(params: {
   stageRoot: string;
   entries: TranslationEntry[];
@@ -715,8 +999,9 @@ function stageLocalizationTargetsToDir(params: {
 }): StagedLocresSummary {
   const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
   const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, params.fonts);
-  const fallbackCulture = resolveActiveSourceCulture(params.entries, params.targetLang, 'en');
-  const targets = detectLocalizationTargetsFromEntries(params.entries, fallbackRoot, fallbackCulture);
+  const { locresEntries, uassetEntries, subtitleFileEntries } = partitionEntriesByBuildTarget(params.entries);
+  const fallbackCulture = resolveActiveSourceCulture(locresEntries.length > 0 ? locresEntries : params.entries, params.targetLang, 'en');
+  const targets = detectLocalizationTargetsFromEntries(locresEntries, fallbackRoot, fallbackCulture);
 
   const nonEngineTarget = targets.find((t) => !t.isEngineResource);
   const resolvedProjectRoot =
@@ -734,7 +1019,7 @@ function stageLocalizationTargetsToDir(params: {
 
   const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
   const userCultures = parseCultureList(params.overrideCulture, fallbackCulture || 'en');
-  const entryCultures = detectAllSourceCultures(params.entries, params.targetLang, 'en');
+  const entryCultures = detectAllSourceCultures(locresEntries.length > 0 ? locresEntries : params.entries, params.targetLang, 'en');
   const discoveredCulturesSet = new Set<string>(entryCultures);
 
   const primarySiblingCultures = discoverSiblingLocalizationCultures({
@@ -755,14 +1040,20 @@ function stageLocalizationTargetsToDir(params: {
     targetName: primaryTargetName,
   });
 
-  const nonLocresGeorgianCount = params.entries.filter(
-    (e) =>
-      (e.assetType === 'data_table' || e.assetType === 'string_table' || e.assetType === 'uasset') &&
-      georgianRe.test(e.translatedText),
-  ).length;
+  if (subtitleFileEntries.length > 0) {
+    const subStage = stageSubtitleFilesToDir({
+      stageRoot: params.stageRoot,
+      subtitleEntries: subtitleFileEntries,
+      projectRoot: resolvedProjectRoot,
+    });
+    stagedRelativePaths.push(...subStage.stagedRelativePaths);
+    warnings.push(...subStage.warnings);
+  }
+
+  const nonLocresGeorgianCount = uassetEntries.filter((e) => georgianRe.test(e.translatedText)).length;
   if (nonLocresGeorgianCount > 0) {
     warnings.push(
-      `Detected ${nonLocresGeorgianCount} Georgian translation(s) originating from DataTable/StringTable/UAsset files; ensure those asset tables are handled if text sits outside .locres.`,
+      `Separated ${nonLocresGeorgianCount} Georgian translation(s) originating from DataTable/StringTable/UAsset files from .locres so their keys are not silently dropped.`,
     );
   }
 
@@ -770,6 +1061,34 @@ function stageLocalizationTargetsToDir(params: {
   if (replacementCharEntries > 0) {
     warnings.push(
       `${replacementCharEntries} translation entry/entries already contain literal U+FFFD (◆?) characters; inspect source encoding before deploying.`,
+    );
+  }
+
+  const leakedMaskEntries = params.entries.filter((e) => findUnresolvedMaskPlaceholders(e.translatedText).length > 0).length;
+  if (leakedMaskEntries > 0) {
+    warnings.push(
+      `${leakedMaskEntries} translation entry/entries contain unresolved token placeholder(s) (⟦QG_N⟧); these may display corrupted glyphs in-game.`,
+    );
+  }
+
+  const unbalancedMarkupEntries = params.entries.filter(
+    (e) =>
+      !isInvisibleOnlyText(e.translatedText) &&
+      !hasUnbalancedRichTextTags(e.sourceText) &&
+      hasUnbalancedRichTextTags(e.translatedText),
+  ).length;
+  if (unbalancedMarkupEntries > 0) {
+    warnings.push(
+      `${unbalancedMarkupEntries} translation entry/entries have unbalanced UE RichText tags (<Tag>...</>); Unreal URichTextBlock can render affected subtitles/UI completely blank.`,
+    );
+  }
+
+  const invisibleOnlyOverrides = params.entries.filter(
+    (e) => e.translatedText.length > 0 && isInvisibleOnlyText(e.translatedText) && !isInvisibleOnlyText(e.sourceText),
+  ).length;
+  if (invisibleOnlyOverrides > 0) {
+    warnings.push(
+      `Preserved original source text for ${invisibleOnlyOverrides} whitespace/zero-width-only translation(s) to prevent invisible text in-game.`,
     );
   }
 
@@ -786,7 +1105,7 @@ function stageLocalizationTargetsToDir(params: {
       key: e.sourceKey,
       sourceStringHash: e.sourceHash ?? 0,
       sourceText: e.sourceText,
-      value: e.translatedText.trim() || e.sourceText,
+      value: isInvisibleOnlyText(e.translatedText) ? e.sourceText : e.translatedText,
     }));
 
     const siblingCultures = discoverSiblingLocalizationCultures({
@@ -852,6 +1171,16 @@ function stageLocalizationTargetsToDir(params: {
         try {
           const sourceBytes = new Uint8Array(fs.readFileSync(originalPath));
           const merged = mergeTranslationsIntoSourceLocres(sourceBytes, mappedEntries);
+          if (merged.unmatchedCount > 0) {
+            warnings.push(
+              `${cult}/${target.fileName}: ${merged.unmatchedCount} translated key(s) did not exist in the original .locres (e.g. ${merged.unmatchedKeys.slice(0, 3).join(', ')}).`,
+            );
+          }
+          if (merged.skippedInvisibleCount > 0) {
+            warnings.push(
+              `${cult}/${target.fileName}: skipped ${merged.skippedInvisibleCount} invisible-only override(s) to preserve visible source text.`,
+            );
+          }
           locresBin = Buffer.from(writeLocresOptimizedV3(merged.entries));
           expectedForRoundTrip = merged.entries;
         } catch (mergeErr) {
@@ -876,6 +1205,22 @@ function stageLocalizationTargetsToDir(params: {
         roundTripError = `${cult}/${target.fileName}: ${rt.error || 'round-trip mismatch'}`;
         primaryLocresValid = false;
         warnings.push(`Round-trip validation failed for ${roundTripError}`);
+      } else {
+        if ((rt.unresolvedPlaceholderCount ?? 0) > 0) {
+          warnings.push(
+            `${cult}/${target.fileName}: round-trip found ${rt.unresolvedPlaceholderCount} string(s) with unresolved ⟦QG_N⟧ placeholder(s).`,
+          );
+        }
+        if ((rt.unbalancedMarkupCount ?? 0) > 0) {
+          warnings.push(
+            `${cult}/${target.fileName}: round-trip found ${rt.unbalancedMarkupCount} string(s) with unbalanced RichText markup (possible invisible text in UE).`,
+          );
+        }
+        if ((rt.invisibleOnlyCount ?? 0) > 0) {
+          warnings.push(
+            `${cult}/${target.fileName}: round-trip found ${rt.invisibleOnlyCount} empty/invisible-only string(s).`,
+          );
+        }
       }
 
       const relPosix = path.posix.join(
@@ -897,8 +1242,8 @@ function stageLocalizationTargetsToDir(params: {
     totalEntriesWritten += target.entries.length;
   }
 
-  // Fallback safeguard if entries array was completely empty
-  if (!wroteAny) {
+  // Fallback safeguard if no .locres target was emitted and no subtitle files were staged
+  if (!wroteAny && stagedRelativePaths.length === 0) {
     const emptyBin = Buffer.from(writeLocresOptimizedV3([]));
     const cult = params.strategy === 'new_culture' ? params.targetLang || 'ka' : userCultures[0] || 'en';
     const relPosix = path.posix.join(resolvedProjectRoot, 'Content', 'Localization', 'Game', cult, 'Game.locres');
@@ -921,7 +1266,7 @@ function stageLocalizationTargetsToDir(params: {
     hasLocmeta,
     roundTripValidated,
     roundTripError,
-    warnings,
+    warnings: Array.from(new Set(warnings)),
   };
 }
 
@@ -1153,6 +1498,19 @@ export async function createTestBuildToDisk(params: {
     });
     warnings.push(...stagedLoc.warnings);
 
+    const { uassetEntries: testUassetEntries } = partitionEntriesByBuildTarget(plan.compiledEntries);
+    const stagedUassets = await stageNonLocresUassetTargetsToDir({
+      stageRoot,
+      outDir,
+      uassetEntries: testUassetEntries,
+      projectRoot: stagedLoc.projectRoot,
+      toolsDir: params.toolsDir,
+      gameDir: effectiveGameDir,
+      dataDir: params.dataDir,
+      projectId: params.projectId,
+    });
+    warnings.push(...stagedUassets.warnings);
+
     let fontReplacements: FontBuildManifestEntry[] = [];
     let stagedFontFiles: string[] = [];
     if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
@@ -1225,7 +1583,11 @@ export async function createTestBuildToDisk(params: {
       }
     }
 
-    const expectedStagedFiles = [...stagedLoc.stagedRelativePaths, ...stagedFontFiles];
+    const expectedStagedFiles = [
+      ...stagedLoc.stagedRelativePaths,
+      ...stagedUassets.stagedRelativePaths,
+      ...stagedFontFiles,
+    ];
     const pakVerification = await verifyPackedArchiveIndex({
       pakPath: pakOutPath,
       toolsDir: params.toolsDir,
@@ -1355,6 +1717,16 @@ export async function createTestBuildToDisk(params: {
   const outputBuffer = Buffer.from(bytes);
   const validation = validateCompiledBuildOutput(fmt, outputBuffer, plan.compiledEntries.length);
   warnings.push(...validation.warnings);
+
+  const { uassetEntries: looseUassetEntries } = partitionEntriesByBuildTarget(plan.compiledEntries);
+  const looseNonLocresKa = looseUassetEntries.filter((e) =>
+    /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText),
+  ).length;
+  if (looseNonLocresKa > 0) {
+    warnings.push(
+      `Included ${looseNonLocresKa} DataTable/StringTable/UAsset translation(s) in loose ${fileName}; Unreal Engine requires rebuilding the source .uasset/.uexp inside a .pak if dialogue/subtitles are stored outside .locres.`,
+    );
+  }
 
   if (fonts.some((f) => Boolean(f.replacementFontId))) {
     warnings.push('Assigned font replacements are packaged inside .pak Test Builds; loose localization files only test text.');
@@ -1582,6 +1954,18 @@ export async function buildPakPatchToDisk(params: {
   });
 
   const warnings: string[] = [...stagedLoc.warnings];
+  const { uassetEntries: buildUassetEntries } = partitionEntriesByBuildTarget(params.entries);
+  const stagedUassets = await stageNonLocresUassetTargetsToDir({
+    stageRoot,
+    outDir,
+    uassetEntries: buildUassetEntries,
+    projectRoot: stagedLoc.projectRoot,
+    toolsDir: params.toolsDir,
+    gameDir: effectiveGameDir,
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+  });
+  warnings.push(...stagedUassets.warnings);
   let fontReplacements: FontBuildManifestEntry[] = [];
   let stagedFontFiles: string[] = [];
   if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
@@ -1653,7 +2037,11 @@ export async function buildPakPatchToDisk(params: {
     }
   }
 
-  const expectedStagedFiles = [...stagedLoc.stagedRelativePaths, ...stagedFontFiles];
+  const expectedStagedFiles = [
+    ...stagedLoc.stagedRelativePaths,
+    ...stagedUassets.stagedRelativePaths,
+    ...stagedFontFiles,
+  ];
   const pakVerification = await verifyPackedArchiveIndex({
     pakPath: pakOutPath,
     toolsDir: params.toolsDir,

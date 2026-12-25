@@ -1,5 +1,10 @@
 import type { TestBuildConfig, TranslationEntry } from './types.js';
 import { parseLocres, writeLocresOptimizedV3 } from './parsers/locresParser.js';
+import {
+  findUnresolvedMaskPlaceholders,
+  hasUnbalancedRichTextTags,
+  isInvisibleOnlyText,
+} from './tokenProtector.js';
 
 export interface TestBuildPlan {
   totalEntries: number;
@@ -28,15 +33,26 @@ export function prepareTestBuildEntries(
   let excludedCount = 0;
   let untranslatedPreservedCount = 0;
   let errorSkippedCount = 0;
+  let leakedTokenSkippedCount = 0;
+  let invisibleSkippedCount = 0;
   const warnings: string[] = [];
 
   const compiledEntries = entries.map((entry) => {
     const hasBlockingError =
       entry.status === 'error' || entry.validationWarnings.some((w) => w.severity === 'error');
-    const hasText = entry.translatedText.trim().length > 0;
+    const hasText = !isInvisibleOnlyText(entry.translatedText);
 
     if (hasBlockingError) {
       errorSkippedCount += 1;
+      excludedCount += 1;
+      return {
+        ...entry,
+        translatedText: entry.sourceText,
+      };
+    }
+
+    if (entry.translatedText.length > 0 && !hasText && !isInvisibleOnlyText(entry.sourceText)) {
+      invisibleSkippedCount += 1;
       excludedCount += 1;
       return {
         ...entry,
@@ -61,6 +77,16 @@ export function prepareTestBuildEntries(
       };
     }
 
+    if (findUnresolvedMaskPlaceholders(entry.translatedText).length > 0) {
+      leakedTokenSkippedCount += 1;
+      errorSkippedCount += 1;
+      excludedCount += 1;
+      return {
+        ...entry,
+        translatedText: entry.sourceText,
+      };
+    }
+
     includedCount += 1;
     return entry;
   });
@@ -71,6 +97,16 @@ export function prepareTestBuildEntries(
   if (errorSkippedCount > 0) {
     warnings.push(
       `Skipped ${errorSkippedCount} string(s) with validation errors and preserved their original source text safely.`,
+    );
+  }
+  if (leakedTokenSkippedCount > 0) {
+    warnings.push(
+      `Reverted ${leakedTokenSkippedCount} string(s) containing unresolved token placeholders (⟦QG_N⟧) to original source text.`,
+    );
+  }
+  if (invisibleSkippedCount > 0) {
+    warnings.push(
+      `Reverted ${invisibleSkippedCount} whitespace/zero-width-only translation(s) to original source text to prevent invisible UI or subtitle text.`,
     );
   }
   if (untranslatedPreservedCount > 0) {
@@ -128,6 +164,24 @@ export function validateCompiledBuildOutput(
           `Detected U+FFFD replacement character (◆?) inside ${corruptedEntries.length} compiled .locres string(s) (e.g. ${corruptedEntries[0].namespace}::${corruptedEntries[0].key}). Check ANSI/UTF-8 source decoding.`,
         );
       }
+      const leakedEntries = reparsed.entries.filter((e) => findUnresolvedMaskPlaceholders(e.value).length > 0);
+      if (leakedEntries.length > 0) {
+        warnings.push(
+          `Detected unresolved token placeholder (⟦QG_N⟧) inside ${leakedEntries.length} compiled .locres string(s) (e.g. ${leakedEntries[0].namespace}::${leakedEntries[0].key}).`,
+        );
+      }
+      const brokenMarkupEntries = reparsed.entries.filter((e) => hasUnbalancedRichTextTags(e.value));
+      if (brokenMarkupEntries.length > 0) {
+        warnings.push(
+          `Detected unbalanced RichText markup tags inside ${brokenMarkupEntries.length} compiled .locres string(s) (e.g. ${brokenMarkupEntries[0].namespace}::${brokenMarkupEntries[0].key}); Unreal URichTextBlock may render these lines empty/invisible.`,
+        );
+      }
+      const invisibleEntries = reparsed.entries.filter((e) => isInvisibleOnlyText(e.value));
+      if (invisibleEntries.length > 0) {
+        warnings.push(
+          `Detected ${invisibleEntries.length} empty or invisible-only string(s) in compiled .locres (e.g. ${invisibleEntries[0].namespace}::${invisibleEntries[0].key}).`,
+        );
+      }
       return {
         valid: true,
         warnings,
@@ -178,7 +232,7 @@ export function compilePatchPayloadBytes(
         key: e.sourceKey,
         sourceStringHash: e.sourceHash ?? 0,
         sourceText: e.sourceText,
-        value: e.translatedText.trim() || e.sourceText,
+        value: isInvisibleOnlyText(e.translatedText) ? e.sourceText : e.translatedText,
       })),
     );
     return { fileName: 'Game.locres', bytes: bin };

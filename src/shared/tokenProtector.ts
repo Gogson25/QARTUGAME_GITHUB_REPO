@@ -108,11 +108,68 @@ function countOccurrences(list: string[]): Map<string, number> {
   return map;
 }
 
+const MASK_PLACEHOLDER_RE = /⟦QG_\d+⟧/g;
+const INVISIBLE_CHAR_RE =
+  /[\s\u00A0\u00AD\u034F\u061C\u115F\u1160\u1680\u17B4\u17B5\u180E\u2000-\u200F\u2028-\u202F\u205F-\u206F\u3000\u3164\uFEFF\uFFA0]/g;
+const VOID_MARKUP_TAGS = new Set(['br', 'hr', 'img', 'image', 'spacer', 'wbr']);
+
+/**
+ * Returns any leaked internal token-mask placeholders (e.g. "⟦QG_0⟧") still present in text.
+ */
+export function findUnresolvedMaskPlaceholders(text: string): string[] {
+  if (!text) return [];
+  return text.match(MASK_PLACEHOLDER_RE) ?? [];
+}
+
+/**
+ * Returns true when text is empty or consists solely of whitespace / zero-width / invisible characters.
+ */
+export function isInvisibleOnlyText(text: string): boolean {
+  if (!text) return true;
+  return text.replace(INVISIBLE_CHAR_RE, '').length === 0;
+}
+
+/**
+ * Checks UE Slate / RichText / HTML markup balance (including shorthand "</>" closing tags).
+ * Ignores self-closing tags (<img id="x"/>), common void tags (<br>, <img>), and plain "<" / ">" math.
+ */
+export function hasUnbalancedRichTextTags(text: string): boolean {
+  if (!text || !text.includes('<')) return false;
+  const tagRe = /<\/([a-zA-Z][a-zA-Z0-9_.:=-]*)\s*>|<\/>|<([a-zA-Z][a-zA-Z0-9_.:=-]*)(?:\s+[^<>]*?)?(\/?)>/g;
+  const stack: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(text)) !== null) {
+    const full = match[0];
+    const closeName = match[1];
+    const openName = match[2];
+    const selfClose = match[3] === '/';
+
+    if (full === '</>') {
+      if (stack.length === 0) return true;
+      stack.pop();
+      continue;
+    }
+    if (closeName) {
+      const lower = closeName.toLowerCase();
+      const idx = stack.lastIndexOf(lower);
+      if (idx === -1) return true;
+      stack.splice(idx, 1);
+      continue;
+    }
+    if (openName) {
+      const lower = openName.toLowerCase();
+      if (selfClose || VOID_MARKUP_TAGS.has(lower)) continue;
+      stack.push(lower);
+    }
+  }
+  return stack.length > 0;
+}
+
 export function validateTokenPreservation(source: string, target: string): TokenValidationResult {
   const sourceTokens = extractProtectedTokens(source);
   const targetTokens = extractProtectedTokens(target);
 
-  if (!target.trim()) {
+  if (isInvisibleOnlyText(target)) {
     return {
       valid: false,
       sourceTokens,
@@ -154,6 +211,17 @@ export function validateTokenPreservation(source: string, target: string): Token
 
   const issues: ValidationIssue[] = [];
 
+  const leakedPlaceholders = findUnresolvedMaskPlaceholders(target);
+  if (leakedPlaceholders.length > 0) {
+    issues.push({
+      code: 'added_token',
+      severity: 'error',
+      messageKa: `დარჩენილია აღუდგენელი შიდა პლეისჰოლდერი: ${leakedPlaceholders.join(', ')}`,
+      messageEn: `Unresolved internal token placeholder leaked into translation: ${leakedPlaceholders.join(', ')}`,
+      detail: leakedPlaceholders.join(', '),
+    });
+  }
+
   if (missing.length > 0) {
     issues.push({
       code: 'missing_token',
@@ -184,10 +252,7 @@ export function validateTokenPreservation(source: string, target: string): Token
     });
   }
 
-  const openTagCount = (str: string) => (str.match(/<[a-zA-Z][a-zA-Z0-9_]*(\s+[^<>]*)?(?<!\/)>/g) ?? []).length;
-  const closeTagCount = (str: string) => (str.match(/<\/[a-zA-Z][a-zA-Z0-9_]*>|<\/>/g) ?? []).length;
-
-  if (openTagCount(source) === closeTagCount(source) && openTagCount(target) !== closeTagCount(target)) {
+  if (!hasUnbalancedRichTextTags(source) && hasUnbalancedRichTextTags(target)) {
     issues.push({
       code: 'broken_markup',
       severity: 'error',

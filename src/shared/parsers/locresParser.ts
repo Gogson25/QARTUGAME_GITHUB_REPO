@@ -9,6 +9,11 @@
  * Magic GUID: 0E 14 74 75  67 4A 03 FC  4A 15 90 9D  C3 37 7F 1B
  */
 import { ueCityHash64Utf16Uint32 } from './cityHash64.js';
+import {
+  findUnresolvedMaskPlaceholders,
+  hasUnbalancedRichTextTags,
+  isInvisibleOnlyText,
+} from '../tokenProtector.js';
 
 export const LOCRES_MAGIC = new Uint8Array([
   0x0e, 0x14, 0x74, 0x75,
@@ -365,9 +370,17 @@ function deduplicateLocresEntries(entries: LocresEntry[]): LocresEntry[] {
     }
     const curHasKa = GEORGIAN_CHAR_RE.test(e.value);
     const prevHasKa = GEORGIAN_CHAR_RE.test(existing.value);
-    const curNonEmpty = e.value.trim().length > 0;
-    const prevNonEmpty = existing.value.trim().length > 0;
-    if ((curHasKa && !prevHasKa) || (curHasKa === prevHasKa && curNonEmpty && !prevNonEmpty)) {
+    const curVisible = !isInvisibleOnlyText(e.value);
+    const prevVisible = !isInvisibleOnlyText(existing.value);
+    const curClean = curVisible && findUnresolvedMaskPlaceholders(e.value).length === 0 && !hasUnbalancedRichTextTags(e.value);
+    const prevClean = prevVisible && findUnresolvedMaskPlaceholders(existing.value).length === 0 && !hasUnbalancedRichTextTags(existing.value);
+
+    const preferCurrent =
+      (curClean && !prevClean) ||
+      (curClean === prevClean &&
+        ((curHasKa && !prevHasKa) || (curHasKa === prevHasKa && curVisible && !prevVisible)));
+
+    if (preferCurrent) {
       deduped.set(dedupKey, {
         ...e,
         namespace: ns,
@@ -522,6 +535,12 @@ export interface LocresRoundTripResult {
   mismatchedValues: string[];
   replacementCharCount: number;
   replacementCharKeys: string[];
+  unresolvedPlaceholderCount?: number;
+  unresolvedPlaceholderKeys?: string[];
+  unbalancedMarkupCount?: number;
+  unbalancedMarkupKeys?: string[];
+  invisibleOnlyCount?: number;
+  invisibleOnlyKeys?: string[];
   error?: string;
 }
 
@@ -539,15 +558,32 @@ export function verifyLocresRoundTrip(
     const reopened = parseLocres(bytes);
     const byId = new Map<string, LocresEntry>();
     const replacementCharKeys: string[] = [];
+    const unresolvedPlaceholderKeys: string[] = [];
+    const unbalancedMarkupKeys: string[] = [];
+    const invisibleOnlyKeys: string[] = [];
     let replacementCharCount = 0;
+    let unresolvedPlaceholderCount = 0;
+    let unbalancedMarkupCount = 0;
+    let invisibleOnlyCount = 0;
 
     for (const item of reopened.entries) {
+      const label = `${item.namespace}::${item.key}`;
       byId.set(`${item.namespace}\u0000${item.key}`, item);
       if (item.value.includes('\uFFFD')) {
         replacementCharCount += 1;
-        if (replacementCharKeys.length < 25) {
-          replacementCharKeys.push(`${item.namespace}::${item.key}`);
-        }
+        if (replacementCharKeys.length < 25) replacementCharKeys.push(label);
+      }
+      if (findUnresolvedMaskPlaceholders(item.value).length > 0) {
+        unresolvedPlaceholderCount += 1;
+        if (unresolvedPlaceholderKeys.length < 25) unresolvedPlaceholderKeys.push(label);
+      }
+      if (hasUnbalancedRichTextTags(item.value)) {
+        unbalancedMarkupCount += 1;
+        if (unbalancedMarkupKeys.length < 25) unbalancedMarkupKeys.push(label);
+      }
+      if (isInvisibleOnlyText(item.value)) {
+        invisibleOnlyCount += 1;
+        if (invisibleOnlyKeys.length < 25) invisibleOnlyKeys.push(label);
       }
     }
 
@@ -580,6 +616,12 @@ export function verifyLocresRoundTrip(
       mismatchedValues,
       replacementCharCount,
       replacementCharKeys,
+      unresolvedPlaceholderCount,
+      unresolvedPlaceholderKeys,
+      unbalancedMarkupCount,
+      unbalancedMarkupKeys,
+      invisibleOnlyCount,
+      invisibleOnlyKeys,
       error: ok
         ? undefined
         : missingKeys.length > 0
@@ -607,11 +649,20 @@ export function verifyLocresRoundTrip(
  * Uses a culture's original game .locres as the structural source: preserves all original
  * namespaces, keys, sourceStringHash values, and unrelated entries while overlaying matching
  * translations by exact (namespace, key) identity (never merging distinct keys with same text).
+ * Also reports unmatched translation keys so non-locres/dropped entries are never hidden silently.
  */
 export function mergeTranslationsIntoSourceLocres(
   sourceBytes: Uint8Array,
   translations: LocresEntry[],
-): { entries: LocresEntry[]; matchedCount: number; preservedOriginalCount: number; sourceVersion: number } {
+): {
+  entries: LocresEntry[];
+  matchedCount: number;
+  preservedOriginalCount: number;
+  sourceVersion: number;
+  unmatchedCount: number;
+  unmatchedKeys: string[];
+  skippedInvisibleCount: number;
+} {
   const sourceFile = parseLocres(sourceBytes);
   const trById = new Map<string, LocresEntry>();
   for (const t of translations) {
@@ -623,21 +674,30 @@ export function mergeTranslationsIntoSourceLocres(
     }
   }
 
+  const matchedIds = new Set<string>();
   let matchedCount = 0;
   let preservedOriginalCount = 0;
+  let skippedInvisibleCount = 0;
   const merged: LocresEntry[] = sourceFile.entries.map((orig) => {
     const ns = orig.namespace ?? '';
     const id = `${ns}\u0000${orig.key}`;
     const tr = trById.get(id);
-    if (tr && tr.value.trim().length > 0 && tr.value !== orig.value) {
-      matchedCount += 1;
-      return {
-        namespace: ns,
-        key: orig.key,
-        sourceStringHash: orig.sourceStringHash || tr.sourceStringHash || 0,
-        sourceText: orig.sourceText ?? tr.sourceText ?? orig.value,
-        value: tr.value,
-      };
+    if (tr) {
+      matchedIds.add(id);
+      if (isInvisibleOnlyText(tr.value)) {
+        if (tr.value.length > 0 && !isInvisibleOnlyText(orig.value)) {
+          skippedInvisibleCount += 1;
+        }
+      } else if (tr.value !== orig.value) {
+        matchedCount += 1;
+        return {
+          namespace: ns,
+          key: orig.key,
+          sourceStringHash: orig.sourceStringHash || tr.sourceStringHash || 0,
+          sourceText: orig.sourceText ?? tr.sourceText ?? orig.value,
+          value: tr.value,
+        };
+      }
     }
     preservedOriginalCount += 1;
     return {
@@ -649,10 +709,25 @@ export function mergeTranslationsIntoSourceLocres(
     };
   });
 
+  const unmatchedKeys: string[] = [];
+  let unmatchedCount = 0;
+  for (const [id, tr] of trById.entries()) {
+    if (matchedIds.has(id)) continue;
+    if (isInvisibleOnlyText(tr.value)) continue;
+    if (tr.sourceText !== undefined && tr.value === tr.sourceText) continue;
+    unmatchedCount += 1;
+    if (unmatchedKeys.length < 25) {
+      unmatchedKeys.push(`${tr.namespace}::${tr.key}`);
+    }
+  }
+
   return {
     entries: merged,
     matchedCount,
     preservedOriginalCount,
     sourceVersion: sourceFile.version,
+    unmatchedCount,
+    unmatchedKeys,
+    skippedInvisibleCount,
   };
 }

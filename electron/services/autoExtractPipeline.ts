@@ -32,7 +32,7 @@ import {
 import type { ResourceFingerprint } from '../../src/shared/types.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
-  /(localization|stringtable|datatable|dialogue|subtit|locres|locmeta|\/fonts\/|st_|dt_|loc_|ui_text)/i;
+  /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|st_|dt_|loc_|ui_text)/i;
 
 export interface ArchiveTargetSelectionResult {
   selected: string[];

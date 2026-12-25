@@ -316,6 +316,46 @@ export interface DetectedLocalizationTarget {
   entries: TranslationEntry[];
 }
 
+export interface PartitionedBuildEntries {
+  locresEntries: TranslationEntry[];
+  uassetEntries: TranslationEntry[];
+  subtitleFileEntries: TranslationEntry[];
+}
+
+/**
+ * Splits entries by their true Unreal packaging destination so DataTable/StringTable/UAsset
+ * rows (e.g. DT_AudioLines.uasset) and standalone .srt/.vtt subtitles are never silently dumped
+ * into Game.locres where their keys do not exist.
+ */
+export function partitionEntriesByBuildTarget(entries: TranslationEntry[]): PartitionedBuildEntries {
+  const locresEntries: TranslationEntry[] = [];
+  const uassetEntries: TranslationEntry[] = [];
+  const subtitleFileEntries: TranslationEntry[] = [];
+
+  for (const entry of entries) {
+    const clean = (entry.filePath || '').replace(/\\/g, '/').toLowerCase();
+    if (
+      entry.assetType === 'data_table' ||
+      entry.assetType === 'string_table' ||
+      entry.assetType === 'uasset' ||
+      clean.endsWith('.uasset') ||
+      clean.endsWith('.uexp')
+    ) {
+      uassetEntries.push(entry);
+    } else if (
+      entry.assetType === 'subtitle' ||
+      clean.endsWith('.srt') ||
+      clean.endsWith('.vtt')
+    ) {
+      subtitleFileEntries.push(entry);
+    } else {
+      locresEntries.push(entry);
+    }
+  }
+
+  return { locresEntries, uassetEntries, subtitleFileEntries };
+}
+
 /**
  * Extracts real Unreal Engine localization target roots, target names, cultures, and filenames
  * directly from extracted .locres entry file paths so builds mirror the original game layout.
@@ -325,9 +365,10 @@ export function detectLocalizationTargetsFromEntries(
   fallbackProjectRoot = 'Game',
   fallbackCulture = 'en',
 ): DetectedLocalizationTarget[] {
+  const { locresEntries } = partitionEntriesByBuildTarget(entries);
   const groups = new Map<string, DetectedLocalizationTarget>();
 
-  for (const entry of entries) {
+  for (const entry of locresEntries) {
     const clean = (entry.filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
     const lower = clean.toLowerCase();
     const isLocres = entry.assetType === 'locres' || lower.endsWith('.locres');
@@ -404,7 +445,7 @@ export function detectLocalizationTargetsFromEntries(
     }
   }
 
-  if (groups.size === 0 && entries.length > 0) {
+  if (groups.size === 0 && locresEntries.length > 0) {
     return [
       {
         projectRoot: fallbackProjectRoot,
@@ -412,7 +453,7 @@ export function detectLocalizationTargetsFromEntries(
         sourceCulture: fallbackCulture,
         fileName: 'Game.locres',
         isEngineResource: false,
-        entries,
+        entries: locresEntries,
       },
     ];
   }
@@ -894,6 +935,30 @@ export function diagnoseFontRendering(params: {
   if (compositeUnmappedWarnings.length > 0) {
     warningsKa.push(`${compositeUnmappedWarnings.length} CompositeFont კონტეინერში ქვე-ფონტები ჯერ კიდევ ჩაუნაცვლებელია.`);
     warningsEn.push(...compositeUnmappedWarnings);
+  }
+
+  const unreplacedSubtitleFonts = unreplacedFonts.filter((f) =>
+    (f.referencedCategories ?? []).some((c) => c === 'subtitle' || c === 'dialogue'),
+  );
+  if (unreplacedSubtitleFonts.length > 0) {
+    const subNames = unreplacedSubtitleFonts.slice(0, 4).map((f) => f.name).join(', ');
+    warningsKa.push(
+      `სუბტიტრების/დიალოგის ${unreplacedSubtitleFonts.length} ფონტი (${subNames}${unreplacedSubtitleFonts.length > 4 ? '…' : ''}) ჯერ კიდევ ჩაუნაცვლებელია — ქართული სუბტიტრები შეიძლება ცარიელი, X ან □ სიმბოლოებით გამოჩნდეს.`,
+    );
+    warningsEn.push(
+      `${unreplacedSubtitleFonts.length} subtitle/dialogue font(s) (${subNames}${unreplacedSubtitleFonts.length > 4 ? '…' : ''}) still lack Georgian replacements — subtitles may render blank, as X symbols, or as missing-glyph boxes.`,
+    );
+  }
+
+  const variableUserFonts = usedUserFonts.filter((u) => Boolean(u.inspection?.metrics?.isVariableFont));
+  if (variableUserFonts.length > 0) {
+    const vNames = variableUserFonts.map((u) => u.name).join(', ');
+    warningsKa.push(
+      `მინიჭებული ცვლადი ფონტი (fvar: ${vNames}) Unreal Engine-ში შეიძლება არასტაბილურად აისახოს — რეკომენდებულია სტატიკური TTF/OTF წონა.`,
+    );
+    warningsEn.push(
+      `Assigned variable font(s) (${vNames}) contain an fvar table; static TTF/OTF weights are recommended for reliable Unreal Engine subtitle/UI rendering.`,
+    );
   }
 
   // Evaluate 8-stage font integration pipeline honestly

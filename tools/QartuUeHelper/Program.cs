@@ -207,7 +207,15 @@ internal static class Program
 
         if (prop is TextPropertyData textProp)
         {
-            string? val = textProp.CultureInvariantString?.Value ?? textProp.Value?.Value;
+            if (textProp.HistoryType == TextHistoryType.StringTableEntry)
+            {
+                return;
+            }
+            string? val = textProp.CultureInvariantString?.Value;
+            if (string.IsNullOrEmpty(val) && textProp.HistoryType == TextHistoryType.None)
+            {
+                val = textProp.Value?.Value;
+            }
             AddIfValid(ns, nextKey, val, assetClass, relPath, results, dedupe);
             return;
         }
@@ -366,7 +374,9 @@ internal static class Program
 
     private static int UpdateProperties(
         PropertyData prop,
+        string ns,
         string pathPrefix,
+        Dictionary<string, string> byNamespaceKey,
         Dictionary<string, string> byKey,
         Dictionary<string, string> bySource
     )
@@ -377,17 +387,27 @@ internal static class Program
 
         if (prop is TextPropertyData textProp)
         {
-            string? src = textProp.CultureInvariantString?.Value ?? textProp.Value?.Value;
-            if (TryResolveReplacement(nextKey, src, byKey, bySource, out string? replacement) && replacement is not null)
+            if (textProp.HistoryType == TextHistoryType.StringTableEntry)
             {
-                if (textProp.CultureInvariantString != null)
+                return updated;
+            }
+            string? src = textProp.CultureInvariantString?.Value;
+            if (string.IsNullOrEmpty(src) && textProp.HistoryType == TextHistoryType.None)
+            {
+                src = textProp.Value?.Value;
+            }
+            if (TryResolveReplacement(ns, nextKey, src, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
+            {
+                if (textProp.HistoryType == TextHistoryType.Base)
                 {
+                    // Never overwrite textProp.Value on Base history — in UAssetAPI Value is the FText lookup key!
+                    // Updating CultureInvariantString supplies the Georgian source/fallback text while preserving lookup identity.
                     textProp.CultureInvariantString = FString.FromString(replacement);
                     updated++;
                 }
-                else if (textProp.Value != null)
+                else if (textProp.CultureInvariantString != null || textProp.HistoryType == TextHistoryType.None)
                 {
-                    textProp.Value = FString.FromString(replacement);
+                    textProp.CultureInvariantString = FString.FromString(replacement);
                     updated++;
                 }
             }
@@ -397,7 +417,7 @@ internal static class Program
         if (prop is StrPropertyData strProp)
         {
             string? src = strProp.Value?.Value;
-            if (TryResolveReplacement(nextKey, src, byKey, bySource, out string? replacement) && replacement is not null)
+            if (TryResolveReplacement(ns, nextKey, src, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
             {
                 strProp.Value = FString.FromString(replacement);
                 updated++;
@@ -409,7 +429,7 @@ internal static class Program
         {
             foreach (var child in structProp.Value)
             {
-                updated += UpdateProperties(child, nextKey, byKey, bySource);
+                updated += UpdateProperties(child, ns, nextKey, byNamespaceKey, byKey, bySource);
             }
             return updated;
         }
@@ -418,7 +438,7 @@ internal static class Program
         {
             for (int i = 0; i < arrProp.Value.Length; i++)
             {
-                updated += UpdateProperties(arrProp.Value[i], $"{nextKey}[{i}]", byKey, bySource);
+                updated += UpdateProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", byNamespaceKey, byKey, bySource);
             }
         }
 
@@ -426,16 +446,27 @@ internal static class Program
     }
 
     private static bool TryResolveReplacement(
+        string ns,
         string key,
         string? source,
+        Dictionary<string, string> byNamespaceKey,
         Dictionary<string, string> byKey,
         Dictionary<string, string> bySource,
         out string? replacement
     )
     {
-        if (!string.IsNullOrWhiteSpace(key) && byKey.TryGetValue(key, out replacement) && !string.IsNullOrWhiteSpace(replacement))
+        string normalizedNs = string.IsNullOrWhiteSpace(ns) ? "Default" : ns.Trim();
+        if (!string.IsNullOrWhiteSpace(key))
         {
-            return true;
+            string composite = $"{normalizedNs}\0{key.Trim()}";
+            if (byNamespaceKey.TryGetValue(composite, out replacement) && !string.IsNullOrWhiteSpace(replacement))
+            {
+                return true;
+            }
+            if (byKey.TryGetValue(key.Trim(), out replacement) && !string.IsNullOrWhiteSpace(replacement))
+            {
+                return true;
+            }
         }
         if (!string.IsNullOrWhiteSpace(source) && bySource.TryGetValue(source.Trim(), out replacement) && !string.IsNullOrWhiteSpace(replacement))
         {
@@ -460,29 +491,38 @@ internal static class Program
         }
 
         var updates = JsonSerializer.Deserialize<List<TranslationUpdateDto>>(File.ReadAllText(translationsPath), JsonOpts) ?? new();
+        var byNamespaceKey = new Dictionary<string, string>(StringComparer.Ordinal);
         var byKey = new Dictionary<string, string>(StringComparer.Ordinal);
         var bySource = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in updates)
         {
             if (string.IsNullOrWhiteSpace(item.TranslatedText)) continue;
-            if (!string.IsNullOrWhiteSpace(item.Key)) byKey[item.Key.Trim()] = item.TranslatedText;
+            string ns = string.IsNullOrWhiteSpace(item.Namespace) ? "Default" : item.Namespace.Trim();
+            if (!string.IsNullOrWhiteSpace(item.Key))
+            {
+                string trimmedKey = item.Key.Trim();
+                byNamespaceKey[$"{ns}\0{trimmedKey}"] = item.TranslatedText;
+                byKey[trimmedKey] = item.TranslatedText;
+            }
             if (!string.IsNullOrWhiteSpace(item.SourceText)) bySource[item.SourceText.Trim()] = item.TranslatedText;
         }
 
         var (asset, _, err) = TryLoadUAsset(uassetPath);
         if (asset is null) return WriteError(err ?? "Unable to load .uasset");
 
+        string fileNs = Path.GetFileNameWithoutExtension(uassetPath);
         int updatedCount = 0;
         foreach (var export in asset.Exports)
         {
             if (export is StringTableExport st && st.Table != null)
             {
+                string tableNs = st.Table.TableNamespace?.Value ?? fileNs;
                 var keys = st.Table.Keys.ToList();
                 foreach (var k in keys)
                 {
                     string keyStr = k?.Value ?? k?.ToString() ?? string.Empty;
                     string srcStr = st.Table[k!]?.Value ?? st.Table[k!]?.ToString() ?? string.Empty;
-                    if (TryResolveReplacement(keyStr, srcStr, byKey, bySource, out string? replacement) && replacement is not null)
+                    if (TryResolveReplacement(tableNs, keyStr, srcStr, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
                     {
                         st.Table[k!] = FString.FromString(replacement);
                         updatedCount++;
@@ -497,7 +537,7 @@ internal static class Program
                     if (row.Value is null) continue;
                     foreach (var col in row.Value)
                     {
-                        updatedCount += UpdateProperties(col, rowKey, byKey, bySource);
+                        updatedCount += UpdateProperties(col, fileNs, rowKey, byNamespaceKey, byKey, bySource);
                     }
                 }
             }
@@ -506,7 +546,7 @@ internal static class Program
                 string exportPrefix = norm.ObjectName?.ToString() ?? string.Empty;
                 foreach (var prop in norm.Data)
                 {
-                    updatedCount += UpdateProperties(prop, exportPrefix, byKey, bySource);
+                    updatedCount += UpdateProperties(prop, fileNs, exportPrefix, byNamespaceKey, byKey, bySource);
                 }
             }
         }
@@ -515,11 +555,20 @@ internal static class Program
         if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
         asset.Write(outputPath);
 
+        var (reloaded, _, reloadErr) = TryLoadUAsset(outputPath);
+        if (reloaded is null)
+        {
+            return WriteError($"Post-import .uasset validation failed: {reloadErr}");
+        }
+
+        string companionUexp = Path.ChangeExtension(outputPath, ".uexp");
         return WriteJson(new
         {
             ok = true,
             updatedCount,
             outputPath,
+            validated = true,
+            hasCompanionUexp = File.Exists(companionUexp),
         });
     }
 
@@ -540,6 +589,14 @@ internal static class Program
                 || p.Contains("/font/")
                 || p.Contains("stringtable")
                 || p.Contains("st_")
+                || p.Contains("datatable")
+                || p.Contains("dt_")
+                || p.Contains("dialogue")
+                || p.Contains("voiceline")
+                || p.Contains("voice_line")
+                || p.Contains("audioline")
+                || p.Contains("audio_line")
+                || p.Contains("subtit")
                 || p.Contains("fontface");
         }
         return false;
@@ -1629,22 +1686,9 @@ internal static class Program
                 return WriteError("CompositeFont UAsset delegates glyphs to FontFace sub-assets and has no direct SFNT/ufont payload to replace.");
             }
 
-            // Otherwise write validated .uasset copy and re-parse to confirm intact export table
-            asset.Write(outputPath);
-            var (reloaded, _, reloadErr) = TryLoadUAsset(outputPath);
-            if (reloaded is null || reloaded.Exports.Count == 0)
-            {
-                return WriteError($"Post-rebuild .uasset re-parse validation failed: {reloadErr}");
-            }
-
-            return WriteJson(new
-            {
-                ok = true,
-                method = "uasset_fontface_rebuild",
-                validated = true,
-                outputPath,
-                sizeBytes = new FileInfo(outputPath).Length,
-            });
+            // Never write back an unmodified FontFace .uasset and report fake validated success —
+            // embedded inline FontFace SFNT payloads without a companion .ufont cannot yet be rewritten in place.
+            return WriteError("Embedded FontFace .uasset has no companion .ufont file and cannot yet be rewritten with replacement SFNT bytes in place. Replace the companion .ufont or standalone .ttf/.otf font asset instead.");
         }
 
         return WriteError($"Unsupported font container extension for rebuild: {Path.GetExtension(originalPath)}");

@@ -527,7 +527,7 @@ export async function scanAndExtractProjectFonts(params: {
         }
       }
     }
-    for (const arch of archiveFiles.slice(0, 6)) {
+    for (const arch of archiveFiles.slice(0, 32)) {
       try {
         const listed = await listArchiveEntries(
           arch,
