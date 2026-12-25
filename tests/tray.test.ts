@@ -46,24 +46,29 @@ test('minimizeToTray defaults to true and intentional Exit always quits', () => 
 });
 
 test('resolveTrayIconCandidates prioritizes packaged resources/icon.ico and dev build/icon.ico', () => {
+  const pkgRoot = path.resolve(path.sep, 'Program Files', 'QartuGame');
   const pkgCandidates = resolveTrayIconCandidates({
     isPackaged: true,
-    resourcesPath: path.join(path.sep, 'Program Files', 'QartuGame', 'resources'),
-    appPath: path.join(path.sep, 'Program Files', 'QartuGame', 'resources', 'app.asar'),
-    moduleDir: path.join(path.sep, 'Program Files', 'QartuGame', 'resources', 'app.asar', 'dist-electron', 'electron', 'services'),
-    cwd: path.join(path.sep, 'Program Files', 'QartuGame'),
+    resourcesPath: path.join(pkgRoot, 'resources'),
+    appPath: path.join(pkgRoot, 'resources', 'app.asar'),
+    moduleDir: path.join(pkgRoot, 'resources', 'app.asar', 'dist-electron', 'electron', 'services'),
+    cwd: pkgRoot,
   });
-  assert.equal(pkgCandidates[0], path.join(path.sep, 'Program Files', 'QartuGame', 'resources', 'icon.ico'));
+  assert.equal(pkgCandidates[0], path.join(pkgRoot, 'resources', 'icon.ico'));
   for (const c of pkgCandidates) {
     assert.ok(path.isAbsolute(c), `Expected absolute path, got: ${c}`);
   }
 
+  const devRoot = path.resolve(path.sep, 'workspace');
   const devCandidates = resolveTrayIconCandidates({
     isPackaged: false,
-    moduleDir: path.join(path.sep, 'workspace', 'dist-electron', 'electron', 'services'),
-    cwd: path.join(path.sep, 'workspace'),
+    moduleDir: path.join(devRoot, 'dist-electron', 'electron', 'services'),
+    cwd: devRoot,
   });
-  assert.equal(devCandidates[0], path.join(path.sep, 'workspace', 'build', 'icon.ico'));
+  assert.equal(devCandidates[0], path.join(devRoot, 'build', 'icon.ico'));
+  for (const c of devCandidates) {
+    assert.ok(path.isAbsolute(c), `Expected absolute path, got: ${c}`);
+  }
 });
 
 test('build/icon.ico is a valid multi-resolution Windows ICO asset', () => {
