@@ -106,7 +106,9 @@ internal static class Program
                 "extract-font" => RunExtractFont(args.Skip(1).ToArray()),
                 "inspect-fonts" => RunInspectFonts(args.Skip(1).ToArray()),
                 "scan-archive-fonts" => RunScanArchiveFonts(args.Skip(1).ToArray()),
+                "extract-archive-font-assets" => RunExtractArchiveFontAssets(args.Skip(1).ToArray()),
                 "rebuild-font" => RunRebuildFont(args.Skip(1).ToArray()),
+                "rebuild-composite-font" => RunRebuildCompositeFont(args.Skip(1).ToArray()),
                 _ => WriteError($"Unknown command: {command}"),
             };
         }
@@ -820,7 +822,12 @@ internal static class Program
             || lowerPath.Contains("wbp_")
             || lowerPath.Contains("w_")
             || lowerPath.Contains("subtitle")
+            || lowerPath.Contains("defaultsubtitlewidget")
+            || lowerPath.Contains("subtitleassetuserdata")
+            || lowerPath.Contains("caption")
             || lowerPath.Contains("dialogue")
+            || lowerPath.Contains("dialoguewave")
+            || lowerPath.Contains("soundwave")
             || lowerPath.Contains("setting")
             || lowerPath.Contains("option")
             || lowerPath.Contains("pause")
@@ -835,6 +842,49 @@ internal static class Program
             || lowerPath.Contains("control")
             || lowerPath.Contains("audio")
             || lowerPath.Contains("graphics");
+    }
+
+    private static bool ContainsAssetTokenBoundary(string haystack, string token)
+    {
+        if (string.IsNullOrEmpty(haystack) || string.IsNullOrEmpty(token) || token.Length < 3) return false;
+        int start = 0;
+        while (start <= haystack.Length - token.Length)
+        {
+            int idx = haystack.IndexOf(token, start, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            bool leftOk = idx == 0 || !IsIdentChar(haystack[idx - 1]);
+            int endIdx = idx + token.Length;
+            bool rightOk = endIdx >= haystack.Length || !IsIdentChar(haystack[endIdx]);
+            if (leftOk && rightOk) return true;
+            start = idx + 1;
+        }
+        return false;
+    }
+
+    private static bool IsIdentChar(char c)
+    {
+        return char.IsLetterOrDigit(c) || c == '_';
+    }
+
+    private static string NormalizeVirtualPackagePath(string path)
+    {
+        string p = (path ?? string.Empty).Trim().Replace('\\', '/').TrimStart('/');
+        string[] exts = { ".uasset", ".uexp", ".ubulk", ".ufont", ".ttf", ".otf" };
+        foreach (string ext in exts)
+        {
+            if (p.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+            {
+                p = p[..^ext.Length];
+                break;
+            }
+        }
+        int dotIdx = p.LastIndexOf('.');
+        int slashIdx = p.LastIndexOf('/');
+        if (dotIdx > slashIdx && slashIdx >= 0)
+        {
+            p = p[..dotIdx];
+        }
+        return p.ToLowerInvariant();
     }
 
     private static void InspectUFontProperties(
@@ -989,12 +1039,38 @@ internal static class Program
             }
         }
 
-        if (hasFontAtlasTexture && !matchedClasses.Any(c => c.Contains("FontFace", StringComparison.OrdinalIgnoreCase)))
+        bool hasOfflineBitmapProps = false;
+        foreach (var export in asset.Exports)
         {
-            // Check whether FontCacheType=Offline was flagged or no FontFace companion exists
-            if (isOfflineAtlas || matchedClasses.Contains("Font"))
+            if (export is NormalExport norm && norm.Data != null)
             {
-                isOfflineAtlas = isOfflineAtlas || (hasFontAtlasTexture && !importDeps.Any(d => d.Contains("FontFace", StringComparison.OrdinalIgnoreCase)));
+                foreach (var prop in norm.Data)
+                {
+                    string pn = prop.Name?.ToString() ?? string.Empty;
+                    if (string.Equals(pn, "Characters", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(pn, "Textures", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasOfflineBitmapProps = true;
+                    }
+                }
+            }
+        }
+
+        // Never falsely mark a FontFace or runtime CompositeFont as an offline bitmap atlas
+        // solely because a Texture2D in the same package contains "font" or "atlas" in its name.
+        bool hasFontFaceOrComposite = matchedClasses.Any(c =>
+            c.Contains("FontFace", StringComparison.OrdinalIgnoreCase)
+            || c.Contains("CompositeFont", StringComparison.OrdinalIgnoreCase));
+        if (hasFontFaceOrComposite)
+        {
+            isOfflineAtlas = false;
+        }
+        else if (!isOfflineAtlas && hasFontAtlasTexture && matchedClasses.Contains("Font") && hasOfflineBitmapProps)
+        {
+            bool hasFaceImport = importDeps.Any(d => d.Contains("FontFace", StringComparison.OrdinalIgnoreCase));
+            if (!hasFaceImport)
+            {
+                isOfflineAtlas = true;
             }
         }
 
@@ -1477,64 +1553,129 @@ internal static class Program
                     }
                 }
 
-                // Lightweight pass over UI/HUD/Subtitle/Widget .uasset headers (string scan for font asset names)
-                var assetNames = fontAssets.Values.Select(f => f.AssetName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (assetNames.Count > 0)
+                // Package-path-aware + identifier-boundary pass over UI/HUD/Subtitle/Dialogue .uasset headers
+                // Prevents naive substring collisions (e.g. "Roboto" matching "RobotoBold").
+                var fontCandidates = fontAssets.Values
+                    .Select(f => new
+                    {
+                        f.AssetName,
+                        NormPkg = NormalizeVirtualPackagePath(f.Path),
+                    })
+                    .GroupBy(x => x.NormPkg, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.First())
+                    .ToList();
+
+                var pkgRefMap = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+                if (fontCandidates.Count > 0)
                 {
                     int uiScanned = 0;
                     foreach (var kv in provider.Files)
                     {
-                        if (uiScanned >= 5000) break;
+                        if (uiScanned >= 6000) break;
                         string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
                         string lower = vPath.ToLowerInvariant();
                         if (!lower.EndsWith(".uasset")) continue;
-                        bool isUiWidget = IsUiWidgetCandidatePath(lower);
-                        if (!isUiWidget) continue;
+                        if (!IsUiWidgetCandidatePath(lower)) continue;
                         uiScanned++;
 
                         byte[]? bytes = kv.Value.SafeRead();
-                        if (bytes is null || bytes.Length == 0 || bytes.Length > 2 * 1024 * 1024) continue;
+                        if (bytes is null || bytes.Length == 0 || bytes.Length > 3 * 1024 * 1024) continue;
                         string ascii = Encoding.Latin1.GetString(bytes);
-                        foreach (string fname in assetNames)
+
+                        foreach (var cand in fontCandidates)
                         {
-                            if (fname.Length >= 3 && ascii.Contains(fname, StringComparison.OrdinalIgnoreCase))
+                            // Match either full/partial package path (minus Content/Game prefix) or strict token boundary
+                            string shortPkg = cand.NormPkg;
+                            int contentIdx = shortPkg.IndexOf("/content/", StringComparison.OrdinalIgnoreCase);
+                            if (contentIdx >= 0) shortPkg = shortPkg[(contentIdx + 9)..];
+                            bool matched = (shortPkg.Length >= 5 && ascii.Contains(shortPkg, StringComparison.OrdinalIgnoreCase))
+                                || ContainsAssetTokenBoundary(ascii, cand.AssetName);
+
+                            if (!matched) continue;
+
+                            if (!pkgRefMap.TryGetValue(cand.NormPkg, out var pkgList))
                             {
-                                if (!referenceMap.TryGetValue(fname, out var list))
-                                {
-                                    list = new List<string>();
-                                    referenceMap[fname] = list;
-                                }
-                                if (list.Count < 15 && !list.Contains(vPath, StringComparer.OrdinalIgnoreCase))
-                                {
-                                    list.Add(vPath);
-                                }
+                                pkgList = new List<string>();
+                                pkgRefMap[cand.NormPkg] = pkgList;
+                            }
+                            if (pkgList.Count < 25 && !pkgList.Contains(vPath, StringComparer.OrdinalIgnoreCase))
+                            {
+                                pkgList.Add(vPath);
+                            }
+
+                            if (!referenceMap.TryGetValue(cand.AssetName, out var nameList))
+                            {
+                                nameList = new List<string>();
+                                referenceMap[cand.AssetName] = nameList;
+                            }
+                            if (nameList.Count < 25 && !nameList.Contains(vPath, StringComparer.OrdinalIgnoreCase))
+                            {
+                                nameList.Add(vPath);
                             }
                         }
                     }
                 }
 
                 // Propagate UI widget references from CompositeFont UFont assets down to their referenced FontFace sub-faces
+                // Prefer exact package-path lookup, fall back to bare name only when unambiguous.
+                var assetsByBaseName = fontAssets.Values
+                    .GroupBy(f => f.AssetName, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
                 foreach (var dto in fontAssets.Values)
                 {
                     if (dto.CompositeSubFaces.Length == 0) continue;
-                    if (!referenceMap.TryGetValue(dto.AssetName, out var parentRefs) || parentRefs.Count == 0) continue;
+                    string parentNorm = NormalizeVirtualPackagePath(dto.Path);
+                    if (!pkgRefMap.TryGetValue(parentNorm, out var parentRefs) || parentRefs.Count == 0)
+                    {
+                        if (!referenceMap.TryGetValue(dto.AssetName, out parentRefs) || parentRefs.Count == 0) continue;
+                    }
                     foreach (string sub in dto.CompositeSubFaces)
                     {
                         string cleanSub = sub.Contains(':') ? sub[(sub.IndexOf(':') + 1)..] : sub;
-                        string baseSub = Path.GetFileNameWithoutExtension(cleanSub.Trim());
-                        if (baseSub.Length < 3) continue;
-                        if (!referenceMap.TryGetValue(baseSub, out var subRefs))
+                        string trimmed = cleanSub.Trim();
+                        string subNorm = NormalizeVirtualPackagePath(trimmed);
+                        string? resolvedNorm = null;
+
+                        if (pkgRefMap.ContainsKey(subNorm) || fontAssets.Keys.Any(k => string.Equals(NormalizeVirtualPackagePath(k), subNorm, StringComparison.OrdinalIgnoreCase)))
                         {
-                            subRefs = new List<string>();
-                            referenceMap[baseSub] = subRefs;
+                            resolvedNorm = subNorm;
                         }
-                        foreach (string pr in parentRefs)
+                        else
                         {
-                            if (subRefs.Count < 15 && !subRefs.Contains(pr, StringComparer.OrdinalIgnoreCase))
+                            string baseSub = Path.GetFileNameWithoutExtension(trimmed);
+                            if (baseSub.Length >= 3 && assetsByBaseName.TryGetValue(baseSub, out var matches) && matches.Count == 1)
                             {
-                                subRefs.Add(pr);
+                                resolvedNorm = NormalizeVirtualPackagePath(matches[0].Path);
                             }
                         }
+
+                        if (resolvedNorm != null)
+                        {
+                            if (!pkgRefMap.TryGetValue(resolvedNorm, out var subRefs))
+                            {
+                                subRefs = new List<string>();
+                                pkgRefMap[resolvedNorm] = subRefs;
+                            }
+                            foreach (string pr in parentRefs)
+                            {
+                                if (subRefs.Count < 25 && !subRefs.Contains(pr, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    subRefs.Add(pr);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Store exact package-path refs back into referenceMap keyed by full virtual path too
+                foreach (var kv in fontAssets)
+                {
+                    string norm = NormalizeVirtualPackagePath(kv.Key);
+                    if (pkgRefMap.TryGetValue(norm, out var exactRefs) && exactRefs.Count > 0)
+                    {
+                        referenceMap[kv.Key] = exactRefs;
                     }
                 }
 
@@ -1550,7 +1691,11 @@ internal static class Program
                         continue;
                     }
                     var dto = kv.Value;
-                    if (referenceMap.TryGetValue(dto.AssetName, out var refs) && refs.Count > 0)
+                    if (referenceMap.TryGetValue(kv.Key, out var exactRefs) && exactRefs.Count > 0)
+                    {
+                        dto = dto with { ReferencedByAssets = exactRefs.ToArray() };
+                    }
+                    else if (referenceMap.TryGetValue(dto.AssetName, out var refs) && refs.Count > 0)
                     {
                         dto = dto with { ReferencedByAssets = refs.ToArray() };
                     }
@@ -1706,12 +1851,227 @@ internal static class Program
                 return WriteError("CompositeFont UAsset delegates glyphs to FontFace sub-assets and has no direct SFNT/ufont payload to replace.");
             }
 
-            // Never write back an unmodified FontFace .uasset and report fake validated success —
-            // embedded inline FontFace SFNT payloads without a companion .ufont cannot yet be rewritten in place.
-            return WriteError("Embedded FontFace .uasset has no companion .ufont file and cannot yet be rewritten with replacement SFNT bytes in place. Replace the companion .ufont or standalone .ttf/.otf font asset instead.");
+            // Attempt safe inline SFNT payload replacement when replacement bytes fit inside the existing embedded slot.
+            // Never corrupt table offsets and never report fake validated success.
+            string[] inlineCandidates =
+            {
+                originalPath,
+                Path.Combine(Path.GetDirectoryName(originalPath) ?? ".", Path.GetFileNameWithoutExtension(originalPath) + ".uexp"),
+                Path.Combine(Path.GetDirectoryName(originalPath) ?? ".", Path.GetFileNameWithoutExtension(originalPath) + ".ubulk"),
+            };
+
+            foreach (string candPath in inlineCandidates)
+            {
+                if (!File.Exists(candPath)) continue;
+                byte[] origBuf = File.ReadAllBytes(candPath);
+                int sfntOffset = FindSfntHeaderOffset(origBuf);
+                if (sfntOffset < 0) continue;
+
+                int origSfntLen = ComputeSfntPayloadLength(origBuf, sfntOffset);
+                if (origSfntLen <= 0) continue;
+
+                if (repBytes.Length <= origSfntLen)
+                {
+                    byte[] patched = new byte[origBuf.Length];
+                    Buffer.BlockCopy(origBuf, 0, patched, 0, origBuf.Length);
+                    // Zero the original SFNT slot before writing replacement bytes so trailing bytes stay deterministic
+                    Array.Clear(patched, sfntOffset, origSfntLen);
+                    Buffer.BlockCopy(repBytes, 0, patched, sfntOffset, repBytes.Length);
+
+                    string outSibling = string.Equals(candPath, originalPath, StringComparison.OrdinalIgnoreCase)
+                        ? outputPath
+                        : Path.Combine(
+                            Path.GetDirectoryName(outputPath) ?? ".",
+                            Path.GetFileNameWithoutExtension(outputPath) + Path.GetExtension(candPath)
+                        );
+                    File.WriteAllBytes(outSibling, patched);
+
+                    // Copy companion .uasset/.uexp/.ubulk siblings alongside output when patching a sibling file
+                    if (!string.Equals(candPath, originalPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (File.Exists(originalPath) && !string.Equals(originalPath, outputPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            File.Copy(originalPath, outputPath, overwrite: true);
+                        }
+                    }
+
+                    // Validate post-write SFNT slice
+                    byte[] verifyBuf = File.ReadAllBytes(outSibling);
+                    int verifyOffset = FindSfntHeaderOffset(verifyBuf);
+                    if (verifyOffset < 0)
+                    {
+                        return WriteError("Post-write validation failed: SFNT header missing in patched inline asset.");
+                    }
+                    int verifyLen = ComputeSfntPayloadLength(verifyBuf, verifyOffset);
+                    if (verifyLen <= 0 || verifyOffset + verifyLen > verifyBuf.Length)
+                    {
+                        return WriteError("Post-write validation failed: patched SFNT length is invalid.");
+                    }
+                    byte[] verifySlice = new byte[verifyLen];
+                    Buffer.BlockCopy(verifyBuf, verifyOffset, verifySlice, 0, verifyLen);
+                    if (!HasValidSfntPayload(verifySlice))
+                    {
+                        return WriteError("Post-write validation failed: patched inline SFNT payload has invalid cmap/tables.");
+                    }
+
+                    return WriteJson(new
+                    {
+                        ok = true,
+                        method = "uasset_inline_sfnt_replace",
+                        validated = true,
+                        outputPath = outSibling,
+                        sizeBytes = patched.LongLength,
+                        originalSlotBytes = origSfntLen,
+                        replacementBytes = repBytes.Length,
+                    });
+                }
+
+                return WriteError($"Embedded FontFace inline SFNT payload ({origSfntLen} bytes) is smaller than replacement font ({repBytes.Length} bytes) in {Path.GetFileName(candPath)}. Use a subsetted/smaller Georgian TTF or replace the companion .ufont / CompositeFont sub-asset.");
+            }
+
+            return WriteError("Embedded FontFace .uasset has no companion .ufont and no detectable inline SFNT payload. Cannot safely rewrite without original font bulk data.");
         }
 
         return WriteError($"Unsupported font container extension for rebuild: {Path.GetExtension(originalPath)}");
+    }
+
+    private static int RunExtractArchiveFontAssets(string[] args)
+    {
+        if (args.Length < 3)
+        {
+            return WriteError("Usage: extract-archive-font-assets <gameOrPaksDir> <outputDir> <virtualPath1> [virtualPath2...] [--aes <hex>]");
+        }
+
+        string sourceDir = Path.GetFullPath(args[0]);
+        string outputDir = Path.GetFullPath(args[1]);
+        string? aesHex = null;
+        var targets = new List<string>();
+
+        for (int i = 2; i < args.Length; i++)
+        {
+            if (args[i] == "--aes" && i + 1 < args.Length)
+            {
+                aesHex = args[++i];
+            }
+            else if (!string.IsNullOrWhiteSpace(args[i]))
+            {
+                targets.Add(NormalizeVirtualPackagePath(args[i]));
+            }
+        }
+
+        if (!Directory.Exists(sourceDir)) return WriteError($"Source directory not found: {sourceDir}");
+        if (targets.Count == 0) return WriteError("No target font asset paths specified.");
+
+        var provider = MountProvider(sourceDir, aesHex);
+        if (provider is null) return WriteError("Failed to mount Unreal Engine archives (.pak/.utoc).");
+
+        var targetSet = new HashSet<string>(targets, StringComparer.OrdinalIgnoreCase);
+        var extractedFiles = new List<string>();
+        var allowedExts = new[] { ".uasset", ".uexp", ".ubulk", ".ufont", ".ttf", ".otf" };
+
+        Directory.CreateDirectory(outputDir);
+        using (provider)
+        {
+            foreach (var kv in provider.Files)
+            {
+                string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
+                string ext = Path.GetExtension(vPath);
+                if (!allowedExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase))) continue;
+
+                string norm = NormalizeVirtualPackagePath(vPath);
+                if (!targetSet.Contains(norm)) continue;
+
+                byte[]? bytes = kv.Value.SafeRead();
+                if (bytes is null || bytes.Length == 0) continue;
+
+                string dest = Path.Combine(outputDir, vPath.Replace('/', Path.DirectorySeparatorChar));
+                string? destParent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
+                File.WriteAllBytes(dest, bytes);
+                extractedFiles.Add(dest);
+            }
+        }
+
+        return WriteJson(new
+        {
+            ok = true,
+            extractedCount = extractedFiles.Count,
+            files = extractedFiles,
+        });
+    }
+
+    private static int RunRebuildCompositeFont(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            return WriteError("Usage: rebuild-composite-font <compositeUassetPath> <outputUassetPath> [--subface <targetPath>]");
+        }
+        string originalPath = Path.GetFullPath(args[0]);
+        string outputPath = Path.GetFullPath(args[1]);
+        if (!File.Exists(originalPath)) return WriteError($"CompositeFont .uasset not found: {originalPath}");
+
+        var (asset, ver, err) = TryLoadUAsset(originalPath);
+        if (asset is null)
+        {
+            return WriteError($"Cannot inspect CompositeFont .uasset via UAssetAPI: {err}");
+        }
+
+        bool isOfflineAtlas = false;
+        var subFaces = new List<string>();
+        var hints = new List<string>();
+        var objectRefs = new List<string>();
+        foreach (var export in asset.Exports)
+        {
+            if (export is NormalExport norm && norm.Data != null)
+            {
+                foreach (var prop in norm.Data)
+                {
+                    InspectUFontProperties(asset, prop, ref isOfflineAtlas, subFaces, hints, objectRefs);
+                }
+            }
+        }
+
+        if (isOfflineAtlas)
+        {
+            return WriteError("Target UFont is an Offline bitmap atlas, not a runtime CompositeFont.");
+        }
+
+        string? outDir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+
+        // Return exact discovered sub-faces so QartuGame rebuilds each referenced FontFace/.ufont sub-asset
+        // directly instead of blindly rewriting cooked composite structs that may crash UE.
+        return WriteJson(new
+        {
+            ok = true,
+            method = "composite_subface_rebuild",
+            validated = false,
+            ueVersion = ver?.ToString(),
+            subFaces = subFaces.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            objectRefs = objectRefs.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            note = "CompositeFont delegates glyphs to its referenced FontFace/.ufont sub-assets; rebuild those sub-assets directly.",
+        });
+    }
+
+    private static int ComputeSfntPayloadLength(byte[] buf, int offset)
+    {
+        if (offset < 0 || offset + 12 > buf.Length) return -1;
+        int numTables = (buf[offset + 4] << 8) | buf[offset + 5];
+        if (numTables < 4 || numTables > 64) return -1;
+        int dirEnd = offset + 12 + numTables * 16;
+        if (dirEnd > buf.Length) return -1;
+
+        long maxEnd = 12 + numTables * 16;
+        for (int t = 0; t < numTables; t++)
+        {
+            int entry = offset + 12 + t * 16;
+            uint tblOff = ((uint)buf[entry + 8] << 24) | ((uint)buf[entry + 9] << 16) | ((uint)buf[entry + 10] << 8) | buf[entry + 11];
+            uint tblLen = ((uint)buf[entry + 12] << 24) | ((uint)buf[entry + 13] << 16) | ((uint)buf[entry + 14] << 8) | buf[entry + 15];
+            long end = (long)tblOff + tblLen;
+            if (end > maxEnd) maxEnd = end;
+        }
+        if (maxEnd <= 0 || offset + maxEnd > buf.Length) return -1;
+        return (int)maxEnd;
     }
 
     private static int FindSfntHeaderOffset(byte[] buf)

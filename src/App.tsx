@@ -1345,15 +1345,33 @@ export default function App() {
     });
   };
 
-  const handleSaveFontAssignments = async (assignments: Record<string, string | null>) => {
+  const handleSaveFontAssignments = async (
+    assignments: Record<string, string | null>,
+    noReplacementNeededOverrides?: Record<string, boolean>,
+  ) => {
     if (!activeProject) return;
+    const allIds = Array.from(
+      new Set([...Object.keys(assignments), ...Object.keys(noReplacementNeededOverrides ?? {})]),
+    );
+    if (allIds.length === 0) return;
+
     if (isDesktop && window.qartuAPI?.fontsSaveAssignments) {
       const updatedProjectFonts = await window.qartuAPI.fontsSaveAssignments({
         projectId: activeProject.id,
-        assignments: Object.entries(assignments).map(([gameFontId, replacementFontId]) => ({
-          gameFontId,
-          replacementFontId,
-        })),
+        assignments: allIds.map((gameFontId) => {
+          const item: {
+            gameFontId: string;
+            replacementFontId?: string | null;
+            noReplacementNeeded?: boolean | null;
+          } = { gameFontId };
+          if (Object.prototype.hasOwnProperty.call(assignments, gameFontId)) {
+            item.replacementFontId = assignments[gameFontId];
+          }
+          if (noReplacementNeededOverrides && Object.prototype.hasOwnProperty.call(noReplacementNeededOverrides, gameFontId)) {
+            item.noReplacementNeeded = noReplacementNeededOverrides[gameFontId];
+          }
+          return item;
+        }),
       });
       setFonts((prev) => [...prev.filter((f) => f.projectId !== activeProject.id), ...updatedProjectFonts]);
       return;
@@ -1362,21 +1380,37 @@ export default function App() {
     setFonts((prev) =>
       prev.map((f) => {
         if (f.projectId !== activeProject.id) return f;
-        if (!Object.prototype.hasOwnProperty.call(assignments, f.id)) return f;
-        const repId = assignments[f.id] ?? undefined;
-        const wf = computeFontWorkflowStatus(f, repId, { isSaved: Boolean(repId), rebuildValidated: false });
-        return {
+        const hasRep = Object.prototype.hasOwnProperty.call(assignments, f.id);
+        const hasNoRep = Boolean(
+          noReplacementNeededOverrides && Object.prototype.hasOwnProperty.call(noReplacementNeededOverrides, f.id),
+        );
+        if (!hasRep && !hasNoRep) return f;
+        const repId = hasRep ? (assignments[f.id] ?? undefined) : f.replacementFontId;
+        const noRep = hasNoRep
+          ? Boolean(noReplacementNeededOverrides![f.id])
+          : repId
+            ? false
+            : f.noReplacementNeeded;
+        const next: GameFontAsset = {
           ...f,
           replacementFontId: repId,
-          status: repId
-            ? ('assigned' as const)
-            : f.hasGeorgianGlyphs
-              ? ('validated' as const)
-              : computeFontCompatibility(f) === 'unsupported'
-                ? ('unsupported' as const)
-                : ('needs_replacement' as const),
+          noReplacementNeeded: noRep,
+          rebuildValidated: repId === f.replacementFontId ? f.rebuildValidated : false,
+          lastBuildStatus: repId === f.replacementFontId ? f.lastBuildStatus : 'none',
+          lastBuildError: repId === f.replacementFontId ? f.lastBuildError : undefined,
+        };
+        const wf = computeFontWorkflowStatus(next, repId, { isSaved: Boolean(repId), rebuildValidated: false });
+        return {
+          ...next,
+          status:
+            wf === 'unsupported_structure' || wf === 'offline_atlas'
+              ? ('unsupported' as const)
+              : repId
+                ? ('assigned' as const)
+                : next.hasGeorgianGlyphs || noRep
+                  ? ('validated' as const)
+                  : ('needs_replacement' as const),
           workflowStatus: wf,
-          rebuildValidated: false,
         };
       }),
     );

@@ -36,7 +36,10 @@ interface ResourcesViewProps {
   onToolsChange: (tools: ToolRegistryEntry[]) => void;
   onNavigate: (section: NavSection) => void;
   onImportedFromArchive: (payload: ArchiveImportPayload) => void;
-  onSaveFontAssignments: (assignments: Record<string, string | null>) => Promise<void> | void;
+  onSaveFontAssignments: (
+    assignments: Record<string, string | null>,
+    noReplacementNeededOverrides?: Record<string, boolean>,
+  ) => Promise<void> | void;
   onScanGameFonts?: (projectId: string) => Promise<void> | void;
   onImportUserFonts: (
     files?: File[],

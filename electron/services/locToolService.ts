@@ -106,10 +106,13 @@ export async function runUeHelper(params: {
     | 'extract-font'
     | 'inspect-fonts'
     | 'scan-archive-fonts'
-    | 'rebuild-font';
+    | 'extract-archive-font-assets'
+    | 'rebuild-font'
+    | 'rebuild-composite-font';
   inputPath: string;
   outputPath?: string;
   extraJsonPath?: string;
+  extraArgs?: string[];
   aesKey?: string;
 }): Promise<ToolRunResult> {
   const exePath = getInstalledToolExecutable(params.toolsDir, 'uehelper');
@@ -173,11 +176,26 @@ export async function runUeHelper(params: {
         args.push('--extract-dir', path.resolve(params.outputPath));
       }
       break;
+    case 'extract-archive-font-assets':
+      if (!params.outputPath || !params.extraArgs?.length) {
+        return { ok: false, stdout: '', stderr: '', error: 'Missing output directory or virtual asset paths.' };
+      }
+      args = ['extract-archive-font-assets', input, path.resolve(params.outputPath), ...params.extraArgs];
+      if (params.aesKey?.trim()) {
+        args.push('--aes', params.aesKey.trim());
+      }
+      break;
     case 'rebuild-font':
       if (!params.extraJsonPath || !params.outputPath) {
         return { ok: false, stdout: '', stderr: '', error: 'Missing replacement font path or output path.' };
       }
       args = ['rebuild-font', input, path.resolve(params.extraJsonPath), path.resolve(params.outputPath)];
+      break;
+    case 'rebuild-composite-font':
+      if (!params.outputPath) {
+        return { ok: false, stdout: '', stderr: '', error: 'Missing output path for composite font inspection.' };
+      }
+      args = ['rebuild-composite-font', input, path.resolve(params.outputPath)];
       break;
     default:
       return { ok: false, stdout: '', stderr: '', error: `Unsupported QartuUeHelper mode: ${String(params.mode)}` };

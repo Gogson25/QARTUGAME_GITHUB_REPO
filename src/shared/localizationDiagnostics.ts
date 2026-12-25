@@ -165,11 +165,15 @@ export function computeFontCompatibility(font: GameFontAsset): GameFontCompatibi
   if (font.isOfflineAtlas || font.storageKind === 'offline_atlas') {
     return 'unsupported';
   }
+  if (font.status === 'unsupported' && font.extractionState === 'unsupported') {
+    return 'unsupported';
+  }
   if (font.storageKind === 'ufont_container' || font.format === 'ufont') {
-    if (font.extractionState === 'unsupported') return 'manual_inspection';
-    return font.extractionState === 'failed' || font.extractionState === 'partial' || font.status === 'unsupported'
-      ? 'manual_inspection'
-      : 'full';
+    // Valid .ufont containers are directly replaceable with validated SFNT bytes
+    // even if a preview binary wasn't extracted during a fast scan.
+    if (font.extractionState === 'unsupported' || font.extractionState === 'failed') return 'manual_inspection';
+    if (font.status === 'unsupported') return 'manual_inspection';
+    return 'full';
   }
   if (font.status === 'unsupported' || font.extractionState === 'unsupported') {
     return 'unsupported';
@@ -177,11 +181,18 @@ export function computeFontCompatibility(font: GameFontAsset): GameFontCompatibi
   if (font.format === 'ttf' || font.format === 'otf' || font.storageKind === 'standalone_sfnt') {
     return 'full';
   }
-  if (font.format === 'composite' || font.storageKind === 'composite_font') {
-    return 'partial';
+  if (font.format === 'composite' || font.storageKind === 'composite_font' || font.unrealClass === 'CompositeFont') {
+    // Assignable when sub-faces exist or package path can be rebuilt/routed
+    if ((font.compositeSubFaces?.length ?? 0) > 0 || font.internalPath.trim().length > 0) {
+      return 'partial';
+    }
+    return 'manual_inspection';
   }
-  if (font.format === 'uasset' || font.storageKind === 'embedded_fontface') {
-    return font.extractedPreviewPath ? 'full' : 'partial';
+  if (font.format === 'uasset' || font.storageKind === 'embedded_fontface' || font.unrealClass === 'FontFace') {
+    if (font.hasInlineSfnt || font.extractedPreviewPath || (font.companions?.length ?? 0) > 0) {
+      return 'full';
+    }
+    return 'partial';
   }
   return font.compatibilityStatus ?? 'manual_inspection';
 }
@@ -191,12 +202,28 @@ export function computeFontWorkflowStatus(
   replacementFontId?: string,
   options?: { isSaved?: boolean; rebuildValidated?: boolean },
 ): GameFontWorkflowStatus {
+  if (font.isStale) return 'stale';
+  if (font.lastBuildStatus === 'failed' && replacementFontId === font.replacementFontId) {
+    return 'failed';
+  }
+  if (font.noReplacementNeeded && !replacementFontId) {
+    return 'no_replacement_needed';
+  }
+  if (font.isOfflineAtlas || font.storageKind === 'offline_atlas') {
+    return 'offline_atlas';
+  }
   const compat = computeFontCompatibility(font);
   if (compat === 'unsupported') return 'unsupported_structure';
   if (compat === 'manual_inspection') return 'manual_inspection';
 
   if (replacementFontId) {
-    if (options?.rebuildValidated || font.rebuildValidated || options?.isSaved) {
+    if (options?.rebuildValidated || font.rebuildValidated || font.lastBuildStatus === 'validated') {
+      return 'ready_for_build';
+    }
+    if (font.lastBuildStatus === 'skipped' && replacementFontId === font.replacementFontId) {
+      return 'rebuild_required';
+    }
+    if (options?.isSaved) {
       return 'ready_for_build';
     }
     return 'replacement_assigned';
@@ -204,6 +231,10 @@ export function computeFontWorkflowStatus(
 
   if (font.hasGeorgianGlyphs && font.georgianCoveragePct >= 95) {
     return 'georgian_supported';
+  }
+
+  if (font.format === 'composite' || font.storageKind === 'composite_font' || font.unrealClass === 'CompositeFont') {
+    return 'composite_font';
   }
 
   if (!font.usedInGame && font.assetCategory === 'engine' && !font.referencedByAssets?.length) {
@@ -223,51 +254,101 @@ export function applyBulkFontIntegration(
   replacementFontId: string,
   mode: IntegrationApplyMode,
   selectedGameFontId?: string,
-): { updated: GameFontAsset[]; appliedCount: number; skippedUnsupported: string[] } {
+): {
+  updated: GameFontAsset[];
+  appliedCount: number;
+  skippedUnsupported: string[];
+  skippedReasons: Array<{ fontId: string; fontName: string; reason: string }>;
+} {
   const skippedUnsupported: string[] = [];
+  const skippedReasons: Array<{ fontId: string; fontName: string; reason: string }> = [];
   let appliedCount = 0;
 
   const updated = gameFonts.map((font) => {
     const compat = computeFontCompatibility(font);
     const replaceable = compat === 'full' || compat === 'partial';
 
-    let shouldApply = false;
     if (mode === 'selected') {
-      shouldApply = font.id === selectedGameFontId;
-    } else if (mode === 'needs_georgian') {
-      shouldApply = replaceable && !font.hasGeorgianGlyphs;
-    } else if (mode === 'all_compatible') {
-      shouldApply = replaceable && (!font.hasGeorgianGlyphs || !font.replacementFontId);
-    } else if (mode === 'force_all_compatible') {
-      shouldApply = replaceable;
+      if (font.id !== selectedGameFontId) return font;
+      if (!replaceable) {
+        skippedUnsupported.push(font.name);
+        skippedReasons.push({
+          fontId: font.id,
+          fontName: font.name,
+          reason: font.isOfflineAtlas || font.storageKind === 'offline_atlas' ? 'offline_atlas' : compat,
+        });
+        return font;
+      }
+      appliedCount += 1;
+      return {
+        ...font,
+        replacementFontId,
+        noReplacementNeeded: false,
+        status: 'assigned' as const,
+        workflowStatus: 'replacement_assigned' as const,
+        rebuildValidated: false,
+        lastBuildStatus: 'none' as const,
+        lastBuildError: undefined,
+      };
     }
 
-    if (!shouldApply) {
-      if (
-        (mode === 'selected' && font.id === selectedGameFontId && !replaceable) ||
-        (mode !== 'selected' && !replaceable && !font.hasGeorgianGlyphs)
-      ) {
-        skippedUnsupported.push(font.name);
-      }
+    if (font.isStale) {
+      skippedReasons.push({ fontId: font.id, fontName: font.name, reason: 'stale' });
+      return font;
+    }
+
+    if (font.noReplacementNeeded && mode !== 'force_all_compatible') {
+      skippedReasons.push({ fontId: font.id, fontName: font.name, reason: 'no_replacement_needed' });
       return font;
     }
 
     if (!replaceable) {
-      skippedUnsupported.push(font.name);
+      if (!font.hasGeorgianGlyphs) {
+        skippedUnsupported.push(font.name);
+      }
+      skippedReasons.push({
+        fontId: font.id,
+        fontName: font.name,
+        reason: font.isOfflineAtlas || font.storageKind === 'offline_atlas' ? 'offline_atlas' : compat,
+      });
       return font;
+    }
+
+    if (mode === 'needs_georgian') {
+      if (font.hasGeorgianGlyphs && font.georgianCoveragePct >= 95) {
+        skippedReasons.push({ fontId: font.id, fontName: font.name, reason: 'already_georgian' });
+        return font;
+      }
+      // Preserve existing custom user assignments!
+      if (font.replacementFontId) {
+        skippedReasons.push({ fontId: font.id, fontName: font.name, reason: 'already_assigned' });
+        return font;
+      }
+    } else if (mode === 'all_compatible') {
+      if (font.hasGeorgianGlyphs && font.georgianCoveragePct >= 95 && font.replacementFontId) {
+        skippedReasons.push({ fontId: font.id, fontName: font.name, reason: 'already_assigned' });
+        return font;
+      }
+      if (font.replacementFontId) {
+        skippedReasons.push({ fontId: font.id, fontName: font.name, reason: 'already_assigned' });
+        return font;
+      }
     }
 
     appliedCount += 1;
     return {
       ...font,
       replacementFontId,
+      noReplacementNeeded: false,
       status: 'assigned' as const,
       workflowStatus: 'replacement_assigned' as const,
       rebuildValidated: false,
+      lastBuildStatus: 'none' as const,
+      lastBuildError: undefined,
     };
   });
 
-  return { updated, appliedCount, skippedUnsupported };
+  return { updated, appliedCount, skippedUnsupported, skippedReasons };
 }
 
 export function computeFontCoveragePct(
@@ -1240,6 +1321,18 @@ export function diagnoseFontRendering(params: {
     status = 'partial';
   }
 
+  const buildTotals = {
+    discovered: fonts.length,
+    alreadyGeorgian: fonts.filter((f) => f.hasGeorgianGlyphs && f.georgianCoveragePct >= 95).length,
+    assigned: replacedFonts.length,
+    rebuilt: (params.replacements ?? []).filter((r) => r.rebuiltMethod !== 'skipped_unsupported' && r.status !== 'failed').length,
+    validated: validatedRebuiltCount,
+    manualInspection: fonts.filter((f) => computeFontCompatibility(f) === 'manual_inspection').length,
+    noReplacementNeeded: fonts.filter((f) => Boolean(f.noReplacementNeeded)).length,
+    skipped: (params.replacements ?? []).filter((r) => r.rebuiltMethod === 'skipped_unsupported' || r.status === 'skipped').length,
+    failed: (params.replacements ?? []).filter((r) => r.status === 'failed').length,
+  };
+
   return {
     status,
     totalGameFonts,
@@ -1257,6 +1350,7 @@ export function diagnoseFontRendering(params: {
     compositeUnmappedWarnings,
     inGameVerified: Boolean(params.inGameVerified),
     fontVerificationStages,
+    buildTotals,
     warningsKa,
     warningsEn,
   };

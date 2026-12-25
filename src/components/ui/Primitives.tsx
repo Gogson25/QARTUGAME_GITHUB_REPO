@@ -114,11 +114,15 @@ interface SearchInputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   onClear?: () => void;
 }
 
-export function SearchInput({ value, onClear, className = '', ...rest }: SearchInputProps) {
+export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(function SearchInput(
+  { value, onClear, className = '', ...rest },
+  ref,
+) {
   return (
     <div className={`relative ${className}`}>
       <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--qg-text-muted)]" />
       <input
+        ref={ref}
         value={value}
         {...rest}
         className="h-8 w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] pl-8 pr-8 text-xs text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)] focus:border-[var(--qg-accent)] focus:outline-none"
@@ -135,7 +139,7 @@ export function SearchInput({ value, onClear, className = '', ...rest }: SearchI
       )}
     </div>
   );
-}
+});
 
 export function Input({ className = '', ...rest }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (

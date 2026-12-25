@@ -10,10 +10,12 @@ import {
   GripVertical,
   Info,
   Layers,
+  MapPin,
   Pencil,
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldAlert,
   Trash2,
   Type,
   Upload,
@@ -51,7 +53,16 @@ import {
   diagnoseFontRendering,
   isFontReplaceable,
 } from '../shared/localizationDiagnostics';
+import {
+  buildFontReferenceGraph,
+  diagnoseFontInventory,
+  isFontComposite,
+  isFontEmbedded,
+  isFontOfflineAtlas,
+} from '../shared/fontDiagnostics';
 import { readBrowserFontBinary, registerFontFaceFromBytes } from '../shared/browserFontStore';
+import { FontDiagnosticsModal } from '../components/FontDiagnosticsModal';
+import { FontPickerModal } from '../components/FontPickerModal';
 
 export interface FontsViewProps {
   lang: InterfaceLang;
@@ -60,7 +71,10 @@ export interface FontsViewProps {
   fonts: GameFontAsset[];
   userFonts: UserFontItem[];
   entries: TranslationEntry[];
-  onSaveFontAssignments: (assignments: Record<string, string | null>) => Promise<void> | void;
+  onSaveFontAssignments: (
+    assignments: Record<string, string | null>,
+    noReplacementNeededOverrides?: Record<string, boolean>,
+  ) => Promise<void> | void;
   onScanGameFonts?: (projectId: string) => Promise<void> | void;
   onImportUserFonts: (
     files?: File[],
@@ -74,7 +88,17 @@ const DEFAULT_SPECIMEN = 'ქართული ტექსტი • Georgian 
 const PARAGRAPH_SPECIMEN =
   'თამაშის მენიუ და დიალოგები ქართულ ენაზე: „ახალი თავგადასავალი იწყება აქ — დააჭირეთ Enter გასაგრძელებლად (100% / 2,450 XP).“ ᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰ';
 
-type GameFilter = 'all' | 'game' | 'engine' | 'needs_georgian' | 'assigned' | 'unsupported';
+type GameFilter =
+  | 'all'
+  | 'game'
+  | 'engine'
+  | 'needs_georgian'
+  | 'assigned'
+  | 'composite'
+  | 'embedded'
+  | 'offline'
+  | 'unsupported'
+  | 'validated';
 type UserFilter = 'all' | 'full_georgian' | 'partial';
 
 function workflowLabel(status: GameFontWorkflowStatus, isKa: boolean): string {
@@ -87,6 +111,16 @@ function workflowLabel(status: GameFontWorkflowStatus, isKa: boolean): string {
       return isKa ? 'აქვს ქართული' : 'Georgian Supported';
     case 'needs_georgian':
       return isKa ? 'საჭიროებს ქართულს' : 'Needs Georgian';
+    case 'rebuild_required':
+      return isKa ? 'საჭიროა ხელახალი აგება' : 'Rebuild Required';
+    case 'composite_font':
+      return isKa ? 'Composite ფონტი' : 'Composite Font';
+    case 'offline_atlas':
+      return isKa ? 'Offline ატლასი' : 'Offline Atlas';
+    case 'stale':
+      return isKa ? 'მოძველებული' : 'Stale';
+    case 'failed':
+      return isKa ? 'შეცდომა ბილდში' : 'Build Failed';
     case 'unsupported_structure':
       return isKa ? 'ავტო-ჩანაცვლება შეუძლებელია' : 'Unsupported Structure';
     case 'manual_inspection':
@@ -102,13 +136,18 @@ function workflowTextClass(status: GameFontWorkflowStatus): string {
     case 'georgian_supported':
       return 'text-emerald-400';
     case 'replacement_assigned':
+    case 'composite_font':
       return 'text-[var(--qg-accent-soft)]';
     case 'needs_georgian':
     case 'manual_inspection':
+    case 'rebuild_required':
       return 'text-amber-400';
     case 'unsupported_structure':
+    case 'offline_atlas':
+    case 'failed':
       return 'text-red-400';
     case 'no_replacement_needed':
+    case 'stale':
       return 'text-[var(--qg-text-muted)]';
   }
 }
@@ -151,6 +190,7 @@ export function FontsView({
 }: FontsViewProps) {
   const isKa = lang === 'ka';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const gameSearchRef = useRef<HTMLInputElement | null>(null);
 
   // Selection & Filters
   const [selectedGameFontId, setSelectedGameFontId] = useState<string>(fonts[0]?.id ?? '');
@@ -160,10 +200,15 @@ export function FontsView({
   const [userSearch, setUserSearch] = useState('');
   const [userFilter, setUserFilter] = useState<UserFilter>('all');
 
-  // Staged overrides (gameFontId -> replacementFontId | null) vs committed props.fonts
+  // Staged overrides (gameFontId -> replacementFontId | null) and noReplacementNeeded toggles
   const [stagedOverrides, setStagedOverrides] = useState<Record<string, string | null>>({});
+  const [stagedNoRepOverrides, setStagedNoRepOverrides] = useState<Record<string, boolean>>({});
   const [integrationMode, setIntegrationMode] = useState<IntegrationApplyMode>('needs_georgian');
   const [confirmForceModal, setConfirmForceModal] = useState(false);
+  const [confirmClearAllModal, setConfirmClearAllModal] = useState(false);
+  const [pickerTargetFont, setPickerTargetFont] = useState<GameFontAsset | null>(null);
+  const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
+  const [diagnosticsInitialTab, setDiagnosticsInitialTab] = useState<'issues' | 'screens' | 'subtitle'>('issues');
 
   // Live Preview Controls
   const [specimenText, setSpecimenText] = useState(DEFAULT_SPECIMEN);
@@ -203,42 +248,59 @@ export function FontsView({
   // Reset staged overrides cleanly when switching projects
   useEffect(() => {
     setStagedOverrides({});
+    setStagedNoRepOverrides({});
     setBannerMsg(null);
   }, [project?.id]);
 
   // Effective list combining committed fonts + staged overrides
   const effectiveFonts = useMemo<GameFontAsset[]>(() => {
     return fonts.map((f) => {
-      if (Object.prototype.hasOwnProperty.call(stagedOverrides, f.id)) {
-        const repId = stagedOverrides[f.id] ?? undefined;
-        const wf = computeFontWorkflowStatus(f, repId, { isSaved: false, rebuildValidated: false });
-        return {
+      const hasRepOverride = Object.prototype.hasOwnProperty.call(stagedOverrides, f.id);
+      const hasNoRepOverride = Object.prototype.hasOwnProperty.call(stagedNoRepOverrides, f.id);
+      if (hasRepOverride || hasNoRepOverride) {
+        const repId = hasRepOverride ? (stagedOverrides[f.id] ?? undefined) : f.replacementFontId;
+        const noRep = hasNoRepOverride ? stagedNoRepOverrides[f.id] : repId ? false : f.noReplacementNeeded;
+        const nextBase: GameFontAsset = {
           ...f,
           replacementFontId: repId,
-          status: repId ? 'assigned' : f.hasGeorgianGlyphs ? 'validated' : computeFontCompatibility(f) === 'unsupported' ? 'unsupported' : 'needs_replacement',
-          workflowStatus: wf,
+          noReplacementNeeded: noRep,
           rebuildValidated: repId === f.replacementFontId ? f.rebuildValidated : false,
+        };
+        const wf = computeFontWorkflowStatus(nextBase, repId, { isSaved: false, rebuildValidated: false });
+        return {
+          ...nextBase,
+          status: repId
+            ? 'assigned'
+            : f.hasGeorgianGlyphs || noRep
+              ? 'validated'
+              : computeFontCompatibility(f) === 'unsupported'
+                ? 'unsupported'
+                : 'needs_replacement',
+          workflowStatus: wf,
         };
       }
       const wf = computeFontWorkflowStatus(f, f.replacementFontId, {
         isSaved: Boolean(f.replacementFontId),
         rebuildValidated: f.rebuildValidated,
       });
-      return { ...f, workflowStatus: f.workflowStatus ?? wf };
+      return { ...f, workflowStatus: wf };
     });
-  }, [fonts, stagedOverrides]);
+  }, [fonts, stagedOverrides, stagedNoRepOverrides]);
 
   const pendingChangesCount = useMemo(() => {
     let count = 0;
     for (const f of fonts) {
+      let changed = false;
       if (Object.prototype.hasOwnProperty.call(stagedOverrides, f.id)) {
-        const nextVal = stagedOverrides[f.id] ?? null;
-        const origVal = f.replacementFontId ?? null;
-        if (nextVal !== origVal) count++;
+        if ((stagedOverrides[f.id] ?? null) !== (f.replacementFontId ?? null)) changed = true;
       }
+      if (Object.prototype.hasOwnProperty.call(stagedNoRepOverrides, f.id)) {
+        if (Boolean(stagedNoRepOverrides[f.id]) !== Boolean(f.noReplacementNeeded)) changed = true;
+      }
+      if (changed) count++;
     }
     return count;
-  }, [fonts, stagedOverrides]);
+  }, [fonts, stagedOverrides, stagedNoRepOverrides]);
 
   // Register Chromium FontFace for extracted game font previews + imported user fonts
   useEffect(() => {
@@ -328,6 +390,16 @@ export function FontsView({
     return compareFontMetrics(selectedGameFont?.inspection, activeReplacementForSelected?.inspection);
   }, [selectedGameFont, activeReplacementForSelected]);
 
+  const referenceGraph = useMemo(
+    () => buildFontReferenceGraph(effectiveFonts, userFonts),
+    [effectiveFonts, userFonts],
+  );
+
+  const diagnosticsReport = useMemo(
+    () => diagnoseFontInventory({ fonts: effectiveFonts, userFonts, entries }),
+    [effectiveFonts, userFonts, entries],
+  );
+
   const filteredGameFonts = useMemo(() => {
     const q = gameSearch.trim().toLowerCase();
     return effectiveFonts.filter((f) => {
@@ -338,9 +410,15 @@ export function FontsView({
       const wf = computeFontWorkflowStatus(f, f.replacementFontId);
       if (gameFilter === 'game') return (f.assetCategory ?? 'game') === 'game';
       if (gameFilter === 'engine') return f.assetCategory === 'engine';
-      if (gameFilter === 'needs_georgian') return !f.hasGeorgianGlyphs && computeFontCompatibility(f) !== 'unsupported';
+      if (gameFilter === 'needs_georgian') {
+        return !f.hasGeorgianGlyphs && !f.replacementFontId && !f.noReplacementNeeded && computeFontCompatibility(f) !== 'unsupported';
+      }
       if (gameFilter === 'assigned') return Boolean(f.replacementFontId);
-      if (gameFilter === 'unsupported') return wf === 'unsupported_structure' || wf === 'manual_inspection';
+      if (gameFilter === 'composite') return isFontComposite(f);
+      if (gameFilter === 'embedded') return isFontEmbedded(f);
+      if (gameFilter === 'offline') return isFontOfflineAtlas(f);
+      if (gameFilter === 'unsupported') return wf === 'unsupported_structure' || wf === 'manual_inspection' || wf === 'offline_atlas';
+      if (gameFilter === 'validated') return Boolean(f.rebuildValidated || f.lastBuildStatus === 'validated' || wf === 'georgian_supported');
       return true;
     });
   }, [effectiveFonts, gameSearch, gameFilter]);
@@ -359,16 +437,26 @@ export function FontsView({
   }, [userFonts, userSearch, userFilter]);
 
   const stats = useMemo(() => {
-    const total = effectiveFonts.length;
-    const gameOwned = effectiveFonts.filter((f) => (f.assetCategory ?? 'game') === 'game').length;
-    const needsGeo = effectiveFonts.filter((f) => !f.hasGeorgianGlyphs && isFontReplaceable(f)).length;
-    const assigned = effectiveFonts.filter((f) => Boolean(f.replacementFontId)).length;
-    const unsupported = effectiveFonts.filter((f) => computeFontCompatibility(f) === 'unsupported').length;
-    return { total, gameOwned, needsGeo, assigned, unsupported };
-  }, [effectiveFonts]);
+    const bd = diagnosticsReport.breakdown;
+    return {
+      total: bd.total,
+      gameOwned: bd.gameFonts,
+      needsGeo: bd.needsGeorgian,
+      assigned: bd.assigned,
+      unsupported: bd.offlineAtlas + bd.manualInspection,
+    };
+  }, [diagnosticsReport.breakdown]);
+
+  const unassignedNeedingGeorgianCount = useMemo(
+    () =>
+      effectiveFonts.filter(
+        (f) => !f.isStale && !f.noReplacementNeeded && !f.replacementFontId && !f.hasGeorgianGlyphs && isFontReplaceable(f),
+      ).length,
+    [effectiveFonts],
+  );
 
   const stageSingleAssignment = useCallback(
-    (gameFontId: string, replacementId: string | null) => {
+    (gameFontId: string, replacementId: string | null, autoAdvance = false) => {
       const target = fonts.find((f) => f.id === gameFontId);
       if (!target) return;
       if (replacementId !== null && !isFontReplaceable(target)) {
@@ -390,8 +478,50 @@ export function FontsView({
         }
         return next;
       });
+      if (replacementId !== null) {
+        setStagedNoRepOverrides((prev) => {
+          const next = { ...prev };
+          if (!target.noReplacementNeeded) {
+            delete next[gameFontId];
+          } else {
+            next[gameFontId] = false;
+          }
+          return next;
+        });
+        if (autoAdvance) {
+          const curIdx = effectiveFonts.findIndex((f) => f.id === gameFontId);
+          const nextFont =
+            effectiveFonts.slice(curIdx + 1).find((f) => !f.hasGeorgianGlyphs && !f.replacementFontId && !f.noReplacementNeeded && isFontReplaceable(f)) ??
+            effectiveFonts.find((f) => f.id !== gameFontId && !f.hasGeorgianGlyphs && !f.replacementFontId && !f.noReplacementNeeded && isFontReplaceable(f));
+          if (nextFont) setSelectedGameFontId(nextFont.id);
+        }
+      }
     },
-    [fonts, isKa],
+    [fonts, effectiveFonts, isKa],
+  );
+
+  const toggleNoReplacementNeeded = useCallback(
+    (gameFontId: string) => {
+      const orig = fonts.find((f) => f.id === gameFontId);
+      const eff = effectiveFonts.find((f) => f.id === gameFontId);
+      if (!orig || !eff) return;
+      const nextFlag = !eff.noReplacementNeeded;
+      setStagedNoRepOverrides((prev) => {
+        const next = { ...prev };
+        if (nextFlag === Boolean(orig.noReplacementNeeded)) delete next[gameFontId];
+        else next[gameFontId] = nextFlag;
+        return next;
+      });
+      if (nextFlag && eff.replacementFontId) {
+        setStagedOverrides((prev) => {
+          const next = { ...prev };
+          if (orig.replacementFontId === undefined) delete next[gameFontId];
+          else next[gameFontId] = null;
+          return next;
+        });
+      }
+    },
+    [fonts, effectiveFonts],
   );
 
   const runIntegration = (mode: IntegrationApplyMode) => {
@@ -419,14 +549,21 @@ export function FontsView({
       selectedGameFont?.id,
     );
 
+    const preservedCustomCount = res.skippedReasons.filter((s) => s.reason === 'already_assigned').length;
+    const skippedNoRepCount = res.skippedReasons.filter((s) => s.reason === 'no_replacement_needed').length;
+
     if (res.appliedCount === 0) {
+      const reasonParts: string[] = [];
+      if (preservedCustomCount > 0) reasonParts.push(isKa ? `${preservedCustomCount} უკვე მინიჭებული` : `${preservedCustomCount} custom assignment(s) preserved`);
+      if (skippedNoRepCount > 0) reasonParts.push(isKa ? `${skippedNoRepCount} „არ სჭირდება“` : `${skippedNoRepCount} marked No Replacement Needed`);
+      if (res.skippedUnsupported.length > 0) reasonParts.push(isKa ? `${res.skippedUnsupported.length} Offline/დაუჭერელი` : `${res.skippedUnsupported.length} unsupported/offline`);
       setBannerMsg({
         kind: 'warn',
         text:
-          res.skippedUnsupported.length > 0
+          reasonParts.length > 0
             ? isKa
-              ? `ჩანაცვლება არ შესრულდა — გამოტოვებულია დაუჭერელი/Offline ფონტები (${res.skippedUnsupported.join(', ')}).`
-              : `No fonts updated — skipped unsupported/offline font(s): ${res.skippedUnsupported.join(', ')}.`
+              ? `ჩანაცვლება არ დამატებულა (${reasonParts.join(', ')}).`
+              : `No new fonts assigned (${reasonParts.join(', ')}).`
             : isKa
               ? 'არჩეული რეჟიმისთვის შესაფერისი ფონტი არ მოიძებნა.'
               : 'No matching replaceable game fonts found for this integration mode.',
@@ -449,20 +586,44 @@ export function FontsView({
       return next;
     });
 
+    const notes: string[] = [];
+    if (preservedCustomCount > 0) notes.push(isKa ? `${preservedCustomCount} არსებული შენარჩუნდა` : `${preservedCustomCount} custom preserved`);
+    if (skippedNoRepCount > 0) notes.push(isKa ? `${skippedNoRepCount} „არ სჭირდება“ გამოტოვებულია` : `${skippedNoRepCount} skipped (no replacement needed)`);
+    if (res.skippedUnsupported.length > 0) notes.push(isKa ? `${res.skippedUnsupported.length} დაუჭერელი გამოტოვებულია` : `${res.skippedUnsupported.length} unsupported skipped`);
+
     setBannerMsg({
       kind: 'ok',
       text: isKa
-        ? `${targetUser.name} მომზადდა ${res.appliedCount} ფონტისთვის${res.skippedUnsupported.length > 0 ? ` (${res.skippedUnsupported.length} Offline/დაუჭერელი გამოტოვებულია)` : ''}. დააჭირეთ „Save Changes“ შენახვისთვის.`
-        : `Staged ${targetUser.name} across ${res.appliedCount} game font(s)${res.skippedUnsupported.length > 0 ? ` (${res.skippedUnsupported.length} unsupported skipped)` : ''}. Click Save Changes below to persist.`,
+        ? `${targetUser.name} მომზადდა ${res.appliedCount} ფონტისთვის${notes.length > 0 ? ` (${notes.join(' · ')})` : ''}. დააჭირეთ „ცვლილებების შენახვა“ (Ctrl+S).`
+        : `Staged ${targetUser.name} across ${res.appliedCount} game font(s)${notes.length > 0 ? ` (${notes.join(' · ')})` : ''}. Click Save Changes (Ctrl+S) to persist.`,
     });
   };
 
-  const handleSaveChanges = async () => {
+  const handleConfirmClearAllAssignments = () => {
+    setConfirmClearAllModal(false);
+    setStagedOverrides((prev) => {
+      const next = { ...prev };
+      for (const f of fonts) {
+        if (f.replacementFontId) next[f.id] = null;
+        else delete next[f.id];
+      }
+      return next;
+    });
+    setBannerMsg({
+      kind: 'warn',
+      text: isKa
+        ? 'ყველა მინიჭება მოინიშნა გასასუფთავებლად (ფონტების სია და My Fonts არ იშლება). დააჭირეთ „ცვლილებების შენახვა“.'
+        : 'All assignments staged to clear (inventory and My Fonts are preserved). Click Save Changes to persist.',
+    });
+  };
+
+  const handleSaveChanges = useCallback(async () => {
     if (pendingChangesCount === 0) return;
     setSaving(true);
     try {
-      await onSaveFontAssignments(stagedOverrides);
+      await onSaveFontAssignments(stagedOverrides, stagedNoRepOverrides);
       setStagedOverrides({});
+      setStagedNoRepOverrides({});
       setBannerMsg({
         kind: 'ok',
         text: isKa
@@ -477,15 +638,33 @@ export function FontsView({
     } finally {
       setSaving(false);
     }
-  };
+  }, [pendingChangesCount, onSaveFontAssignments, stagedOverrides, stagedNoRepOverrides, isKa]);
 
   const handleDiscardChanges = () => {
     setStagedOverrides({});
+    setStagedNoRepOverrides({});
     setBannerMsg({
       kind: 'warn',
       text: isKa ? 'შეუნახავი ცვლილებები გაუქმდა.' : 'Discarded pending font override changes.',
     });
   };
+
+  // Keyboard shortcuts: Ctrl+S (Save) & Ctrl+F (focus game font search)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (pendingChangesCount > 0) {
+          e.preventDefault();
+          void handleSaveChanges();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        gameSearchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingChangesCount, handleSaveChanges]);
 
   const handleScan = async () => {
     if (!project || !onScanGameFonts) return;
@@ -609,6 +788,32 @@ export function FontsView({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              leftIcon={<MapPin className="h-3.5 w-3.5" />}
+              onClick={() => {
+                setDiagnosticsInitialTab('screens');
+                setDiagnosticsModalOpen(true);
+              }}
+            >
+              {isKa ? 'ეკრანების რუკა' : 'Screen Map'}
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              leftIcon={<ShieldAlert className="h-3.5 w-3.5" />}
+              onClick={() => {
+                setDiagnosticsInitialTab('issues');
+                setDiagnosticsModalOpen(true);
+              }}
+            >
+              {isKa ? `დიაგნოსტიკა (${diagnosticsReport.errorCount + diagnosticsReport.warningCount})` : `Diagnostics (${diagnosticsReport.errorCount + diagnosticsReport.warningCount})`}
+            </Button>
+
             <Select
               value={integrationMode}
               onChange={(e) => setIntegrationMode(e.target.value as IntegrationApplyMode)}
@@ -618,7 +823,7 @@ export function FontsView({
                 {isKa ? 'მხოლოდ არჩეულ თამაშის ფონტზე' : 'Selected Game Font Only'}
               </option>
               <option value="needs_georgian">
-                {isKa ? 'ყველა ფონტზე, რომელსაც აკლია ქართული' : 'All Fonts Needing Georgian'}
+                {isKa ? `ყველა ${unassignedNeedingGeorgianCount} ფონტზე, რომელსაც აკლია ქართული` : `All ${unassignedNeedingGeorgianCount} Needing Georgian (preserve custom)`}
               </option>
               <option value="all_compatible">
                 {isKa ? 'ყველა თავსებად ჩანაცვლებად ფონტზე' : 'All Compatible Replaceable Fonts'}
@@ -636,11 +841,113 @@ export function FontsView({
               onClick={() => runIntegration(integrationMode)}
               disabled={!selectedUserFont || fonts.length === 0}
             >
-              {isKa ? 'ფონტის ინტეგრაცია თამაშში' : 'Integrate Font into Game'}
+              {integrationMode === 'needs_georgian' && unassignedNeedingGeorgianCount > 0
+                ? isKa
+                  ? `გამოიყენე ყველა ${unassignedNeedingGeorgianCount}-ზე`
+                  : `Use on All ${unassignedNeedingGeorgianCount}`
+                : isKa
+                  ? 'ფონტის ინტეგრაცია თამაშში'
+                  : 'Integrate Font'}
             </Button>
           </div>
         }
       />
+
+      {/* Exact Inventory Breakdown Strip */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2 text-[11px] tabular-nums">
+        <span className="text-[var(--qg-text-muted)]">
+          {isKa ? 'სულ:' : 'Total:'} <strong className="text-[var(--qg-text)]">{diagnosticsReport.breakdown.total}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          {isKa ? 'თამაშის:' : 'Game:'} <strong className="text-[var(--qg-text)]">{diagnosticsReport.breakdown.gameFonts}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          {isKa ? 'ძრავის:' : 'Engine:'} <strong className="text-[var(--qg-text)]">{diagnosticsReport.breakdown.engineFonts}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          FontFace: <strong className="text-[var(--qg-text)]">{diagnosticsReport.breakdown.fontFace}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          Composite: <strong className="text-[var(--qg-accent-soft)]">{diagnosticsReport.breakdown.compositeFont}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          UFont: <strong className="text-[var(--qg-text)]">{diagnosticsReport.breakdown.ufont}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          Offline: <strong className={diagnosticsReport.breakdown.offlineAtlas > 0 ? 'text-red-400' : 'text-[var(--qg-text)]'}>{diagnosticsReport.breakdown.offlineAtlas}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          {isKa ? 'აკლია KA:' : 'Needs KA:'} <strong className={diagnosticsReport.breakdown.needsGeorgian > 0 ? 'text-amber-300' : 'text-emerald-400'}>{diagnosticsReport.breakdown.needsGeorgian}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          {isKa ? 'მინიჭებული:' : 'Assigned:'} <strong className="text-emerald-400">{diagnosticsReport.breakdown.assigned}</strong>
+        </span>
+        <span className="text-[var(--qg-text-muted)]">
+          {isKa ? 'დადასტ.:' : 'Validated:'} <strong className="text-emerald-400">{diagnosticsReport.breakdown.validated}</strong>
+        </span>
+        {diagnosticsReport.breakdown.noReplacementNeeded > 0 && (
+          <span className="text-[var(--qg-text-muted)]">
+            {isKa ? 'არ სჭირდება:' : 'No Replace:'} <strong>{diagnosticsReport.breakdown.noReplacementNeeded}</strong>
+          </span>
+        )}
+        {diagnosticsReport.breakdown.failed > 0 && (
+          <span className="text-red-400">
+            {isKa ? 'შეცდომა:' : 'Failed:'} <strong>{diagnosticsReport.breakdown.failed}</strong>
+          </span>
+        )}
+        {diagnosticsReport.breakdown.stale > 0 && (
+          <span className="text-[var(--qg-text-muted)]">
+            {isKa ? 'მოძვ.:' : 'Stale:'} <strong>{diagnosticsReport.breakdown.stale}</strong>
+          </span>
+        )}
+      </div>
+
+      {/* Modals: Diagnostics / Screen Map / Subtitle Audit, Font Picker, Clear All */}
+      <FontDiagnosticsModal
+        open={diagnosticsModalOpen}
+        onClose={() => setDiagnosticsModalOpen(false)}
+        lang={lang}
+        report={diagnosticsReport}
+        initialTab={diagnosticsInitialTab}
+        onJumpToFont={(fontId) => {
+          setSelectedGameFontId(fontId);
+          setGameFilter('all');
+        }}
+      />
+
+      <FontPickerModal
+        open={Boolean(pickerTargetFont)}
+        onClose={() => setPickerTargetFont(null)}
+        lang={lang}
+        targetFont={pickerTargetFont}
+        userFonts={userFonts}
+        loadedFamilyMap={loadedFamilyMap}
+        onAssign={(gfId, ufId, autoAdv) => stageSingleAssignment(gfId, ufId, autoAdv)}
+      />
+
+      <ModalShell
+        open={confirmClearAllModal}
+        onClose={() => setConfirmClearAllModal(false)}
+        title={isKa ? 'ყველა მინიჭების გასუფთავება' : 'Clear All Font Assignments'}
+        icon={<RotateCcw className="h-4 w-4 text-[var(--qg-warning)]" />}
+        maxWidth="max-w-md"
+        footer={
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setConfirmClearAllModal(false)}>
+              {isKa ? 'გაუქმება' : 'Cancel'}
+            </Button>
+            <Button variant="danger" size="sm" onClick={handleConfirmClearAllAssignments}>
+              {isKa ? 'გასუფთავება' : 'Clear Assignments'}
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-xs leading-relaxed text-[var(--qg-text-secondary)]">
+          {isKa
+            ? 'ყველა თამაშის ფონტზე მოიხსნება მინიჭებული ჩანაცვლება. აღმოჩენილი ფონტების სია და „My Fonts“ ბიბლიოთეკა სრულად შენარჩუნდება.'
+            : 'This clears replacement assignments across all game fonts. Discovered game font records and your My Fonts library are never deleted.'}
+        </p>
+      </ModalShell>
 
       {/* Explicit confirmation modal for Force Replace All */}
       <ModalShell
@@ -872,19 +1179,48 @@ export function FontsView({
             )}
 
             {selectedGameFont && (
-              <div className="space-y-1 border-t border-[var(--qg-border)] pt-2 text-[11px] text-[var(--qg-text-muted)]">
+              <div className="space-y-1.5 border-t border-[var(--qg-border)] pt-2 text-[11px] text-[var(--qg-text-muted)]">
                 <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]">{selectedGameFont.internalPath}</div>
                 {selectedGameFont.compositeSubFaces && selectedGameFont.compositeSubFaces.length > 0 && (
-                  <div className="truncate text-[10px] text-[var(--qg-text-muted)]">
-                    Composite sub-faces: {selectedGameFont.compositeSubFaces.map((s) => s.name).join(' · ')}
+                  <div className="rounded bg-[var(--qg-rail)] px-2.5 py-1.5 text-[10px] text-[var(--qg-text-secondary)]">
+                    <span className="font-semibold text-[var(--qg-accent-soft)]">Composite sub-faces: </span>
+                    {selectedGameFont.compositeSubFaces
+                      .map((s) => (s.characterRanges?.length ? `${s.name} [${s.characterRanges.join(', ')}]` : s.name))
+                      .join(' · ')}
                   </div>
                 )}
-                {selectedGameFont.referencedByAssets && selectedGameFont.referencedByAssets.length > 0 && (
-                  <div className="truncate text-[10px] text-[var(--qg-text-muted)]" title={selectedGameFont.referencedByAssets.join('\n')}>
-                    {isKa ? 'გამოყენება:' : 'Used in:'} {selectedGameFont.referencedByAssets.slice(0, 3).join(', ')}
-                    {selectedGameFont.referencedByAssets.length > 3
-                      ? ` (+${selectedGameFont.referencedByAssets.length - 3})`
-                      : ''}
+                {selectedGameFont.companions && selectedGameFont.companions.length > 0 && (
+                  <div className="truncate font-mono text-[10px]">
+                    {isKa ? 'თანმხლები ფაილები:' : 'Companions:'} {selectedGameFont.companions.join(', ')}
+                  </div>
+                )}
+                {(() => {
+                  const edges = referenceGraph.edgesByFontId.get(selectedGameFont.id) ?? [];
+                  if (edges.length === 0) return null;
+                  return (
+                    <div className="space-y-0.5 rounded bg-[var(--qg-rail)] px-2.5 py-1.5 text-[10px]">
+                      <div className="font-semibold text-[var(--qg-text-secondary)]">
+                        {isKa ? `კავშირების გრაფი (${edges.length}):` : `Reference Graph (${edges.length}):`}
+                      </div>
+                      <div className="max-h-[76px] space-y-0.5 overflow-y-auto font-mono">
+                        {edges.slice(0, 8).map((edge, i) => (
+                          <div key={`${edge.assetPath}-${i}`} className="flex items-center justify-between gap-2 truncate">
+                            <span className="truncate">{edge.assetPath}</span>
+                            <span className="shrink-0 text-[var(--qg-accent-soft)]">
+                              {edge.category} · {edge.relation}
+                            </span>
+                          </div>
+                        ))}
+                        {edges.length > 8 && (
+                          <div className="text-[var(--qg-text-muted)]">+{edges.length - 8} more</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+                {selectedGameFont.lastBuildError && (
+                  <div className="rounded border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[10px] text-red-200">
+                    {isKa ? 'ბოლო ბილდის შეცდომა:' : 'Last build note:'} {selectedGameFont.lastBuildError}
                   </div>
                 )}
               </div>
@@ -1049,13 +1385,14 @@ export function FontsView({
             )}
           </div>
 
-          {/* Left Search & Filter */}
+          {/* Left Search & 10 Filters */}
           <div className="space-y-2 border-b border-[var(--qg-border)] px-4 py-2.5">
             <SearchInput
+              ref={gameSearchRef}
               value={gameSearch}
               onChange={(e) => setGameSearch(e.target.value)}
               onClear={() => setGameSearch('')}
-              placeholder={isKa ? 'ძებნა სახელით ან მისამართით…' : 'Search by asset name, path, UE class…'}
+              placeholder={isKa ? 'ძებნა (Ctrl+F) სახელით ან მისამართით…' : 'Search (Ctrl+F) by name, path, UE class…'}
             />
             <div className="flex flex-wrap items-center gap-1">
               {(
@@ -1064,15 +1401,19 @@ export function FontsView({
                   ['game', isKa ? 'თამაშის' : 'Game'],
                   ['engine', isKa ? 'ძრავის' : 'Engine'],
                   ['needs_georgian', isKa ? 'აკლია KA' : 'Needs KA'],
-                  ['assigned', isKa ? 'ჩანაცვლ.' : 'Assigned'],
-                  ['unsupported', isKa ? 'დაუჭერელი' : 'Unsupported'],
+                  ['assigned', isKa ? 'მინიჭებ.' : 'Assigned'],
+                  ['composite', 'Composite'],
+                  ['embedded', isKa ? 'ჩაშენებ.' : 'Embedded'],
+                  ['offline', 'Offline'],
+                  ['unsupported', isKa ? 'ხელით/დაუჭ.' : 'Manual/Unsup.'],
+                  ['validated', isKa ? 'დადასტ.' : 'Validated'],
                 ] as Array<[GameFilter, string]>
               ).map(([fid, label]) => (
                 <button
                   key={fid}
                   type="button"
                   onClick={() => setGameFilter(fid)}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  className={`rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                     gameFilter === fid
                       ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
                       : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-text)]'
@@ -1161,17 +1502,37 @@ export function FontsView({
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                         <span className={`text-[11px] font-medium whitespace-nowrap ${workflowTextClass(wf)}`}>
                           {workflowLabel(wf, isKa)}
                         </span>
+                        {replaceable && !font.isStale && (
+                          <button
+                            type="button"
+                            onClick={() => setPickerTargetFont(font)}
+                            className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)]"
+                          >
+                            {isKa ? 'არჩევა' : 'Choose'}
+                          </button>
+                        )}
+                        {!font.isStale && (
+                          <button
+                            type="button"
+                            onClick={() => toggleNoReplacementNeeded(font.id)}
+                            title={isKa ? 'ჩანაცვლება არ სჭირდება' : 'Mark as No Replacement Needed'}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                              font.noReplacementNeeded
+                                ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
+                                : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-text)]'
+                            }`}
+                          >
+                            {font.noReplacementNeeded ? (isKa ? 'არ სჭირდ.' : 'Skipped') : (isKa ? 'გამოტოვ.' : 'Skip')}
+                          </button>
+                        )}
                         {font.replacementFontId && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              stageSingleAssignment(font.id, null);
-                            }}
+                            onClick={() => stageSingleAssignment(font.id, null)}
                             title={isKa ? 'ჩანაცვლების გაუქმება' : 'Clear replacement override'}
                             className="rounded p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-red-300"
                           >
@@ -1625,33 +1986,49 @@ export function FontsView({
         </section>
       </div>
 
-      {/* Bottom Sticky Unsaved Changes Bar */}
-      {pendingChangesCount > 0 && (
-        <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-accent)]/45 bg-[var(--qg-rail)]/95 px-5 py-3 shadow-[var(--qg-shadow-elevated)] backdrop-blur-sm">
-          <div className="flex items-center gap-2.5 text-xs text-[var(--qg-text)]">
-            <CheckCircle2 className="h-4 w-4 text-[var(--qg-accent-soft)]" />
-            <span className="font-semibold tabular-nums">
-              {isKa
-                ? `${pendingChangesCount} შეუნახავი ფონტის ცვლილება`
-                : `${pendingChangesCount} unsaved font override change(s)`}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" onClick={handleDiscardChanges} disabled={saving}>
-              {isKa ? 'გაუქმება' : 'Discard Changes'}
-            </Button>
+      {/* Bottom Action Bar: Save/Discard + Clear All Assignments */}
+      <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]/95 px-5 py-3 shadow-[var(--qg-shadow-elevated)] backdrop-blur-sm">
+        <div className="flex items-center gap-2.5 text-xs text-[var(--qg-text)]">
+          <CheckCircle2 className={`h-4 w-4 ${pendingChangesCount > 0 ? 'text-[var(--qg-accent-soft)]' : 'text-emerald-400'}`} />
+          <span className="font-semibold tabular-nums">
+            {pendingChangesCount > 0
+              ? isKa
+                ? `${pendingChangesCount} შეუნახავი ფონტის ცვლილება (Ctrl+S)`
+                : `${pendingChangesCount} unsaved font change(s) (Ctrl+S)`
+              : isKa
+                ? 'ყველა მინიჭება შენახულია'
+                : 'All font assignments saved'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {effectiveFonts.some((f) => Boolean(f.replacementFontId)) && (
             <Button
-              variant="primary"
+              variant="ghost"
               size="sm"
-              leftIcon={<Save className="h-3.5 w-3.5" />}
-              onClick={() => void handleSaveChanges()}
+              onClick={() => setConfirmClearAllModal(true)}
               disabled={saving}
             >
-              {saving ? (isKa ? 'ინახება…' : 'Saving…') : isKa ? 'ცვლილებების შენახვა' : 'Save Changes'}
+              {isKa ? 'მინიჭებების გასუფთავება' : 'Clear All Assignments'}
             </Button>
-          </div>
+          )}
+          {pendingChangesCount > 0 && (
+            <>
+              <Button variant="secondary" size="sm" onClick={handleDiscardChanges} disabled={saving}>
+                {isKa ? 'გაუქმება' : 'Discard'}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Save className="h-3.5 w-3.5" />}
+                onClick={() => void handleSaveChanges()}
+                disabled={saving}
+              >
+                {saving ? (isKa ? 'ინახება…' : 'Saving…') : isKa ? 'ცვლილებების შენახვა' : 'Save Changes'}
+              </Button>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

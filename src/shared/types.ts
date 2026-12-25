@@ -509,6 +509,11 @@ export type GameFontWorkflowStatus =
   | 'georgian_supported'
   | 'replacement_assigned'
   | 'ready_for_build'
+  | 'rebuild_required'
+  | 'composite_font'
+  | 'offline_atlas'
+  | 'stale'
+  | 'failed'
   | 'unsupported_structure'
   | 'manual_inspection'
   | 'no_replacement_needed';
@@ -526,12 +531,26 @@ export type FontReferenceCategory =
   | 'hud'
   | 'loading'
   | 'notification'
+  | 'credits'
   | 'unknown';
+
+export interface FontReferenceEdge {
+  assetPath: string;
+  assetName?: string;
+  assetClass?: string;
+  category: FontReferenceCategory;
+  relation: 'direct' | 'transitive';
+  viaAssetPath?: string;
+}
 
 export interface CompositeSubTypefaceInfo {
   name: string;
+  styleName?: string;
   fontAssetPath?: string;
+  resolvedGameFontId?: string;
   characterRanges?: string[];
+  codePointRanges?: Array<{ from: number; to: number }>;
+  hasUnicodeRange?: boolean;
   isPrimary?: boolean;
 }
 
@@ -566,8 +585,11 @@ export interface GameFontAsset {
   workflowStatus?: GameFontWorkflowStatus;
   isOfflineAtlas?: boolean;
   isVariableFont?: boolean;
+  hasInlineSfnt?: boolean;
+  isSharedFont?: boolean;
   referencedByAssets?: string[];
   referencedCategories?: FontReferenceCategory[];
+  referenceEdges?: FontReferenceEdge[];
   compositeSubFaces?: CompositeSubTypefaceInfo[];
   companions?: string[];
   extractedPreviewPath?: string;
@@ -575,6 +597,9 @@ export interface GameFontAsset {
   sourceHash?: string;
   rebuiltOutputPath?: string;
   rebuildValidated?: boolean;
+  lastBuildStatus?: 'rebuilt' | 'validated' | 'skipped' | 'failed' | 'none';
+  lastBuildError?: string;
+  lastBuildMethod?: FontBuildManifestEntry['rebuiltMethod'];
   lastScannedAt?: string;
   noReplacementNeeded?: boolean;
   isStale?: boolean;
@@ -597,18 +622,139 @@ export interface UserFontItem {
 
 export type IntegrationApplyMode = 'selected' | 'needs_georgian' | 'all_compatible' | 'force_all_compatible';
 
+export interface FontBuildTotals {
+  discovered: number;
+  alreadyGeorgian: number;
+  assigned: number;
+  rebuilt: number;
+  validated: number;
+  manualInspection: number;
+  noReplacementNeeded: number;
+  skipped: number;
+  failed: number;
+}
+
 export interface FontBuildManifestEntry {
   gameFontId: string;
   gameFontName: string;
   originalInternalPath: string;
   originalFormat: GameFontAsset['format'];
+  unrealClass?: string;
+  storageKind?: GameFontAsset['storageKind'];
   replacementFontId: string;
   replacementFontName: string;
   replacementFormat: 'ttf' | 'otf' | 'curated';
   outputRelativePath: string;
-  rebuiltMethod: 'sfnt_direct' | 'ufont_sfnt_replace' | 'uasset_fontface_rebuild' | 'skipped_unsupported';
+  rebuiltMethod:
+    | 'sfnt_direct'
+    | 'ufont_sfnt_replace'
+    | 'uasset_fontface_rebuild'
+    | 'uasset_inline_sfnt_replace'
+    | 'composite_subface_rebuild'
+    | 'skipped_unsupported';
+  dependencyPaths?: string[];
+  status?: 'rebuilt' | 'validated' | 'skipped' | 'failed';
   validated: boolean;
   warning?: string;
+}
+
+export interface FontDiagnosticIssue {
+  id: string;
+  fontId?: string;
+  fontName: string;
+  assetPath: string;
+  severity: 'error' | 'warning' | 'info';
+  category:
+    | 'missing_georgian'
+    | 'missing_mtavruli'
+    | 'missing_project_chars'
+    | 'unreplaced_subtitle'
+    | 'unreplaced_screen'
+    | 'composite_unmapped'
+    | 'composite_missing_range'
+    | 'offline_atlas'
+    | 'embedded_unextracted'
+    | 'variable_font'
+    | 'build_failed'
+    | 'build_skipped'
+    | 'stale_asset'
+    | 'subtitle_text'
+    | 'shared_font'
+    | 'engine_only_scan'
+    | 'manual_inspection';
+  problemKa: string;
+  problemEn: string;
+  evidence: string;
+  recommendationKa: string;
+  recommendationEn: string;
+  autoFixable: boolean;
+}
+
+export interface FontScreenUsageEntry {
+  category: FontReferenceCategory;
+  labelKa: string;
+  labelEn: string;
+  fonts: Array<{
+    fontId: string;
+    fontName: string;
+    internalPath: string;
+    relation: 'direct' | 'transitive';
+    replaced: boolean;
+    replacementFontName?: string;
+    workflowStatus: GameFontWorkflowStatus;
+  }>;
+  coveredCount: number;
+  unreplacedCount: number;
+  status: 'covered' | 'partial' | 'unreplaced' | 'none';
+}
+
+export interface SubtitleFontAuditReport {
+  status: 'ok' | 'warning' | 'error';
+  subtitleFontCount: number;
+  unreplacedSubtitleFontCount: number;
+  subtitleFontNames: string[];
+  unreplacedSubtitleFontNames: string[];
+  subtitleWidgetRefs: string[];
+  dialogueWaveRefs: string[];
+  emptyOrInvisibleEntries: number;
+  unbalancedRichTextEntries: number;
+  unresolvedMaskEntries: number;
+  fontsMissingMtavruli: string[];
+  findings: FontDiagnosticIssue[];
+  summaryKa: string;
+  summaryEn: string;
+}
+
+export interface FontInventoryBreakdown {
+  total: number;
+  gameFonts: number;
+  engineFonts: number;
+  fontFace: number;
+  compositeFont: number;
+  ufont: number;
+  standaloneSfnt: number;
+  embeddedFontFace: number;
+  offlineAtlas: number;
+  alreadyGeorgian: number;
+  needsGeorgian: number;
+  assigned: number;
+  validated: number;
+  manualInspection: number;
+  noReplacementNeeded: number;
+  stale: number;
+  failed: number;
+}
+
+export interface FontDiagnosticsReport {
+  generatedAt: string;
+  breakdown: FontInventoryBreakdown;
+  issues: FontDiagnosticIssue[];
+  screenUsage: FontScreenUsageEntry[];
+  subtitleAudit: SubtitleFontAuditReport;
+  errorCount: number;
+  warningCount: number;
+  infoCount: number;
+  autoFixableCount: number;
 }
 
 export type CultureActivationStrategy =
@@ -713,6 +859,7 @@ export interface FontRenderingReport {
   compositeUnmappedWarnings?: string[];
   inGameVerified?: boolean;
   fontVerificationStages?: FontVerificationStage[];
+  buildTotals?: FontBuildTotals;
   warningsKa: string[];
   warningsEn: string[];
 }
@@ -1937,8 +2084,15 @@ export interface ElectronQartuAPI {
   fontsScanGame?: (params: { projectId: string; gameDir: string; aesKey?: string }) => Promise<GameFontScanResult>;
   fontsSaveAssignments?: (params: {
     projectId: string;
-    assignments: Array<{ gameFontId: string; replacementFontId?: string | null }>;
+    assignments: Array<{
+      gameFontId: string;
+      replacementFontId?: string | null;
+      noReplacementNeeded?: boolean | null;
+    }>;
   }) => Promise<GameFontAsset[]>;
+  fontsRunDiagnostics?: (params: {
+    projectId: string;
+  }) => Promise<FontDiagnosticsReport>;
   fontsReadPreviewBytes?: (params: { storedPath: string; projectId?: string }) => Promise<Uint8Array | null>;
   dbGetAudioAssets: (projectId: string) => Promise<AudioAsset[]>;
   dbSaveAudioAssets: (projectId: string, assets: AudioAsset[]) => Promise<boolean>;

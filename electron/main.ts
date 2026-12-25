@@ -132,6 +132,7 @@ import {
   importUserFontBuffers,
   importUserFontFilesFromDisk,
   readSafeFontPreviewBytes,
+  runFontDiagnosticsForProject,
   scanAndExtractProjectFonts,
 } from './services/fontService.js';
 import {
@@ -1624,36 +1625,64 @@ function registerIpcHandlers() {
     if (!params || typeof params !== 'object') return [];
     const p = params as {
       projectId?: string;
-      assignments?: Array<{ gameFontId: string; replacementFontId?: string | null }>;
+      assignments?: Array<{
+        gameFontId: string;
+        replacementFontId?: string | null;
+        noReplacementNeeded?: boolean | null;
+      }>;
     };
     if (typeof p.projectId !== 'string' || !Array.isArray(p.assignments)) return [];
     const existing = db.getFonts(p.projectId);
-    const assignMap = new Map(p.assignments.map((a) => [a.gameFontId, a.replacementFontId ?? null]));
+    const assignMap = new Map(p.assignments.map((a) => [a.gameFontId, a]));
     const updated = existing.map((f) => {
-      if (!assignMap.has(f.id)) return f;
-      const repId = assignMap.get(f.id) ?? undefined;
-      db.setFontAssignment(p.projectId!, f.id, repId ?? null);
+      const entry = assignMap.get(f.id);
+      if (!entry) return f;
+      const hasRepKey = Object.prototype.hasOwnProperty.call(entry, 'replacementFontId');
+      const repId = hasRepKey ? (entry.replacementFontId ?? undefined) : f.replacementFontId;
+      const hasNoRepKey =
+        Object.prototype.hasOwnProperty.call(entry, 'noReplacementNeeded') && entry.noReplacementNeeded !== undefined;
+      const noRep = hasNoRepKey
+        ? Boolean(entry.noReplacementNeeded)
+        : repId
+          ? false
+          : f.noReplacementNeeded;
+      if (hasRepKey) {
+        db.setFontAssignment(p.projectId!, f.id, repId ?? null);
+      }
       const next: GameFontAsset = {
         ...f,
         replacementFontId: repId,
+        noReplacementNeeded: noRep,
         rebuildValidated: repId === f.replacementFontId ? f.rebuildValidated : false,
+        lastBuildStatus: repId === f.replacementFontId ? f.lastBuildStatus : 'none',
+        lastBuildError: repId === f.replacementFontId ? f.lastBuildError : undefined,
       };
       const wf = computeFontWorkflowStatus(next, repId, { isSaved: Boolean(repId) });
       return {
         ...next,
         workflowStatus: wf,
         status:
-          wf === 'unsupported_structure'
+          wf === 'unsupported_structure' || wf === 'offline_atlas'
             ? ('unsupported' as const)
             : repId
               ? ('assigned' as const)
-              : next.hasGeorgianGlyphs
+              : next.hasGeorgianGlyphs || noRep
                 ? ('validated' as const)
                 : ('needs_replacement' as const),
       };
     });
     db.saveFonts(p.projectId, updated);
     return updated;
+  });
+  ipcMain.handle('fonts:runDiagnostics', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      throw new Error('Invalid diagnostics parameters.');
+    }
+    const p = params as { projectId?: string };
+    if (typeof p.projectId !== 'string' || !p.projectId.trim()) {
+      throw new Error('projectId is required for font diagnostics.');
+    }
+    return runFontDiagnosticsForProject({ projectId: p.projectId, db });
   });
   ipcMain.handle('fonts:readPreviewBytes', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return null;

@@ -189,6 +189,8 @@ const api: ElectronQartuAPI = {
     ipcRenderer.invoke('fonts:scanGame', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsScanGame']>>,
   fontsSaveAssignments: (params) =>
     ipcRenderer.invoke('fonts:saveAssignments', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsSaveAssignments']>>,
+  fontsRunDiagnostics: (params) =>
+    ipcRenderer.invoke('fonts:runDiagnostics', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsRunDiagnostics']>>,
   fontsReadPreviewBytes: (params) =>
     ipcRenderer.invoke('fonts:readPreviewBytes', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsReadPreviewBytes']>>,
   dbGetAudioAssets: (projectId) =>
