@@ -1,0 +1,1277 @@
+﻿2026-12-25T13:22:24.7174721Z Current runner version: '2.338.2'
+2026-12-25T13:22:24.7196971Z ##[group]Runner Image Provisioner
+2026-12-25T13:22:24.7197697Z Hosted Compute Agent
+2026-12-25T13:22:24.7198143Z Version: 20261207.648
+2026-12-25T13:22:24.7198698Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-25T13:22:24.7199322Z Build Date: 2026-12-07T12:11:09Z
+2026-12-25T13:22:24.7199855Z Worker ID: {57c3024b-f67a-4197-93ed-e4ac98e0219b}
+2026-12-25T13:22:24.7200440Z Region: westus
+2026-12-25T13:22:24.7201486Z Cloud: Azure
+2026-12-25T13:22:24.7201866Z ##[endgroup]
+2026-12-25T13:22:24.7205838Z ##[group]Operating System
+2026-12-25T13:22:24.7206350Z Microsoft Windows Server 2025
+2026-12-25T13:22:24.7206840Z 10.0.26100
+2026-12-25T13:22:24.7207247Z Datacenter
+2026-12-25T13:22:24.7207657Z ##[endgroup]
+2026-12-25T13:22:24.7208119Z ##[group]Runner Image
+2026-12-25T13:22:24.7208586Z Image: windows-2025-vs2026
+2026-12-25T13:22:24.7209056Z Version: 20261213.340.1
+2026-12-25T13:22:24.7210453Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md
+2026-12-25T13:22:24.7211891Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261213.340
+2026-12-25T13:22:24.7212723Z ##[endgroup]
+2026-12-25T13:22:24.7213657Z ##[group]GITHUB_TOKEN Permissions
+2026-12-25T13:22:24.7215127Z Contents: read
+2026-12-25T13:22:24.7215591Z Metadata: read
+2026-12-25T13:22:24.7216000Z ##[endgroup]
+2026-12-25T13:22:24.7217613Z Secret source: Actions
+2026-12-25T13:22:24.7218361Z Cache mode: write
+2026-12-25T13:22:24.7218940Z Prepare workflow directory
+2026-12-25T13:22:24.7500562Z Prepare all required actions
+2026-12-25T13:22:24.7578836Z Getting action download info
+2026-12-25T13:22:25.2148944Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-25T13:22:25.2994713Z Download action repository 'actions/setup-node@v5' (SHA:a0853c24544627f65ddf259abe73b1d18a591444)
+2026-12-25T13:22:25.4109534Z Download action repository 'actions/setup-dotnet@v6' (SHA:0f4a354dd5547a28c70b7853dbd95d5b67886e73)
+2026-12-25T13:22:26.1745524Z Download action repository 'actions/upload-artifact@v7' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+2026-12-25T13:22:26.2326731Z Download action repository 'softprops/action-gh-release@v3' (SHA:4b16ca36ffa01f3b44351ceb81325d21f48602d5)
+2026-12-25T13:22:26.7959671Z Complete job name: build-windows
+2026-12-25T13:22:26.9133355Z ##[group]Run actions/checkout@v7
+2026-12-25T13:22:26.9134239Z with:
+2026-12-25T13:22:26.9134675Z   repository: Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-25T13:22:26.9138599Z   token: ***
+2026-12-25T13:22:26.9139002Z   ssh-strict: true
+2026-12-25T13:22:26.9139412Z   ssh-user: git
+2026-12-25T13:22:26.9139838Z   persist-credentials: true
+2026-12-25T13:22:26.9140284Z   clean: true
+2026-12-25T13:22:26.9140710Z   sparse-checkout-cone-mode: true
+2026-12-25T13:22:26.9141213Z   fetch-depth: 1
+2026-12-25T13:22:26.9141605Z   fetch-tags: false
+2026-12-25T13:22:26.9142039Z   show-progress: true
+2026-12-25T13:22:26.9142439Z   lfs: false
+2026-12-25T13:22:26.9194507Z   submodules: false
+2026-12-25T13:22:26.9195180Z   set-safe-directory: true
+2026-12-25T13:22:26.9195845Z   allow-unsafe-pr-checkout: false
+2026-12-25T13:22:26.9197258Z ##[endgroup]
+2026-12-25T13:22:27.0662059Z Syncing repository: Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-25T13:22:27.0664107Z ##[group]Getting Git version info
+2026-12-25T13:22:27.0665113Z Working directory is 'D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO'
+2026-12-25T13:22:27.1257598Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-25T13:22:27.5602028Z git version 2.56.1.windows.2
+2026-12-25T13:22:27.5605145Z ##[endgroup]
+2026-12-25T13:22:27.5609773Z Temporarily overriding HOME='D:\a\_temp\9ed715fb-f7c2-4114-8134-f713a55ca506' before making global git config changes
+2026-12-25T13:22:27.5610840Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-25T13:22:27.5611894Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-25T13:22:29.0783784Z Deleting the contents of 'D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO'
+2026-12-25T13:22:29.0784659Z ##[group]Determining repository object format
+2026-12-25T13:22:29.0785085Z ##[endgroup]
+2026-12-25T13:22:29.0785433Z ##[group]Initializing the repository
+2026-12-25T13:22:29.0785890Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-25T13:22:29.0786495Z Initialized empty Git repository in D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/
+2026-12-25T13:22:29.0787473Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-25T13:22:29.0788361Z ##[endgroup]
+2026-12-25T13:22:29.0788753Z ##[group]Disabling automatic garbage collection
+2026-12-25T13:22:29.0789159Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-25T13:22:29.0789899Z ##[endgroup]
+2026-12-25T13:22:29.0790226Z ##[group]Setting up auth
+2026-12-25T13:22:29.0790486Z Removing SSH command configuration
+2026-12-25T13:22:29.0790927Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-25T13:22:29.0792166Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-25T13:22:29.6470522Z Removing HTTP extra header
+2026-12-25T13:22:29.6471037Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-25T13:22:29.6472299Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-25T13:22:29.6491468Z Removing includeIf entries pointing to credentials config files
+2026-12-25T13:22:29.6499938Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-25T13:22:29.6734539Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-25T13:22:30.0687654Z [command]"C:\Program Files\Git\bin\git.exe" config --file D:\a\_temp\git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-25T13:22:30.0925126Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path D:\a\_temp\git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:22:30.1150763Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path D:\a\_temp\git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:22:30.1536496Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:22:30.1869332Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:22:30.2193287Z ##[endgroup]
+2026-12-25T13:22:30.2198589Z ##[group]Fetching the repository
+2026-12-25T13:22:30.2222574Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +431299b8faebc33cf8ab1dd9e2ea6fc0f7d34751:refs/remotes/origin/main
+2026-12-25T13:22:31.7097997Z From https://github.com/Gogson25/QARTUGAME_GITHUB_REPO
+2026-12-25T13:22:31.7099098Z  * [new ref]         431299b8faebc33cf8ab1dd9e2ea6fc0f7d34751 -> origin/main
+2026-12-25T13:22:31.7165906Z [command]"C:\Program Files\Git\bin\git.exe" branch --list --remote origin/main
+2026-12-25T13:22:31.7494844Z   origin/main
+2026-12-25T13:22:31.7538193Z [command]"C:\Program Files\Git\bin\git.exe" rev-parse refs/remotes/origin/main
+2026-12-25T13:22:31.7779661Z 431299b8faebc33cf8ab1dd9e2ea6fc0f7d34751
+2026-12-25T13:22:31.7802568Z ##[endgroup]
+2026-12-25T13:22:31.7803816Z ##[group]Determining the checkout info
+2026-12-25T13:22:31.7804320Z ##[endgroup]
+2026-12-25T13:22:31.7809639Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-25T13:22:31.8145446Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-25T13:22:31.8368190Z ##[group]Checking out the ref
+2026-12-25T13:22:31.8378201Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+2026-12-25T13:22:31.9276756Z Switched to a new branch 'main'
+2026-12-25T13:22:31.9336734Z branch 'main' set up to track 'origin/main'.
+2026-12-25T13:22:31.9576737Z ##[endgroup]
+2026-12-25T13:22:31.9768402Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-25T13:22:31.9984007Z 431299b8faebc33cf8ab1dd9e2ea6fc0f7d34751
+2026-12-25T13:22:32.0359362Z ##[group]Run actions/setup-node@v5
+2026-12-25T13:22:32.0359573Z with:
+2026-12-25T13:22:32.0359689Z   node-version: 22
+2026-12-25T13:22:32.0359805Z   always-auth: false
+2026-12-25T13:22:32.0359922Z   check-latest: false
+2026-12-25T13:22:32.0361597Z   token: ***
+2026-12-25T13:22:32.0361718Z   package-manager-cache: true
+2026-12-25T13:22:32.0361858Z ##[endgroup]
+2026-12-25T13:22:32.1641768Z Found in cache @ C:\hostedtoolcache\windows\node\22.24.0\x64
+2026-12-25T13:22:32.1647285Z (node:7944) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-25T13:22:32.1648007Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-25T13:22:32.1649697Z ##[group]Environment details
+2026-12-25T13:22:36.7278677Z node: v22.24.0
+2026-12-25T13:22:36.7279139Z npm: 10.9.9
+2026-12-25T13:22:36.7279412Z yarn: 1.22.22
+2026-12-25T13:22:36.7280413Z ##[endgroup]
+2026-12-25T13:22:36.7532549Z ##[group]Run $ErrorActionPreference = "Stop"
+2026-12-25T13:22:36.7532799Z [36;1m$ErrorActionPreference = "Stop"[0m
+2026-12-25T13:22:36.7532963Z [36;1mnpm ci --no-audit --no-fund[0m
+2026-12-25T13:22:36.7533197Z [36;1mif ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }[0m
+2026-12-25T13:22:36.7533865Z [36;1mnode -e "for (const pkg of ['@typescript/typescript-win32-x64/package.json','@rolldown/binding-win32-x64-msvc/package.json','@esbuild/win32-x64/package.json','@tailwindcss/oxide-win32-x64-msvc/package.json','lightningcss-win32-x64-msvc/package.json']) { require.resolve(pkg); }"[0m
+2026-12-25T13:22:36.7534528Z [36;1mif ($LASTEXITCODE -ne 0) { throw "Missing required win32-x64 native bindings after npm ci" }[0m
+2026-12-25T13:22:36.7979058Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-25T13:22:36.7979252Z ##[endgroup]
+2026-12-25T13:22:41.6106545Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-12-25T13:22:41.6738459Z npm warn deprecated rimraf@2.6.3: Rimraf versions prior to v4 are no longer supported
+2026-12-25T13:22:41.7205417Z npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+2026-12-25T13:22:42.0841237Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+2026-12-25T13:22:44.3900071Z npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+2026-12-25T13:22:45.0467725Z npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+2026-12-25T13:23:43.6704154Z 
+2026-12-25T13:23:43.6704967Z added 448 packages in 1m
+2026-12-25T13:23:44.6420604Z ##[group]Run $ErrorActionPreference = "Stop"
+2026-12-25T13:23:44.6420873Z [36;1m$ErrorActionPreference = "Stop"[0m
+2026-12-25T13:23:44.6421080Z [36;1mif (!(Test-Path package.json)) { throw "Missing package.json" }[0m
+2026-12-25T13:23:44.6421397Z [36;1mif (!(Test-Path package-lock.json)) { throw "Missing package-lock.json for reproducible builds." }[0m
+2026-12-25T13:23:44.6421650Z [36;1m[0m
+2026-12-25T13:23:44.6421876Z [36;1m# Ordinary PRs and ordinary pushes to main run build/test CI only without bumping or publishing.[0m
+2026-12-25T13:23:44.6422134Z [36;1m# Releases publish on:[0m
+2026-12-25T13:23:44.6422356Z [36;1m#   - workflow_dispatch (default publish_release=true, default bump_type=patch)[0m
+2026-12-25T13:23:44.6422602Z [36;1m#   - explicit v* tag pushes[0m
+2026-12-25T13:23:44.6422804Z [36;1m#   - push to main whose commit message contains [release] or [publish][0m
+2026-12-25T13:23:44.6423016Z [36;1m$shouldPublish = $false[0m
+2026-12-25T13:23:44.6423189Z [36;1m$explicitTag = ""[0m
+2026-12-25T13:23:44.6423471Z [36;1m$bumpType = if ([string]::IsNullOrWhiteSpace($env:BUMP_INPUT)) { "patch" } else { $env:BUMP_INPUT.Trim().ToLowerInvariant() }[0m
+2026-12-25T13:23:44.6423763Z [36;1m[0m
+2026-12-25T13:23:44.6423893Z [36;1mif ($env:EVENT_NAME -eq "pull_request") {[0m
+2026-12-25T13:23:44.6424064Z [36;1m  $shouldPublish = $false[0m
+2026-12-25T13:23:44.6424237Z [36;1m} elseif ($env:EVENT_NAME -eq "workflow_dispatch") {[0m
+2026-12-25T13:23:44.6424455Z [36;1m  $shouldPublish = ($env:PUB_INPUT -ne "false")[0m
+2026-12-25T13:23:44.6424664Z [36;1m} elseif ($env:GITHUB_REF_FULL.StartsWith("refs/tags/v")) {[0m
+2026-12-25T13:23:44.6424862Z [36;1m  $shouldPublish = $true[0m
+2026-12-25T13:23:44.6425018Z [36;1m  $explicitTag = $env:GITHUB_REF_SHORT[0m
+2026-12-25T13:23:44.6425268Z [36;1m} elseif ($env:EVENT_NAME -eq "push" -and $env:COMMIT_MSG -match '\[(release|publish)\]') {[0m
+2026-12-25T13:23:44.6425514Z [36;1m  $shouldPublish = $true[0m
+2026-12-25T13:23:44.6425645Z [36;1m}[0m
+2026-12-25T13:23:44.6425746Z [36;1m[0m
+2026-12-25T13:23:44.6425850Z [36;1m$cliArgs = @([0m
+2026-12-25T13:23:44.6425971Z [36;1m  "tsx",[0m
+2026-12-25T13:23:44.6426094Z [36;1m  "scripts/release-version.mjs",[0m
+2026-12-25T13:23:44.6426258Z [36;1m  "--mode", "calculate",[0m
+2026-12-25T13:23:44.6426415Z [36;1m  "--repo", "Gogson25/QartuGame-Releases",[0m
+2026-12-25T13:23:44.6426585Z [36;1m  "--bump", $bumpType,[0m
+2026-12-25T13:23:44.6426765Z [36;1m  "--publish", $shouldPublish.ToString().ToLowerInvariant()[0m
+2026-12-25T13:23:44.6426947Z [36;1m)[0m
+2026-12-25T13:23:44.6427158Z [36;1mif ($explicitTag) {[0m
+2026-12-25T13:23:44.6427325Z [36;1m  $cliArgs += @("--tag", $explicitTag)[0m
+2026-12-25T13:23:44.6427474Z [36;1m}[0m
+2026-12-25T13:23:44.6427576Z [36;1m[0m
+2026-12-25T13:23:44.6427678Z [36;1m& npx @cliArgs[0m
+2026-12-25T13:23:44.6427924Z [36;1mif ($LASTEXITCODE -ne 0) { throw "Automatic version calculation failed with exit code $LASTEXITCODE" }[0m
+2026-12-25T13:23:44.6479184Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-25T13:23:44.6479382Z env:
+2026-12-25T13:23:44.6480050Z   QARTUGAME_RELEASES_TOKEN: ***
+2026-12-25T13:23:44.6480190Z   EVENT_NAME: push
+2026-12-25T13:23:44.6480315Z   GITHUB_REF_FULL: refs/heads/main
+2026-12-25T13:23:44.6480461Z   GITHUB_REF_SHORT: main
+2026-12-25T13:23:44.6480584Z   PUB_INPUT: 
+2026-12-25T13:23:44.6480692Z   BUMP_INPUT: 
+2026-12-25T13:23:44.6480864Z   COMMIT_MSG: test(tray): refactor path variables and add AI build log asset
+2026-12-25T13:23:44.6481086Z ##[endgroup]
+2026-12-25T13:23:45.8802444Z {
+2026-12-25T13:23:45.8810573Z   "version": "1.0.1",
+2026-12-25T13:23:45.8817213Z   "tag_name": "v1.0.1",
+2026-12-25T13:23:45.8817535Z   "should_publish": "false",
+2026-12-25T13:23:45.8817801Z   "is_prerelease": "false",
+2026-12-25T13:23:45.8818159Z   "public_repo": "Gogson25/QartuGame-Releases",
+2026-12-25T13:23:45.8818466Z   "public_head_sha": "",
+2026-12-25T13:23:45.8820551Z   "latest_published_stable": "",
+2026-12-25T13:23:45.8820869Z   "version_source": "ci_only"
+2026-12-25T13:23:45.8821162Z }
+2026-12-25T13:23:45.9047225Z ##[group]Run actions/setup-dotnet@v6
+2026-12-25T13:23:45.9047413Z with:
+2026-12-25T13:23:45.9047535Z   dotnet-version: 10.0.x
+2026-12-25T13:23:45.9047677Z   skip-lts-prepass: false
+2026-12-25T13:23:45.9047810Z   cache: false
+2026-12-25T13:23:45.9047928Z ##[endgroup]
+2026-12-25T13:23:47.0056821Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Sta -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command & 'D:\a\_actions\actions\setup-dotnet\v6\externals\install-dotnet.ps1' -SkipNonVersionedFiles -Runtime dotnet -Channel LTS
+2026-12-25T13:23:47.0448470Z dotnet-install: .NET Core Runtime with version '10.0.16' is already installed.
+2026-12-25T13:23:47.1399061Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Sta -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command & 'D:\a\_actions\actions\setup-dotnet\v6\externals\install-dotnet.ps1' -SkipNonVersionedFiles -Channel 10.0
+2026-12-25T13:23:47.7145255Z dotnet-install: .NET Core SDK with version '10.0.405' is already installed.
+2026-12-25T13:23:47.7878650Z ##[group]Run dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
+2026-12-25T13:23:47.7879321Z [36;1mdotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper[0m
+2026-12-25T13:23:47.7924777Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-25T13:23:47.7924971Z env:
+2026-12-25T13:23:47.7925107Z   DOTNET_ROOT: C:\Program Files\dotnet
+2026-12-25T13:23:47.7925253Z ##[endgroup]
+2026-12-25T13:23:56.0561770Z   Determining projects to restore...
+2026-12-25T13:24:08.1955559Z   Restored D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj (in 11.71 sec).
+2026-12-25T13:24:08.3989964Z C:\Program Files\dotnet\sdk\11.0.101\Microsoft.Common.CurrentVersion.targets(2468,5): warning MSB3246: Resolved file has a bad image, no metadata, or is otherwise inaccessible. PE image does not have metadata. PE image does not have metadata. [D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj]
+2026-12-25T13:24:17.2906735Z   QartuUeHelper -> D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\bin\Release\net10.0\win-x64\QartuUeHelper.dll
+2026-12-25T13:24:21.2825169Z   QartuUeHelper -> D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools-bundle\uehelper\
+2026-12-25T13:24:21.6123931Z ##[group]Run $ErrorActionPreference = "Stop"
+2026-12-25T13:24:21.6124316Z [36;1m$ErrorActionPreference = "Stop"[0m
+2026-12-25T13:24:21.6124646Z [36;1mfunction Invoke-Checked([string]$Label, [scriptblock]$Cmd) {[0m
+2026-12-25T13:24:21.6124949Z [36;1m  & $Cmd[0m
+2026-12-25T13:24:21.6125239Z [36;1m  if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }[0m
+2026-12-25T13:24:21.6125577Z [36;1m}[0m
+2026-12-25T13:24:21.6125809Z [36;1mInvoke-Checked "generate:icon" { npm run generate:icon }[0m
+2026-12-25T13:24:21.6126132Z [36;1mInvoke-Checked "lint" { npm run lint }[0m
+2026-12-25T13:24:21.6126516Z [36;1mInvoke-Checked "tsc electron" { npx tsc -p tsconfig.electron.json --noEmit }[0m
+2026-12-25T13:24:21.6126904Z [36;1mInvoke-Checked "npm test" { npm test }[0m
+2026-12-25T13:24:21.6190574Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-25T13:24:21.6190931Z env:
+2026-12-25T13:24:21.6191141Z   DOTNET_ROOT: C:\Program Files\dotnet
+2026-12-25T13:24:21.6192070Z ##[endgroup]
+2026-12-25T13:24:22.1231120Z 
+2026-12-25T13:24:22.1232062Z > qartugame@1.0.1 generate:icon
+2026-12-25T13:24:22.1232616Z > node scripts/generate-icon.mjs
+2026-12-25T13:24:22.1254451Z 
+2026-12-25T13:24:22.2030772Z Generated D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\build\icon.ico (34457 bytes, sizes: 16, 20, 24, 32, 48, 64, 256px) and D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\build\icon.svg
+2026-12-25T13:24:22.4206186Z 
+2026-12-25T13:24:22.4234033Z > qartugame@1.0.1 lint
+2026-12-25T13:24:22.4252378Z > tsc --noEmit
+2026-12-25T13:24:22.4257603Z 
+2026-12-25T13:24:24.3467852Z 
+2026-12-25T13:24:24.3468636Z > qartugame@1.0.1 test
+2026-12-25T13:24:24.3469426Z > tsx --test tests/*.test.ts
+2026-12-25T13:24:24.3475247Z 
+2026-12-25T13:24:24.5301857Z TAP version 13
+2026-12-25T13:24:24.7592826Z # Subtest: classifyExtension treats .pak as selectable PAK_ARCHIVE (never OTHER)
+2026-12-25T13:24:24.7594051Z ok 1 - classifyExtension treats .pak as selectable PAK_ARCHIVE (never OTHER)
+2026-12-25T13:24:24.7598647Z   ---
+2026-12-25T13:24:24.7601773Z   duration_ms: 0.8376
+2026-12-25T13:24:24.7603799Z   type: 'test'
+2026-12-25T13:24:24.7605423Z   ...
+2026-12-25T13:24:24.7606264Z # Subtest: classifyExtension treats .utoc and .ucas as selectable IOSTORE_CONTAINER
+2026-12-25T13:24:24.7607971Z ok 2 - classifyExtension treats .utoc and .ucas as selectable IOSTORE_CONTAINER
+2026-12-25T13:24:24.7608422Z   ---
+2026-12-25T13:24:24.7608721Z   duration_ms: 0.0967
+2026-12-25T13:24:24.7608998Z   type: 'test'
+2026-12-25T13:24:24.7609268Z   ...
+2026-12-25T13:24:24.7609761Z # Subtest: classifyExtension assigns resourceType and diagnosticReason to partial assets
+2026-12-25T13:24:24.7610430Z ok 3 - classifyExtension assigns resourceType and diagnosticReason to partial assets
+2026-12-25T13:24:24.7610882Z   ---
+2026-12-25T13:24:24.7611152Z   duration_ms: 0.1819
+2026-12-25T13:24:24.7611436Z   type: 'test'
+2026-12-25T13:24:24.7611687Z   ...
+2026-12-25T13:24:24.7613420Z # Subtest: classifyArchiveEntryType maps common Unreal entries accurately
+2026-12-25T13:24:24.7615297Z ok 4 - classifyArchiveEntryType maps common Unreal entries accurately
+2026-12-25T13:24:24.7615722Z   ---
+2026-12-25T13:24:24.7616756Z   duration_ms: 0.0827
+2026-12-25T13:24:24.7617060Z   type: 'test'
+2026-12-25T13:24:24.7617452Z   ...
+2026-12-25T13:24:24.7634154Z # Subtest: classifyArchiveError differentiates real RePak failure conditions
+2026-12-25T13:24:24.7637240Z ok 5 - classifyArchiveError differentiates real RePak failure conditions
+2026-12-25T13:24:24.7637700Z   ---
+2026-12-25T13:24:24.7637989Z   duration_ms: 0.4057
+2026-12-25T13:24:24.7638411Z   type: 'test'
+2026-12-25T13:24:24.7649417Z   ...
+2026-12-25T13:24:24.7657522Z # Subtest: toArchiveEntry attaches resourceType and skips metadata lines
+2026-12-25T13:24:24.7660857Z ok 6 - toArchiveEntry attaches resourceType and skips metadata lines
+2026-12-25T13:24:24.7664443Z   ---
+2026-12-25T13:24:24.7666878Z   duration_ms: 0.1751
+2026-12-25T13:24:24.7688565Z   type: 'test'
+2026-12-25T13:24:24.7688900Z   ...
+2026-12-25T13:24:24.7689378Z # Subtest: validateArchiveEntryPath blocks path traversal and absolute prefixes
+2026-12-25T13:24:24.7690053Z ok 7 - validateArchiveEntryPath blocks path traversal and absolute prefixes
+2026-12-25T13:24:24.7693982Z   ---
+2026-12-25T13:24:24.7694422Z   duration_ms: 0.3454
+2026-12-25T13:24:24.7694609Z   type: 'test'
+2026-12-25T13:24:24.7694860Z   ...
+2026-12-25T13:24:24.7695406Z # Subtest: inspectGameDirectory and UnrealEngineAdapter.scan detect main and ~mods .pak files as archives
+2026-12-25T13:24:24.7696209Z ok 8 - inspectGameDirectory and UnrealEngineAdapter.scan detect main and ~mods .pak files as archives
+2026-12-25T13:24:24.7696709Z   ---
+2026-12-25T13:24:24.7696964Z   duration_ms: 5.1144
+2026-12-25T13:24:24.7697229Z   type: 'test'
+2026-12-25T13:24:24.7697482Z   ...
+2026-12-25T13:24:25.2442096Z # Subtest: locresParser: round-trips Georgian UTF-16LE entries faithfully
+2026-12-25T13:24:25.2444319Z ok 9 - locresParser: round-trips Georgian UTF-16LE entries faithfully
+2026-12-25T13:24:25.2445305Z   ---
+2026-12-25T13:24:25.2445632Z   duration_ms: 1.7229
+2026-12-25T13:24:25.2445914Z   type: 'test'
+2026-12-25T13:24:25.2446168Z   ...
+2026-12-25T13:24:25.2446677Z # Subtest: fontInspector: distinguishes Georgian-complete vs Latin-only SFNT TTF binaries
+2026-12-25T13:24:25.2447364Z ok 10 - fontInspector: distinguishes Georgian-complete vs Latin-only SFNT TTF binaries
+2026-12-25T13:24:25.2447801Z   ---
+2026-12-25T13:24:25.2448077Z   duration_ms: 1.7997
+2026-12-25T13:24:25.2448351Z   type: 'test'
+2026-12-25T13:24:25.2480143Z   ...
+2026-12-25T13:24:25.2480784Z # Subtest: textFormats: parses PO, manifest, JSON, XML, INI, multi-line CSV, and SRT/VTT round-trip
+2026-12-25T13:24:25.2481546Z ok 11 - textFormats: parses PO, manifest, JSON, XML, INI, multi-line CSV, and SRT/VTT round-trip
+2026-12-25T13:24:25.2482497Z   ---
+2026-12-25T13:24:25.2482787Z   duration_ms: 2.826
+2026-12-25T13:24:25.2483075Z   type: 'test'
+2026-12-25T13:24:25.2483342Z   ...
+2026-12-25T13:24:25.2483901Z # Subtest: tokenProtector: protects variables, skips ordinary parens, detects missing/duplicate/unbalanced tokens
+2026-12-25T13:24:25.2484718Z ok 12 - tokenProtector: protects variables, skips ordinary parens, detects missing/duplicate/unbalanced tokens
+2026-12-25T13:24:25.2485213Z   ---
+2026-12-25T13:24:25.2485482Z   duration_ms: 1.0916
+2026-12-25T13:24:25.2485763Z   type: 'test'
+2026-12-25T13:24:25.2486018Z   ...
+2026-12-25T13:24:25.2486569Z # Subtest: georgianQuality: validates Georgian ratio, Cyrillic leaks, glossary terms, prompt modes, and fuzzy TM
+2026-12-25T13:24:25.2487731Z ok 13 - georgianQuality: validates Georgian ratio, Cyrillic leaks, glossary terms, prompt modes, and fuzzy TM
+2026-12-25T13:24:25.2488485Z   ---
+2026-12-25T13:24:25.2488758Z   duration_ms: 8.0431
+2026-12-25T13:24:25.2489190Z   type: 'test'
+2026-12-25T13:24:25.2489449Z   ...
+2026-12-25T13:24:25.2490121Z # Subtest: pathGuard: blocks traversal, sibling-prefix escapes, unsafe URLs, and non-local AI endpoints
+2026-12-25T13:24:25.2491057Z ok 14 - pathGuard: blocks traversal, sibling-prefix escapes, unsafe URLs, and non-local AI endpoints
+2026-12-25T13:24:25.2491530Z   ---
+2026-12-25T13:24:25.2491787Z   duration_ms: 0.4924
+2026-12-25T13:24:25.2492067Z   type: 'test'
+2026-12-25T13:24:25.2492308Z   ...
+2026-12-25T13:24:25.2492871Z # Subtest: database & patchService: persists data, builds real .locres, backs up, installs, and SHA-256 restores
+2026-12-25T13:24:25.2493692Z ok 15 - database & patchService: persists data, builds real .locres, backs up, installs, and SHA-256 restores
+2026-12-25T13:24:25.2494163Z   ---
+2026-12-25T13:24:25.2494422Z   duration_ms: 102.0925
+2026-12-25T13:24:25.2494700Z   type: 'test'
+2026-12-25T13:24:25.2494957Z   ...
+2026-12-25T13:24:26.0546258Z # Subtest: dependencyManager: allowlists official GitHub HTTPS URLs, blocks Oodle/zip-slip, persists manifest, and runs real health checks
+2026-12-25T13:24:26.0548125Z ok 16 - dependencyManager: allowlists official GitHub HTTPS URLs, blocks Oodle/zip-slip, persists manifest, and runs real health checks
+2026-12-25T13:24:26.0548651Z   ---
+2026-12-25T13:24:26.0548840Z   duration_ms: 99.5294
+2026-12-25T13:24:26.0549032Z   type: 'test'
+2026-12-25T13:24:26.0549202Z   ...
+2026-12-25T13:24:26.0549744Z # Subtest: archiveService: parses RePak/Retoc outputs, blocks traversal, checks disk space, inspects synthetic .pak footer
+2026-12-25T13:24:26.0550579Z ok 17 - archiveService: parses RePak/Retoc outputs, blocks traversal, checks disk space, inspects synthetic .pak footer
+2026-12-25T13:24:26.0551037Z   ---
+2026-12-25T13:24:26.0551219Z   duration_ms: 3.9526
+2026-12-25T13:24:26.0551409Z   type: 'test'
+2026-12-25T13:24:26.0551574Z   ...
+2026-12-25T13:24:26.0551954Z # Subtest: locToolService: reports missing tools honestly instead of faking success
+2026-12-25T13:24:26.0552527Z ok 18 - locToolService: reports missing tools honestly instead of faking success
+2026-12-25T13:24:26.0552870Z   ---
+2026-12-25T13:24:26.0553206Z   duration_ms: 111.8601
+2026-12-25T13:24:26.0553395Z   type: 'test'
+2026-12-25T13:24:26.0553556Z   ...
+2026-12-25T13:24:26.0554028Z # Subtest: build/icon.ico: valid multi-size Windows PNG-in-ICO header (16, 20, 24, 32, 48, 64, 256)
+2026-12-25T13:24:26.0554670Z ok 19 - build/icon.ico: valid multi-size Windows PNG-in-ICO header (16, 20, 24, 32, 48, 64, 256)
+2026-12-25T13:24:26.0555003Z   ---
+2026-12-25T13:24:26.0555169Z   duration_ms: 0.4119
+2026-12-25T13:24:26.0555359Z   type: 'test'
+2026-12-25T13:24:26.0555516Z   ...
+2026-12-25T13:24:26.0556036Z # Subtest: releaseConfig & ollamaSetup: only accepts real published Windows .exe releases and official Ollama HTTPS host
+2026-12-25T13:24:26.0556840Z ok 20 - releaseConfig & ollamaSetup: only accepts real published Windows .exe releases and official Ollama HTTPS host
+2026-12-25T13:24:26.0557259Z   ---
+2026-12-25T13:24:26.0557420Z   duration_ms: 0.4287
+2026-12-25T13:24:26.0557601Z   type: 'test'
+2026-12-25T13:24:26.0557764Z   ...
+2026-12-25T13:24:26.0558299Z # Subtest: 1. Binary SFNT inspection parses OS/2, hhea, hmtx, fvar, project chars beyond U+2D2F, and metric comparison warnings
+2026-12-25T13:24:26.0559061Z ok 21 - 1. Binary SFNT inspection parses OS/2, hhea, hmtx, fvar, project chars beyond U+2D2F, and metric comparison warnings
+2026-12-25T13:24:26.0559493Z   ---
+2026-12-25T13:24:26.0559826Z   duration_ms: 9.8926
+2026-12-25T13:24:26.0560012Z   type: 'test'
+2026-12-25T13:24:26.0560171Z   ...
+2026-12-25T13:24:26.0560726Z # Subtest: 2. Independent Localization Activation vs Font Rendering diagnostics separate English-text issues from tofu-glyph issues
+2026-12-25T13:24:26.0561588Z ok 22 - 2. Independent Localization Activation vs Font Rendering diagnostics separate English-text issues from tofu-glyph issues
+2026-12-25T13:24:26.0562061Z   ---
+2026-12-25T13:24:26.0562232Z   duration_ms: 1.5289
+2026-12-25T13:24:26.0562410Z   type: 'test'
+2026-12-25T13:24:26.0562565Z   ...
+2026-12-25T13:24:26.0563136Z # Subtest: 3. Bulk integration modes (selected, needs_georgian, all_compatible, force_all_compatible) skip Offline atlases and respect fallbacks
+2026-12-25T13:24:26.0564078Z ok 23 - 3. Bulk integration modes (selected, needs_georgian, all_compatible, force_all_compatible) skip Offline atlases and respect fallbacks
+2026-12-25T13:24:26.0564567Z   ---
+2026-12-25T13:24:26.0564741Z   duration_ms: 0.2051
+2026-12-25T13:24:26.0564920Z   type: 'test'
+2026-12-25T13:24:26.0565080Z   ...
+2026-12-25T13:24:26.0565704Z # Subtest: 4. User font library isolates copies, deduplicates SHA-256, rejects WOFF/corrupt, never mutates originals, and clears assignments on safe delete
+2026-12-25T13:24:26.0566696Z ok 24 - 4. User font library isolates copies, deduplicates SHA-256, rejects WOFF/corrupt, never mutates originals, and clears assignments on safe delete
+2026-12-25T13:24:26.0567214Z   ---
+2026-12-25T13:24:26.0567375Z   duration_ms: 11.326
+2026-12-25T13:24:26.0567553Z   type: 'test'
+2026-12-25T13:24:26.0567830Z   ...
+2026-12-25T13:24:26.4888251Z # Subtest: 5. Game font rescan preserves assignments; rebuildAssignedFontsForBuild & createTestBuildToDisk produce validated fonts + manifests + backup sync
+2026-12-25T13:24:26.4897485Z ok 25 - 5. Game font rescan preserves assignments; rebuildAssignedFontsForBuild & createTestBuildToDisk produce validated fonts + manifests + backup sync
+2026-12-25T13:24:26.4898310Z   ---
+2026-12-25T13:24:26.4898596Z   duration_ms: 674.215
+2026-12-25T13:24:26.4898865Z   type: 'test'
+2026-12-25T13:24:26.4899094Z   ...
+2026-12-25T13:24:26.4899652Z # Subtest: 6. Partial font replacement flags unreplaced font names and uncovered screens (e.g., settings, pause)
+2026-12-25T13:24:26.4900479Z ok 26 - 6. Partial font replacement flags unreplaced font names and uncovered screens (e.g., settings, pause)
+2026-12-25T13:24:26.4900949Z   ---
+2026-12-25T13:24:26.4901175Z   duration_ms: 0.43
+2026-12-25T13:24:26.4901408Z   type: 'test'
+2026-12-25T13:24:26.4901667Z   ...
+2026-12-25T13:24:26.4902202Z # Subtest: 7. CompositeFont never fabricates fake validated .ufont; 8-stage font diagnostics stays honest
+2026-12-25T13:24:26.4903254Z ok 27 - 7. CompositeFont never fabricates fake validated .ufont; 8-stage font diagnostics stays honest
+2026-12-25T13:24:26.4903722Z   ---
+2026-12-25T13:24:26.4905403Z   duration_ms: 5.0711
+2026-12-25T13:24:26.4905649Z   type: 'test'
+2026-12-25T13:24:26.4927422Z   ...
+2026-12-25T13:24:26.4933499Z # Subtest: 8. Live project compatibility ignores untranslated English source text and catches missing Mtavruli uppercase
+2026-12-25T13:24:26.4937668Z ok 28 - 8. Live project compatibility ignores untranslated English source text and catches missing Mtavruli uppercase
+2026-12-25T13:24:26.4940391Z   ---
+2026-12-25T13:24:26.4964465Z   duration_ms: 6.846
+2026-12-25T13:24:26.4964723Z   type: 'test'
+2026-12-25T13:24:26.4964941Z   ...
+2026-12-25T13:24:26.4965337Z # Subtest: 9. 33-font inventory persistence and partial rescan safety test
+2026-12-25T13:24:26.4966974Z ok 29 - 9. 33-font inventory persistence and partial rescan safety test
+2026-12-25T13:24:26.4968025Z   ---
+2026-12-25T13:24:26.4968385Z   duration_ms: 78.3795
+2026-12-25T13:24:26.4968766Z   type: 'test'
+2026-12-25T13:24:26.4968970Z   ...
+2026-12-25T13:24:26.6700794Z # Subtest: geminiPrompts: includes requested candidates, builds rich Georgian system prompt, groups context batches
+2026-12-25T13:24:26.6701904Z ok 30 - geminiPrompts: includes requested candidates, builds rich Georgian system prompt, groups context batches
+2026-12-25T13:24:26.6702398Z   ---
+2026-12-25T13:24:26.6702640Z   duration_ms: 1.6672
+2026-12-25T13:24:26.6702878Z   type: 'test'
+2026-12-25T13:24:26.6703101Z   ...
+2026-12-25T13:24:26.6703555Z # Subtest: geminiPrompts: parses review payload cleanly without inventing numerical scores
+2026-12-25T13:24:26.6704213Z ok 31 - geminiPrompts: parses review payload cleanly without inventing numerical scores
+2026-12-25T13:24:26.6704636Z   ---
+2026-12-25T13:24:26.6704862Z   duration_ms: 0.7484
+2026-12-25T13:24:26.6705134Z   type: 'test'
+2026-12-25T13:24:26.6705355Z   ...
+2026-12-25T13:24:26.6705880Z # Subtest: GeminiCredentialStore: encrypts via safeStorage, masks status, rejects short keys, and clears safely
+2026-12-25T13:24:26.6706628Z ok 32 - GeminiCredentialStore: encrypts via safeStorage, masks status, rejects short keys, and clears safely
+2026-12-25T13:24:26.6707056Z   ---
+2026-12-25T13:24:26.6707266Z   duration_ms: 2.2615
+2026-12-25T13:24:26.6707491Z   type: 'test'
+2026-12-25T13:24:26.6707686Z   ...
+2026-12-25T13:24:26.9495516Z # Subtest: 1. Root empty namespace "" is preserved on .locres serialize and re-parse
+2026-12-25T13:24:26.9500200Z ok 33 - 1. Root empty namespace "" is preserved on .locres serialize and re-parse
+2026-12-25T13:24:26.9500748Z   ---
+2026-12-25T13:24:26.9501053Z   duration_ms: 1.5388
+2026-12-25T13:24:26.9501362Z   type: 'test'
+2026-12-25T13:24:26.9501624Z   ...
+2026-12-25T13:24:26.9502420Z # Subtest: 2. Duplicate (namespace, key) entries deduplicate preferring Georgian translation
+2026-12-25T13:24:26.9503186Z ok 34 - 2. Duplicate (namespace, key) entries deduplicate preferring Georgian translation
+2026-12-25T13:24:26.9503660Z   ---
+2026-12-25T13:24:26.9503936Z   duration_ms: 0.3352
+2026-12-25T13:24:26.9504222Z   type: 'test'
+2026-12-25T13:24:26.9504484Z   ...
+2026-12-25T13:24:26.9505092Z # Subtest: 3. compilePatchPayloadBytes preserves empty namespace "" and computes UE CRC-32 from sourceText
+2026-12-25T13:24:26.9507298Z ok 35 - 3. compilePatchPayloadBytes preserves empty namespace "" and computes UE CRC-32 from sourceText
+2026-12-25T13:24:26.9507893Z   ---
+2026-12-25T13:24:26.9508194Z   duration_ms: 1.2094
+2026-12-25T13:24:26.9508477Z   type: 'test'
+2026-12-25T13:24:26.9508738Z   ...
+2026-12-25T13:24:26.9509343Z # Subtest: 4. detectLocalizationTargetsFromEntries extracts real project root, target name, culture and filename
+2026-12-25T13:24:26.9510273Z ok 36 - 4. detectLocalizationTargetsFromEntries extracts real project root, target name, culture and filename
+2026-12-25T13:24:26.9510835Z   ---
+2026-12-25T13:24:26.9512225Z   duration_ms: 7.1765
+2026-12-25T13:24:26.9515482Z   type: 'test'
+2026-12-25T13:24:26.9518535Z   ...
+2026-12-25T13:24:26.9521074Z # Subtest: 5. diagnoseLocalizationActivation defaults to override_all and supports override_existing/both/new_culture
+2026-12-25T13:24:26.9527858Z ok 37 - 5. diagnoseLocalizationActivation defaults to override_all and supports override_existing/both/new_culture
+2026-12-25T13:24:26.9543272Z   ---
+2026-12-25T13:24:26.9543575Z   duration_ms: 0.8163
+2026-12-25T13:24:26.9543855Z   type: 'test'
+2026-12-25T13:24:26.9544110Z   ...
+2026-12-25T13:24:26.9544618Z # Subtest: 6. Disk Unreal root detection + stale QartuGame _P.pak replacement + SHA-256 restore
+2026-12-25T13:24:26.9545312Z ok 38 - 6. Disk Unreal root detection + stale QartuGame _P.pak replacement + SHA-256 restore
+2026-12-25T13:24:26.9545796Z   ---
+2026-12-25T13:24:26.9546060Z   duration_ms: 12.0235
+2026-12-25T13:24:26.9546338Z   type: 'test'
+2026-12-25T13:24:26.9546601Z   ...
+2026-12-25T13:24:26.9547159Z # Subtest: 7. UE5 .locres v3 matches real working Tranzio CityHash64 hash, root namespace bytes, and refCount
+2026-12-25T13:24:26.9547939Z ok 39 - 7. UE5 .locres v3 matches real working Tranzio CityHash64 hash, root namespace bytes, and refCount
+2026-12-25T13:24:26.9548412Z   ---
+2026-12-25T13:24:26.9548668Z   duration_ms: 0.9036
+2026-12-25T13:24:26.9548936Z   type: 'test'
+2026-12-25T13:24:26.9549189Z   ...
+2026-12-25T13:24:26.9549745Z # Subtest: 8. discoverSiblingLocalizationCultures finds en + ru cultures inside extracted archive folder
+2026-12-25T13:24:26.9550556Z ok 40 - 8. discoverSiblingLocalizationCultures finds en + ru cultures inside extracted archive folder
+2026-12-25T13:24:26.9551049Z   ---
+2026-12-25T13:24:26.9551303Z   duration_ms: 4.9587
+2026-12-25T13:24:26.9551566Z   type: 'test'
+2026-12-25T13:24:26.9552028Z   ...
+2026-12-25T13:24:26.9552619Z # Subtest: 9. resolveTargetUeModsDir and inferUnrealRootFromModsPath target exact I Have No Change ~mods path
+2026-12-25T13:24:26.9553479Z ok 41 - 9. resolveTargetUeModsDir and inferUnrealRootFromModsPath target exact I Have No Change ~mods path
+2026-12-25T13:24:26.9553976Z   ---
+2026-12-25T13:24:26.9556307Z   duration_ms: 0.6199
+2026-12-25T13:24:26.9556724Z   type: 'test'
+2026-12-25T13:24:26.9556974Z   ...
+2026-12-25T13:24:26.9557645Z # Subtest: 10. installBuiltArtifactsIntoModsFolder copies .pak, .utoc, and .ucas directly to ~mods and cleans stale QartuGame files
+2026-12-25T13:24:26.9558648Z ok 42 - 10. installBuiltArtifactsIntoModsFolder copies .pak, .utoc, and .ucas directly to ~mods and cleans stale QartuGame files
+2026-12-25T13:24:26.9559221Z   ---
+2026-12-25T13:24:26.9559478Z   duration_ms: 29.1464
+2026-12-25T13:24:26.9559755Z   type: 'test'
+2026-12-25T13:24:26.9560009Z   ...
+2026-12-25T13:24:26.9560737Z # Subtest: 11. mergeTranslationsIntoSourceLocres preserves unrelated keys, duplicate text with distinct keys, and per-culture hashes
+2026-12-25T13:24:26.9562448Z ok 43 - 11. mergeTranslationsIntoSourceLocres preserves unrelated keys, duplicate text with distinct keys, and per-culture hashes
+2026-12-25T13:24:26.9563102Z   ---
+2026-12-25T13:24:26.9563346Z   duration_ms: 0.7673
+2026-12-25T13:24:26.9563628Z   type: 'test'
+2026-12-25T13:24:26.9563876Z   ...
+2026-12-25T13:24:26.9564402Z # Subtest: 12. verifyLocresRoundTrip passes on valid v3 output and catches altered or missing keys
+2026-12-25T13:24:26.9565160Z ok 44 - 12. verifyLocresRoundTrip passes on valid v3 output and catches altered or missing keys
+2026-12-25T13:24:26.9565640Z   ---
+2026-12-25T13:24:26.9565889Z   duration_ms: 0.4444
+2026-12-25T13:24:26.9566151Z   type: 'test'
+2026-12-25T13:24:26.9566391Z   ...
+2026-12-25T13:24:26.9567091Z # Subtest: 13. selected_cultures, missing .locmeta, previewLocalizationOutputPaths, and 8-step verificationChecks stay honest about runtime status
+2026-12-25T13:24:26.9568223Z ok 45 - 13. selected_cultures, missing .locmeta, previewLocalizationOutputPaths, and 8-step verificationChecks stay honest about runtime status
+2026-12-25T13:24:26.9568971Z   ---
+2026-12-25T13:24:26.9569235Z   duration_ms: 0.2211
+2026-12-25T13:24:26.9569525Z   type: 'test'
+2026-12-25T13:24:26.9569780Z   ...
+2026-12-25T13:24:26.9570570Z # Subtest: 14. GitHub Actions workflow uses Node 24 actions and package.json declares electron/electron-builder explicitly
+2026-12-25T13:24:26.9571492Z ok 46 - 14. GitHub Actions workflow uses Node 24 actions and package.json declares electron/electron-builder explicitly
+2026-12-25T13:24:26.9572020Z   ---
+2026-12-25T13:24:26.9572281Z   duration_ms: 0.3358
+2026-12-25T13:24:26.9572560Z   type: 'test'
+2026-12-25T13:24:26.9572801Z   ...
+2026-12-25T13:24:26.9573471Z # Subtest: 15. Positive-length CP-1252 ANSI FStrings in .locres decode cleanly without injecting U+FFFD, and round-trip detects literal U+FFFD
+2026-12-25T13:24:26.9574497Z ok 47 - 15. Positive-length CP-1252 ANSI FStrings in .locres decode cleanly without injecting U+FFFD, and round-trip detects literal U+FFFD
+2026-12-25T13:24:26.9575089Z   ---
+2026-12-25T13:24:26.9575344Z   duration_ms: 0.4764
+2026-12-25T13:24:26.9575611Z   type: 'test'
+2026-12-25T13:24:26.9575865Z   ...
+2026-12-25T13:24:27.5146269Z # Subtest: semantic JSON & INI filtering excludes config/technical keys and keeps dialogue
+2026-12-25T13:24:27.5154496Z ok 48 - semantic JSON & INI filtering excludes config/technical keys and keeps dialogue
+2026-12-25T13:24:27.5155497Z   ---
+2026-12-25T13:24:27.5155829Z   duration_ms: 2.3554
+2026-12-25T13:24:27.5156127Z   type: 'test'
+2026-12-25T13:24:27.5156394Z   ...
+2026-12-25T13:24:27.5156925Z # Subtest: strict culture filtering blocks non-matching cultures and raw diagnostic candidates
+2026-12-25T13:24:27.5157680Z ok 49 - strict culture filtering blocks non-matching cultures and raw diagnostic candidates
+2026-12-25T13:24:27.5163323Z   ---
+2026-12-25T13:24:27.5163639Z   duration_ms: 0.2078
+2026-12-25T13:24:27.5163933Z   type: 'test'
+2026-12-25T13:24:27.5164198Z   ...
+2026-12-25T13:24:27.5167221Z # Subtest: archive target selector reports skipped targets instead of silently truncating
+2026-12-25T13:24:27.5168157Z ok 50 - archive target selector reports skipped targets instead of silently truncating
+2026-12-25T13:24:27.5168494Z   ---
+2026-12-25T13:24:27.5168670Z   duration_ms: 6.9273
+2026-12-25T13:24:27.5168860Z   type: 'test'
+2026-12-25T13:24:27.5169017Z   ...
+2026-12-25T13:24:27.5169497Z # Subtest: fontInspector handles Format 12 startGlyph=0, Georgian ranges, punctuation, digits, and real byte size
+2026-12-25T13:24:27.5170172Z ok 51 - fontInspector handles Format 12 startGlyph=0, Georgian ranges, punctuation, digits, and real byte size
+2026-12-25T13:24:27.5170546Z   ---
+2026-12-25T13:24:27.5170700Z   duration_ms: 1.0952
+2026-12-25T13:24:27.5170867Z   type: 'test'
+2026-12-25T13:24:27.5171029Z   ...
+2026-12-25T13:24:27.5171438Z # Subtest: georgianQuality: indexed TM matching finds exact/fuzzy hits and detects broken_markup
+2026-12-25T13:24:27.5172287Z ok 52 - georgianQuality: indexed TM matching finds exact/fuzzy hits and detects broken_markup
+2026-12-25T13:24:27.5172643Z   ---
+2026-12-25T13:24:27.5172812Z   duration_ms: 3.8977
+2026-12-25T13:24:27.5172988Z   type: 'test'
+2026-12-25T13:24:27.5173144Z   ...
+2026-12-25T13:24:27.5173602Z # Subtest: geminiService: classifies daily quota and invalid JSON errors and tracks parent/child cancellation
+2026-12-25T13:24:27.5174318Z ok 53 - geminiService: classifies daily quota and invalid JSON errors and tracks parent/child cancellation
+2026-12-25T13:24:27.5174588Z   ---
+2026-12-25T13:24:27.5174694Z   duration_ms: 0.332
+2026-12-25T13:24:27.5174810Z   type: 'test'
+2026-12-25T13:24:27.5174914Z   ...
+2026-12-25T13:24:27.5175248Z # Subtest: QartuDatabase v5: exposes driver info, paginated search, entry counts, usage history, KB, fingerprints, and backups
+2026-12-25T13:24:27.5175873Z ok 54 - QartuDatabase v5: exposes driver info, paginated search, entry counts, usage history, KB, fingerprints, and backups
+2026-12-25T13:24:27.5176144Z   ---
+2026-12-25T13:24:27.5176262Z   duration_ms: 70.5959
+2026-12-25T13:24:27.5176537Z   type: 'test'
+2026-12-25T13:24:27.5176641Z   ...
+2026-12-25T13:24:27.5176935Z # Subtest: gameUpdateService: preserves approved Georgian translations and flags changed/added/removed resources
+2026-12-25T13:24:27.5177514Z ok 55 - gameUpdateService: preserves approved Georgian translations and flags changed/added/removed resources
+2026-12-25T13:24:27.5177775Z   ---
+2026-12-25T13:24:27.5177887Z   duration_ms: 0.4556
+2026-12-25T13:24:27.5178003Z   type: 'test'
+2026-12-25T13:24:27.5178105Z   ...
+2026-12-25T13:24:27.7011017Z # Subtest: Gemini speed optimizations: compact prompt, dedup key, batch packing, and model cooldown circuit-breaker
+2026-12-25T13:24:27.7012136Z ok 56 - Gemini speed optimizations: compact prompt, dedup key, batch packing, and model cooldown circuit-breaker
+2026-12-25T13:24:27.7012716Z   ---
+2026-12-25T13:24:27.7013008Z   duration_ms: 178.145
+2026-12-25T13:24:27.7013297Z   type: 'test'
+2026-12-25T13:24:27.7013564Z   ...
+2026-12-25T13:24:27.7015576Z # Subtest: isOpaqueHashKey, default fallback ordering, and sticky healthy-model routing
+2026-12-25T13:24:27.7017680Z ok 57 - isOpaqueHashKey, default fallback ordering, and sticky healthy-model routing
+2026-12-25T13:24:27.7018133Z   ---
+2026-12-25T13:24:27.7018418Z   duration_ms: 0.5464
+2026-12-25T13:24:27.7018697Z   type: 'test'
+2026-12-25T13:24:27.7018957Z   ...
+2026-12-25T13:24:27.7019448Z # Subtest: tmEngine: exact, placeholder-safe normalized, fuzzy, and context-aware matching
+2026-12-25T13:24:27.7020136Z ok 58 - tmEngine: exact, placeholder-safe normalized, fuzzy, and context-aware matching
+2026-12-25T13:24:27.7020580Z   ---
+2026-12-25T13:24:27.7020841Z   duration_ms: 1.4889
+2026-12-25T13:24:27.7021109Z   type: 'test'
+2026-12-25T13:24:27.7021359Z   ...
+2026-12-25T13:24:27.7021932Z # Subtest: tmEngine: merge protects approved records, keeps version history, and prevents cross-speaker merge
+2026-12-25T13:24:27.7022769Z ok 59 - tmEngine: merge protects approved records, keeps version history, and prevents cross-speaker merge
+2026-12-25T13:24:27.7024470Z   ---
+2026-12-25T13:24:27.7024780Z   duration_ms: 0.2466
+2026-12-25T13:24:27.7025068Z   type: 'test'
+2026-12-25T13:24:27.7025321Z   ...
+2026-12-25T13:24:27.7025988Z # Subtest: tmEngine: applyTmBeforeGeminiBatch defaults auto-apply off, excludes reused matches when enabled, and reports honest savings
+2026-12-25T13:24:27.7026981Z ok 60 - tmEngine: applyTmBeforeGeminiBatch defaults auto-apply off, excludes reused matches when enabled, and reports honest savings
+2026-12-25T13:24:27.7027561Z   ---
+2026-12-25T13:24:27.7027830Z   duration_ms: 0.7251
+2026-12-25T13:24:27.7028099Z   type: 'test'
+2026-12-25T13:24:27.7028357Z   ...
+2026-12-25T13:24:27.7028850Z # Subtest: tmEngine: previewTmImport classifies new, duplicate, conflict, and invalid rows
+2026-12-25T13:24:27.7029532Z ok 61 - tmEngine: previewTmImport classifies new, duplicate, conflict, and invalid rows
+2026-12-25T13:24:27.7030099Z   ---
+2026-12-25T13:24:27.7033467Z   duration_ms: 0.3394
+2026-12-25T13:24:27.7048358Z   type: 'test'
+2026-12-25T13:24:27.7060586Z   ...
+2026-12-25T13:24:27.7061094Z # Subtest: QartuDatabase v6: TM pagination, upsert, delete, and usage events persist
+2026-12-25T13:24:27.7061735Z ok 62 - QartuDatabase v6: TM pagination, upsert, delete, and usage events persist
+2026-12-25T13:24:27.7062136Z   ---
+2026-12-25T13:24:27.7062394Z   duration_ms: 2.9775
+2026-12-25T13:24:27.7062667Z   type: 'test'
+2026-12-25T13:24:27.7062912Z   ...
+2026-12-25T13:24:28.3558572Z # Subtest: testBuildEngine: partial translation Test Build preserves untranslated and broken-token lines cleanly
+2026-12-25T13:24:28.3562501Z ok 63 - testBuildEngine: partial translation Test Build preserves untranslated and broken-token lines cleanly
+2026-12-25T13:24:28.3565634Z   ---
+2026-12-25T13:24:28.3568114Z   duration_ms: 2.951
+2026-12-25T13:24:28.3593518Z   type: 'test'
+2026-12-25T13:24:28.3594733Z   ...
+2026-12-25T13:24:28.3595450Z # Subtest: patchService: createTestBuildToDisk writes isolated numbered test builds and manifests
+2026-12-25T13:24:28.3596509Z ok 64 - patchService: createTestBuildToDisk writes isolated numbered test builds and manifests
+2026-12-25T13:24:28.3597149Z   ---
+2026-12-25T13:24:28.3597904Z   duration_ms: 7.4435
+2026-12-25T13:24:28.3601874Z   type: 'test'
+2026-12-25T13:24:28.3602218Z   ...
+2026-12-25T13:24:28.3602833Z # Subtest: gameDetector: detects Win64-Shipping preferred executable & blocks path traversal / non-exe launch
+2026-12-25T13:24:28.3603640Z ok 65 - gameDetector: detects Win64-Shipping preferred executable & blocks path traversal / non-exe launch
+2026-12-25T13:24:28.3604125Z   ---
+2026-12-25T13:24:28.3604398Z   duration_ms: 5.9907
+2026-12-25T13:24:28.3604667Z   type: 'test'
+2026-12-25T13:24:28.3604917Z   ...
+2026-12-25T13:24:28.3605474Z # Subtest: database + backupService: deduplication, sole backup protection, pre-restore snapshot, and recovery
+2026-12-25T13:24:28.3606318Z ok 66 - database + backupService: deduplication, sole backup protection, pre-restore snapshot, and recovery
+2026-12-25T13:24:28.3606826Z   ---
+2026-12-25T13:24:28.3607083Z   duration_ms: 74.0405
+2026-12-25T13:24:28.3607352Z   type: 'test'
+2026-12-25T13:24:28.3607615Z   ...
+2026-12-25T13:24:28.3614405Z # Subtest: diagnosticsService: runs full health checks and safe repair actions accurately
+2026-12-25T13:24:28.3615092Z ok 67 - diagnosticsService: runs full health checks and safe repair actions accurately
+2026-12-25T13:24:28.3615524Z   ---
+2026-12-25T13:24:28.3615787Z   duration_ms: 81.6114
+2026-12-25T13:24:28.3616054Z   type: 'test'
+2026-12-25T13:24:28.3616297Z   ...
+2026-12-25T13:24:28.3616934Z # Subtest: browserReliability: delta recovery deduplicates unchanged autosaves, restores cleanly, and survives QuotaExceededError
+2026-12-25T13:24:28.3617864Z ok 68 - browserReliability: delta recovery deduplicates unchanged autosaves, restores cleanly, and survives QuotaExceededError
+2026-12-25T13:24:28.3618400Z   ---
+2026-12-25T13:24:28.3618700Z   duration_ms: 1.3777
+2026-12-25T13:24:28.3618988Z   type: 'test'
+2026-12-25T13:24:28.3619222Z   ...
+2026-12-25T13:24:28.6638445Z # Subtest: inspectPeBuffer accurately decodes x64, x86, arm64, version info, and rejects non-PE/non-DLL
+2026-12-25T13:24:28.6654965Z ok 69 - inspectPeBuffer accurately decodes x64, x86, arm64, version info, and rejects non-PE/non-DLL
+2026-12-25T13:24:28.6655695Z   ---
+2026-12-25T13:24:28.6656053Z   duration_ms: 1.1267
+2026-12-25T13:24:28.6656364Z   type: 'test'
+2026-12-25T13:24:28.6656638Z   ...
+2026-12-25T13:24:28.6657227Z # Subtest: detectOodleLibraries finds multi-version game & UE Oodle DLLs read-only and flags x86 incompatible
+2026-12-25T13:24:28.6658087Z ok 70 - detectOodleLibraries finds multi-version game & UE Oodle DLLs read-only and flags x86 incompatible
+2026-12-25T13:24:28.6658588Z   ---
+2026-12-25T13:24:28.6658859Z   duration_ms: 8.1664
+2026-12-25T13:24:28.6659146Z   type: 'test'
+2026-12-25T13:24:28.6659403Z   ...
+2026-12-25T13:24:28.6660464Z # Subtest: configureOodleDll rejects incompatible DLLs, stages valid x64 safely in toolsDir, persists in DB, and does not claim archive-verified prematurely
+2026-12-25T13:24:28.6661657Z ok 71 - configureOodleDll rejects incompatible DLLs, stages valid x64 safely in toolsDir, persists in DB, and does not claim archive-verified prematurely
+2026-12-25T13:24:28.6662293Z   ---
+2026-12-25T13:24:28.6662566Z   duration_ms: 118.2673
+2026-12-25T13:24:28.6662841Z   type: 'test'
+2026-12-25T13:24:28.6663084Z   ...
+2026-12-25T13:24:28.6663667Z # Subtest: parseRepakInfoOutput and classifyArchiveError strictly separate Oodle, Zlib/None, and AES encryption
+2026-12-25T13:24:28.6664480Z ok 72 - parseRepakInfoOutput and classifyArchiveError strictly separate Oodle, Zlib/None, and AES encryption
+2026-12-25T13:24:28.6665258Z   ---
+2026-12-25T13:24:28.6665654Z   duration_ms: 0.7165
+2026-12-25T13:24:28.6665926Z   type: 'test'
+2026-12-25T13:24:28.6666181Z   ...
+2026-12-25T13:24:28.6666578Z # Subtest: inspectOodleDllFile rejects missing files cleanly
+2026-12-25T13:24:28.6667341Z ok 73 - inspectOodleDllFile rejects missing files cleanly
+2026-12-25T13:24:28.6667713Z   ---
+2026-12-25T13:24:28.6733046Z   duration_ms: 0.2079
+2026-12-25T13:24:28.6733369Z   type: 'test'
+2026-12-25T13:24:28.6733620Z   ...
+2026-12-25T13:24:29.2743738Z # Subtest: gemini fallback: switches on rate limit and stops immediately on invalid API key
+2026-12-25T13:24:29.2744834Z ok 74 - gemini fallback: switches on rate limit and stops immediately on invalid API key
+2026-12-25T13:24:29.2745613Z   ---
+2026-12-25T13:24:29.2749970Z   duration_ms: 180.5497
+2026-12-25T13:24:29.2750249Z   type: 'test'
+2026-12-25T13:24:29.2751041Z   ...
+2026-12-25T13:24:29.2764224Z # Subtest: PAK comparison diff: classifies added, replaced, baseOnly, localization, and font files
+2026-12-25T13:24:29.2764970Z ok 75 - PAK comparison diff: classifies added, replaced, baseOnly, localization, and font files
+2026-12-25T13:24:29.2765407Z   ---
+2026-12-25T13:24:29.2765662Z   duration_ms: 6.7445
+2026-12-25T13:24:29.2765917Z   type: 'test'
+2026-12-25T13:24:29.2766127Z   ...
+2026-12-25T13:24:29.2768790Z # Subtest: selective auto-extraction: prioritizes localization/fonts, tags unstructured candidates, and classifies audio
+2026-12-25T13:24:29.2770717Z ok 76 - selective auto-extraction: prioritizes localization/fonts, tags unstructured candidates, and classifies audio
+2026-12-25T13:24:29.2771229Z   ---
+2026-12-25T13:24:29.2771453Z   duration_ms: 2.7235
+2026-12-25T13:24:29.2771696Z   type: 'test'
+2026-12-25T13:24:29.2771904Z   ...
+2026-12-25T13:24:29.2772449Z # Subtest: QartuDatabase: incremental upserts, fonts/audio/subtitles/checkpoints/artwork cache, and cascade delete
+2026-12-25T13:24:29.2773299Z ok 77 - QartuDatabase: incremental upserts, fonts/audio/subtitles/checkpoints/artwork cache, and cascade delete
+2026-12-25T13:24:29.2773785Z   ---
+2026-12-25T13:24:29.2774005Z   duration_ms: 7.8027
+2026-12-25T13:24:29.2774232Z   type: 'test'
+2026-12-25T13:24:29.2774454Z   ...
+2026-12-25T13:24:29.2775025Z # Subtest: artworkService & credentials: SSRF host allowlist, title normalization, DPAPI store, and install path resolution
+2026-12-25T13:24:29.2775903Z ok 78 - artworkService & credentials: SSRF host allowlist, title normalization, DPAPI store, and install path resolution
+2026-12-25T13:24:29.2776406Z   ---
+2026-12-25T13:24:29.2777852Z   duration_ms: 4.3262
+2026-12-25T13:24:29.2778109Z   type: 'test'
+2026-12-25T13:24:29.2778321Z   ...
+2026-12-25T13:24:29.5153711Z # Subtest: 1. tokenProtector detects leaked mask placeholders, unbalanced UE RichText tags, and invisible-only text
+2026-12-25T13:24:29.5157607Z ok 79 - 1. tokenProtector detects leaked mask placeholders, unbalanced UE RichText tags, and invisible-only text
+2026-12-25T13:24:29.5158195Z   ---
+2026-12-25T13:24:29.5158460Z   duration_ms: 2.4001
+2026-12-25T13:24:29.5158735Z   type: 'test'
+2026-12-25T13:24:29.5159489Z   ...
+2026-12-25T13:24:29.5172798Z # Subtest: 2. CityHash64 UTF-16LE helper is deterministic across length buckets and matches verified UE5 key
+2026-12-25T13:24:29.5176301Z ok 80 - 2. CityHash64 UTF-16LE helper is deterministic across length buckets and matches verified UE5 key
+2026-12-25T13:24:29.5181443Z   ---
+2026-12-25T13:24:29.5183859Z   duration_ms: 0.7856
+2026-12-25T13:24:29.5184236Z   type: 'test'
+2026-12-25T13:24:29.5184461Z   ...
+2026-12-25T13:24:29.5185076Z # Subtest: 3. .locres v3 round-trip preserves Georgian subtitles and flags leaked placeholders, broken markup, and invisible text
+2026-12-25T13:24:29.5186005Z ok 81 - 3. .locres v3 round-trip preserves Georgian subtitles and flags leaked placeholders, broken markup, and invisible text
+2026-12-25T13:24:29.5186523Z   ---
+2026-12-25T13:24:29.5186747Z   duration_ms: 1.4991
+2026-12-25T13:24:29.5186985Z   type: 'test'
+2026-12-25T13:24:29.5187185Z   ...
+2026-12-25T13:24:29.5187818Z # Subtest: 4. mergeTranslationsIntoSourceLocres reports unmatched keys and rejects invisible overrides while preserving menu keys
+2026-12-25T13:24:29.5188788Z ok 82 - 4. mergeTranslationsIntoSourceLocres reports unmatched keys and rejects invisible overrides while preserving menu keys
+2026-12-25T13:24:29.5189611Z   ---
+2026-12-25T13:24:29.5189833Z   duration_ms: 0.3811
+2026-12-25T13:24:29.5190071Z   type: 'test'
+2026-12-25T13:24:29.5190279Z   ...
+2026-12-25T13:24:29.5190856Z # Subtest: 5. prepareTestBuildEntries and compilePatchPayloadBytes guard against leaked tokens and invisible strings
+2026-12-25T13:24:29.5191696Z ok 83 - 5. prepareTestBuildEntries and compilePatchPayloadBytes guard against leaked tokens and invisible strings
+2026-12-25T13:24:29.5192195Z   ---
+2026-12-25T13:24:29.5192412Z   duration_ms: 1.0821
+2026-12-25T13:24:29.5192628Z   type: 'test'
+2026-12-25T13:24:29.5192830Z   ...
+2026-12-25T13:24:29.5193450Z # Subtest: 6. partitionEntriesByBuildTarget and detectLocalizationTargetsFromEntries isolate DataTable and SRT/VTT from Game.locres
+2026-12-25T13:24:29.5194828Z ok 84 - 6. partitionEntriesByBuildTarget and detectLocalizationTargetsFromEntries isolate DataTable and SRT/VTT from Game.locres
+2026-12-25T13:24:29.5195530Z   ---
+2026-12-25T13:24:29.5195763Z   duration_ms: 0.4182
+2026-12-25T13:24:29.5195994Z   type: 'test'
+2026-12-25T13:24:29.5196205Z   ...
+2026-12-25T13:24:29.5196766Z # Subtest: 7. diagnoseFontRendering flags unreplaced subtitle/dialogue fonts and variable fvar replacement fonts
+2026-12-25T13:24:29.5197558Z ok 85 - 7. diagnoseFontRendering flags unreplaced subtitle/dialogue fonts and variable fvar replacement fonts
+2026-12-25T13:24:29.5198022Z   ---
+2026-12-25T13:24:29.5198240Z   duration_ms: 1.003
+2026-12-25T13:24:29.5198467Z   type: 'test'
+2026-12-25T13:24:29.5198669Z   ...
+2026-12-25T13:24:29.5199263Z # Subtest: 8. archive target selection and QartuUeHelper source include DT_AudioLines/voiceline assets and drop fake FontFace success
+2026-12-25T13:24:29.5200211Z ok 86 - 8. archive target selection and QartuUeHelper source include DT_AudioLines/voiceline assets and drop fake FontFace success
+2026-12-25T13:24:29.5200733Z   ---
+2026-12-25T13:24:29.5200955Z   duration_ms: 7.2867
+2026-12-25T13:24:29.5201183Z   type: 'test'
+2026-12-25T13:24:29.5201397Z   ...
+2026-12-25T13:24:29.5201874Z # Subtest: 9. createTestBuildToDisk warns honestly when DataTable subtitle assets are unextracted
+2026-12-25T13:24:29.5204289Z ok 87 - 9. createTestBuildToDisk warns honestly when DataTable subtitle assets are unextracted
+2026-12-25T13:24:29.5204974Z   ---
+2026-12-25T13:24:29.5205301Z   duration_ms: 5.2321
+2026-12-25T13:24:29.5205586Z   type: 'test'
+2026-12-25T13:24:29.5205833Z   ...
+2026-12-25T13:24:29.5207068Z # Subtest: 10. QartuUeHelper retains standalone .ufont files when parent .uasset fails to load or lacks FontFace exports
+2026-12-25T13:24:29.5207870Z ok 88 - 10. QartuUeHelper retains standalone .ufont files when parent .uasset fails to load or lacks FontFace exports
+2026-12-25T13:24:29.5208422Z   ---
+2026-12-25T13:24:29.5208678Z   duration_ms: 0.5485
+2026-12-25T13:24:29.5208954Z   type: 'test'
+2026-12-25T13:24:29.5209429Z   ...
+2026-12-25T13:24:29.5210040Z # Subtest: 11. computeFontCompatibility keeps .ufont containers replaceable even with legacy unsupported status
+2026-12-25T13:24:29.5210918Z ok 89 - 11. computeFontCompatibility keeps .ufont containers replaceable even with legacy unsupported status
+2026-12-25T13:24:29.5211446Z   ---
+2026-12-25T13:24:29.5211702Z   duration_ms: 0.1185
+2026-12-25T13:24:29.5211970Z   type: 'test'
+2026-12-25T13:24:29.5212217Z   ...
+2026-12-25T13:24:29.5212833Z # Subtest: 12. diagnoseFontRendering flags Slate-only font scans/PAKs, missing Mtavruli, and missing project chars honestly
+2026-12-25T13:24:29.5216734Z ok 90 - 12. diagnoseFontRendering flags Slate-only font scans/PAKs, missing Mtavruli, and missing project chars honestly
+2026-12-25T13:24:29.5217378Z   ---
+2026-12-25T13:24:29.5217662Z   duration_ms: 0.2894
+2026-12-25T13:24:29.5217941Z   type: 'test'
+2026-12-25T13:24:29.5218196Z   ...
+2026-12-25T13:24:29.5218915Z # Subtest: 13. findSfntOffsetNode locates embedded TTF inside .ufont wrapper and activation report warns on single culture without .locmeta
+2026-12-25T13:24:29.5227029Z ok 91 - 13. findSfntOffsetNode locates embedded TTF inside .ufont wrapper and activation report warns on single culture without .locmeta
+2026-12-25T13:24:29.5227711Z   ---
+2026-12-25T13:24:29.5228002Z   duration_ms: 0.2232
+2026-12-25T13:24:29.5228289Z   type: 'test'
+2026-12-25T13:24:29.5228545Z   ...
+2026-12-25T13:24:29.6883820Z # Subtest: themes: DEFAULT_THEME_SETTINGS and THEME_PRESETS define valid Royal Violet and 6 presets
+2026-12-25T13:24:29.6889510Z ok 92 - themes: DEFAULT_THEME_SETTINGS and THEME_PRESETS define valid Royal Violet and 6 presets
+2026-12-25T13:24:29.6890075Z   ---
+2026-12-25T13:24:29.6890371Z   duration_ms: 1.2692
+2026-12-25T13:24:29.6890656Z   type: 'test'
+2026-12-25T13:24:29.6890909Z   ...
+2026-12-25T13:24:29.6891418Z # Subtest: themes: isValidHexColor, normalizeHex, and hexToRgb handle valid and invalid inputs
+2026-12-25T13:24:29.6892146Z ok 93 - themes: isValidHexColor, normalizeHex, and hexToRgb handle valid and invalid inputs
+2026-12-25T13:24:29.6892615Z   ---
+2026-12-25T13:24:29.6892889Z   duration_ms: 0.2014
+2026-12-25T13:24:29.6893162Z   type: 'test'
+2026-12-25T13:24:29.6893407Z   ...
+2026-12-25T13:24:29.6893887Z # Subtest: themes: generateThemeFromCustomHex derives tokens and WCAG contrast foreground
+2026-12-25T13:24:29.6894608Z ok 94 - themes: generateThemeFromCustomHex derives tokens and WCAG contrast foreground
+2026-12-25T13:24:29.6895051Z   ---
+2026-12-25T13:24:29.6895314Z   duration_ms: 0.2867
+2026-12-25T13:24:29.6895592Z   type: 'test'
+2026-12-25T13:24:29.6895831Z   ...
+2026-12-25T13:24:29.6896326Z # Subtest: themes: resolveThemeTokens handles presets, valid custom hex, and invalid custom fallback
+2026-12-25T13:24:29.6897334Z ok 95 - themes: resolveThemeTokens handles presets, valid custom hex, and invalid custom fallback
+2026-12-25T13:24:29.6897781Z   ---
+2026-12-25T13:24:29.6898156Z   duration_ms: 0.1523
+2026-12-25T13:24:29.6898452Z   type: 'test'
+2026-12-25T13:24:29.6898692Z   ...
+2026-12-25T13:24:29.8525772Z # Subtest: tray menu labels match Georgian and English interface languages
+2026-12-25T13:24:29.8526573Z ok 96 - tray menu labels match Georgian and English interface languages
+2026-12-25T13:24:29.8527141Z   ---
+2026-12-25T13:24:29.8527470Z   duration_ms: 1.0019
+2026-12-25T13:24:29.8527757Z   type: 'test'
+2026-12-25T13:24:29.8528021Z   ...
+2026-12-25T13:24:29.8528522Z # Subtest: minimizeToTray defaults to true and intentional Exit always quits
+2026-12-25T13:24:29.8529123Z ok 97 - minimizeToTray defaults to true and intentional Exit always quits
+2026-12-25T13:24:29.8529509Z   ---
+2026-12-25T13:24:29.8529774Z   duration_ms: 0.1169
+2026-12-25T13:24:29.8530044Z   type: 'test'
+2026-12-25T13:24:29.8530297Z   ...
+2026-12-25T13:24:29.8530826Z # Subtest: resolveTrayIconCandidates prioritizes packaged resources/icon.ico and dev build/icon.ico
+2026-12-25T13:24:29.8531942Z ok 98 - resolveTrayIconCandidates prioritizes packaged resources/icon.ico and dev build/icon.ico
+2026-12-25T13:24:29.8532465Z   ---
+2026-12-25T13:24:29.8532726Z   duration_ms: 0.3034
+2026-12-25T13:24:29.8533002Z   type: 'test'
+2026-12-25T13:24:29.8533244Z   ...
+2026-12-25T13:24:29.8533632Z # Subtest: build/icon.ico is a valid multi-resolution Windows ICO asset
+2026-12-25T13:24:29.8534152Z ok 99 - build/icon.ico is a valid multi-resolution Windows ICO asset
+2026-12-25T13:24:29.8534510Z   ---
+2026-12-25T13:24:29.8534758Z   duration_ms: 0.2644
+2026-12-25T13:24:29.8535011Z   type: 'test'
+2026-12-25T13:24:29.8535252Z   ...
+2026-12-25T13:24:29.8535929Z # Subtest: electron-builder.yml and electron/main.ts wire packaging, single-instance lock, and tray lifecycle
+2026-12-25T13:24:29.8540730Z ok 100 - electron-builder.yml and electron/main.ts wire packaging, single-instance lock, and tray lifecycle
+2026-12-25T13:24:29.8541467Z   ---
+2026-12-25T13:24:29.8541721Z   duration_ms: 0.8345
+2026-12-25T13:24:29.8541984Z   type: 'test'
+2026-12-25T13:24:29.8542440Z   ...
+2026-12-25T13:24:30.2621975Z # Subtest: central release configuration targets public Gogson25/QartuGame-Releases and standardized assets
+2026-12-25T13:24:30.2623641Z ok 101 - central release configuration targets public Gogson25/QartuGame-Releases and standardized assets
+2026-12-25T13:24:30.2624221Z   ---
+2026-12-25T13:24:30.2624509Z   duration_ms: 2.7529
+2026-12-25T13:24:30.2624784Z   type: 'test'
+2026-12-25T13:24:30.2625032Z   ...
+2026-12-25T13:24:30.2625415Z # Subtest: semver parsing, comparison, and prerelease ordering
+2026-12-25T13:24:30.2625923Z ok 102 - semver parsing, comparison, and prerelease ordering
+2026-12-25T13:24:30.2626279Z   ---
+2026-12-25T13:24:30.2626519Z   duration_ms: 1.057
+2026-12-25T13:24:30.2626774Z   type: 'test'
+2026-12-25T13:24:30.2627004Z   ...
+2026-12-25T13:24:30.2627363Z # Subtest: release channel classification and downgrade protection
+2026-12-25T13:24:30.2627837Z ok 103 - release channel classification and downgrade protection
+2026-12-25T13:24:30.2628183Z   ---
+2026-12-25T13:24:30.2629357Z   duration_ms: 0.1315
+2026-12-25T13:24:30.2645710Z   type: 'test'
+2026-12-25T13:24:30.2645983Z   ...
+2026-12-25T13:24:30.2646519Z # Subtest: security helpers: HTTPS GitHub allowlist, SHA-256 parsing, release notes sanitization, PE header
+2026-12-25T13:24:30.2647295Z ok 104 - security helpers: HTTPS GitHub allowlist, SHA-256 parsing, release notes sanitization, PE header
+2026-12-25T13:24:30.2649242Z   ---
+2026-12-25T13:24:30.2649512Z   duration_ms: 0.485
+2026-12-25T13:24:30.2649704Z   type: 'test'
+2026-12-25T13:24:30.2649850Z   ...
+2026-12-25T13:24:30.2650265Z # Subtest: release metadata validation rejects drafts, 0-byte assets, and incomplete NSIS releases
+2026-12-25T13:24:30.2650801Z ok 105 - release metadata validation rejects drafts, 0-byte assets, and incomplete NSIS releases
+2026-12-25T13:24:30.2651027Z   ---
+2026-12-25T13:24:30.2651135Z   duration_ms: 0.6642
+2026-12-25T13:24:30.2651252Z   type: 'test'
+2026-12-25T13:24:30.2651354Z   ...
+2026-12-25T13:24:30.2651660Z # Subtest: fetchGitHubReleasesWithDiagnostics classifies 404/401/429/500/JSON/network errors and follows pagination
+2026-12-25T13:24:30.2652131Z ok 106 - fetchGitHubReleasesWithDiagnostics classifies 404/401/429/500/JSON/network errors and follows pagination
+2026-12-25T13:24:30.2652388Z   ---
+2026-12-25T13:24:30.2652667Z   duration_ms: 30.2787
+2026-12-25T13:24:30.2652785Z   type: 'test'
+2026-12-25T13:24:30.2652884Z   ...
+2026-12-25T13:24:30.2653192Z # Subtest: edition detection, hardened portable PowerShell replacement script, and startup confirmation cleanup
+2026-12-25T13:24:30.2653625Z ok 107 - edition detection, hardened portable PowerShell replacement script, and startup confirmation cleanup
+2026-12-25T13:24:30.2653932Z   ---
+2026-12-25T13:24:30.2654081Z   duration_ms: 2.5441
+2026-12-25T13:24:30.2654193Z   type: 'test'
+2026-12-25T13:24:30.2654293Z   ...
+2026-12-25T13:24:30.6086851Z # Subtest: QartuUpdaterService accurately differentiates 404 errors, empty releases, missing assets, and normal NSIS flow
+2026-12-25T13:24:30.6088222Z ok 108 - QartuUpdaterService accurately differentiates 404 errors, empty releases, missing assets, and normal NSIS flow
+2026-12-25T13:24:30.6088859Z   ---
+2026-12-25T13:24:30.6089150Z   duration_ms: 428.9546
+2026-12-25T13:24:30.6089452Z   type: 'test'
+2026-12-25T13:24:30.6089709Z   ...
+2026-12-25T13:24:30.6465644Z # Subtest: QartuUpdaterService portable download enforces mandatory SHA-256 verification (digest and SHA256SUMS.txt)
+2026-12-25T13:24:30.6466684Z ok 109 - QartuUpdaterService portable download enforces mandatory SHA-256 verification (digest and SHA256SUMS.txt)
+2026-12-25T13:24:30.6467246Z   ---
+2026-12-25T13:24:30.6467531Z   duration_ms: 57.5214
+2026-12-25T13:24:30.6467801Z   type: 'test'
+2026-12-25T13:24:30.6468060Z   ...
+2026-12-25T13:24:30.6468666Z # Subtest: automatic semantic versioning handles rollover, bump types, recovery, and non-destructive duplicate protection
+2026-12-25T13:24:30.6469561Z ok 110 - automatic semantic versioning handles rollover, bump types, recovery, and non-destructive duplicate protection
+2026-12-25T13:24:30.6470952Z   ---
+2026-12-25T13:24:30.6471219Z   duration_ms: 0.8215
+2026-12-25T13:24:30.6471491Z   type: 'test'
+2026-12-25T13:24:30.6471732Z   ...
+2026-12-25T13:24:30.6472354Z # Subtest: latest.yml parsing and cross-verification catch missing files, version mismatches, wrong installer, and bad sha512
+2026-12-25T13:24:30.6473222Z ok 111 - latest.yml parsing and cross-verification catch missing files, version mismatches, wrong installer, and bad sha512
+2026-12-25T13:24:30.6473742Z   ---
+2026-12-25T13:24:30.6474002Z   duration_ms: 0.6994
+2026-12-25T13:24:30.6474269Z   type: 'test'
+2026-12-25T13:24:30.6474517Z   ...
+2026-12-25T13:24:30.6475067Z # Subtest: syncVersionInRepoFiles updates package.json, package-lock.json, and updater fallback atomically
+2026-12-25T13:24:30.6475843Z ok 112 - syncVersionInRepoFiles updates package.json, package-lock.json, and updater fallback atomically
+2026-12-25T13:24:30.6476306Z   ---
+2026-12-25T13:24:30.6476555Z   duration_ms: 4.6335
+2026-12-25T13:24:30.6476831Z   type: 'test'
+2026-12-25T13:24:30.6477081Z   ...
+2026-12-25T13:24:30.6477844Z # Subtest: GitHub Actions release workflow enforces concurrency, automatic SemVer, safe non-destructive tags, explicit PAT, RELEASE_NOTES.md, and [skip ci] version sync
+2026-12-25T13:24:30.6479003Z ok 113 - GitHub Actions release workflow enforces concurrency, automatic SemVer, safe non-destructive tags, explicit PAT, RELEASE_NOTES.md, and [skip ci] version sync
+2026-12-25T13:24:30.6479635Z   ---
+2026-12-25T13:24:30.6479888Z   duration_ms: 0.3462
+2026-12-25T13:24:30.6480151Z   type: 'test'
+2026-12-25T13:24:30.6480388Z   ...
+2026-12-25T13:24:32.0945113Z # Subtest: 1. 90,000+ unique strings stress test: deduplication, .locres v3 round-trip, and conflict detection
+2026-12-25T13:24:32.0948362Z ok 114 - 1. 90,000+ unique strings stress test: deduplication, .locres v3 round-trip, and conflict detection
+2026-12-25T13:24:32.0948810Z   ---
+2026-12-25T13:24:32.0949052Z   duration_ms: 1141.9564
+2026-12-25T13:24:32.0949276Z   type: 'test'
+2026-12-25T13:24:32.0954013Z   ...
+2026-12-25T13:24:32.1058880Z # Subtest: 2. Engine .otf/.ufont fonts and StringTable/DataTable paths are retained during extraction targeting
+2026-12-25T13:24:32.1060719Z ok 115 - 2. Engine .otf/.ufont fonts and StringTable/DataTable paths are retained during extraction targeting
+2026-12-25T13:24:32.1239437Z   ---
+2026-12-25T13:24:32.1261743Z   duration_ms: 7.4225
+2026-12-25T13:24:32.1281871Z   type: 'test'
+2026-12-25T13:24:32.1282239Z   ...
+2026-12-25T13:24:32.1282836Z # Subtest: 3. compareGameUpdate preserves approved Georgian translations across game updates
+2026-12-25T13:24:32.1283625Z ok 116 - 3. compareGameUpdate preserves approved Georgian translations across game updates
+2026-12-25T13:24:32.1284127Z   ---
+2026-12-25T13:24:32.1284406Z   duration_ms: 0.9206
+2026-12-25T13:24:32.1284687Z   type: 'test'
+2026-12-25T13:24:32.1284946Z   ...
+2026-12-25T13:24:32.1285990Z # Subtest: 4. QA token validator catches ICU plural/select breakage and newline count mismatches
+2026-12-25T13:24:32.1287008Z ok 117 - 4. QA token validator catches ICU plural/select breakage and newline count mismatches
+2026-12-25T13:24:32.1287485Z   ---
+2026-12-25T13:24:32.1287753Z   duration_ms: 1.0348
+2026-12-25T13:24:32.1288039Z   type: 'test'
+2026-12-25T13:24:32.1288294Z   ...
+2026-12-25T13:24:32.1288914Z # Subtest: 5. inspectGameLocalizationIniHints reads real Unreal INI culture directives and merges into diagnostics
+2026-12-25T13:24:32.1289876Z ok 118 - 5. inspectGameLocalizationIniHints reads real Unreal INI culture directives and merges into diagnostics
+2026-12-25T13:24:32.1290439Z   ---
+2026-12-25T13:24:32.1290700Z   duration_ms: 5.3778
+2026-12-25T13:24:32.1290978Z   type: 'test'
+2026-12-25T13:24:32.1291232Z   ...
+2026-12-25T13:24:32.1291743Z # Subtest: 6. better-sqlite3 packaging configuration and atomic database restart recovery
+2026-12-25T13:24:32.1292474Z ok 119 - 6. better-sqlite3 packaging configuration and atomic database restart recovery
+2026-12-25T13:24:32.1293131Z   ---
+2026-12-25T13:24:32.1293395Z   duration_ms: 91.8062
+2026-12-25T13:24:32.1293664Z   type: 'test'
+2026-12-25T13:24:32.1293912Z   ...
+2026-12-25T13:24:32.2430519Z 1..119
+2026-12-25T13:24:32.2431050Z # tests 119
+2026-12-25T13:24:32.2431655Z # suites 0
+2026-12-25T13:24:32.2431945Z # pass 119
+2026-12-25T13:24:32.2432205Z # fail 0
+2026-12-25T13:24:32.2432462Z # cancelled 0
+2026-12-25T13:24:32.2432741Z # skipped 0
+2026-12-25T13:24:32.2432999Z # todo 0
+2026-12-25T13:24:32.2433328Z # duration_ms 7732.6749
+2026-12-25T13:24:32.3225858Z ##[group]Run $ErrorActionPreference = "Stop"
+2026-12-25T13:24:32.3226243Z [36;1m$ErrorActionPreference = "Stop"[0m
+2026-12-25T13:24:32.3226499Z [36;1mif (Test-Path release) {[0m
+2026-12-25T13:24:32.3226788Z [36;1m  Remove-Item -LiteralPath release -Recurse -Force[0m
+2026-12-25T13:24:32.3227070Z [36;1m}[0m
+2026-12-25T13:24:32.3227246Z [36;1mnpm run package:win[0m
+2026-12-25T13:24:32.3227577Z [36;1mif ($LASTEXITCODE -ne 0) { throw "package:win failed with exit code $LASTEXITCODE" }[0m
+2026-12-25T13:24:32.3273839Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-25T13:24:32.3274138Z env:
+2026-12-25T13:24:32.3274318Z   DOTNET_ROOT: C:\Program Files\dotnet
+2026-12-25T13:24:32.3274551Z   CSC_IDENTITY_AUTO_DISCOVERY: false
+2026-12-25T13:24:32.3274779Z ##[endgroup]
+2026-12-25T13:24:32.7982195Z 
+2026-12-25T13:24:32.7983060Z > qartugame@1.0.1 package:win
+2026-12-25T13:24:32.7984033Z > npm run generate:icon && npm run build && npm run build:electron && electron-builder --win nsis portable --publish never --config electron-builder.yml
+2026-12-25T13:24:32.7984570Z 
+2026-12-25T13:24:32.9812276Z 
+2026-12-25T13:24:32.9813217Z > qartugame@1.0.1 generate:icon
+2026-12-25T13:24:32.9813701Z > node scripts/generate-icon.mjs
+2026-12-25T13:24:32.9813925Z 
+2026-12-25T13:24:33.0617576Z Generated D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\build\icon.ico (34457 bytes, sizes: 16, 20, 24, 32, 48, 64, 256px) and D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\build\icon.svg
+2026-12-25T13:24:33.2511823Z 
+2026-12-25T13:24:33.2512502Z > qartugame@1.0.1 build
+2026-12-25T13:24:33.2512856Z > vite build
+2026-12-25T13:24:33.2513008Z 
+2026-12-25T13:24:33.5757402Z [36mvite v8.4.6 [32mbuilding client environment for production...[36m[39m
+2026-12-25T13:24:33.5846841Z transforming...
+2026-12-25T13:24:33.9493646Z ✓ 1718 modules transformed.
+2026-12-25T13:24:33.9994383Z rendering chunks...
+2026-12-25T13:24:34.0695793Z computing gzip size...
+2026-12-25T13:24:34.0792556Z dist/index.html                     1.90 kB │ gzip:   0.77 kB
+2026-12-25T13:24:34.0793340Z dist/assets/index-ChuQMLpl.css     68.73 kB │ gzip:  11.54 kB
+2026-12-25T13:24:34.0793889Z dist/assets/index-h0AS1SPh.js   1,105.35 kB │ gzip: 284.76 kB
+2026-12-25T13:24:34.0794171Z 
+2026-12-25T13:24:34.0798658Z [33m[plugin builtin:vite-reporter] 
+2026-12-25T13:24:34.0799167Z (!) Some chunks are larger than 500 kB after minification. Consider:
+2026-12-25T13:24:34.0799665Z - Using dynamic import() to code-split the application
+2026-12-25T13:24:34.0800423Z - Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+2026-12-25T13:24:34.0801280Z - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.[39m
+2026-12-25T13:24:34.0802686Z [32m✓ built in 503ms[39m
+2026-12-25T13:24:34.5609597Z 
+2026-12-25T13:24:34.5610526Z > qartugame@1.0.1 build:electron
+2026-12-25T13:24:34.5611546Z > tsc -p tsconfig.electron.json && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/electron/preload.cjs
+2026-12-25T13:24:34.5612379Z 
+2026-12-25T13:24:34.9830380Z 
+2026-12-25T13:24:34.9835873Z   dist-electron\electron\preload.cjs  17.6kb
+2026-12-25T13:24:34.9836474Z 
+2026-12-25T13:24:34.9836658Z Done in 3ms
+2026-12-25T13:24:35.4589054Z   • electron-builder  version=26.18.0 os=10.0.26100
+2026-12-25T13:24:35.4648209Z   • loaded configuration  file=D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\electron-builder.yml
+2026-12-25T13:24:36.0268275Z   • packageManager not detected by file, falling back to environment detection  resolvedPackageManager=npm detected=D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-25T13:24:36.2285267Z   • executing @electron/rebuild  electronVersion=45.8.2 arch=x64 buildFromSource=false workspaceRoot=D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO projectDir=./ appDir=./
+2026-12-25T13:24:36.2287929Z   • installing native dependencies  arch=x64
+2026-12-25T13:24:36.4173749Z   • preparing       moduleName=better-sqlite3 arch=x64
+2026-12-25T13:24:39.3864126Z   • finished        moduleName=better-sqlite3 arch=x64
+2026-12-25T13:24:39.3864625Z   • completed installing native dependencies
+2026-12-25T13:24:39.3916943Z   • packaging       platform=win32 arch=x64 electron=45.8.2 appOutDir=release\win-unpacked
+2026-12-25T13:24:39.5811703Z   • downloaded      label=electron progress=100%
+2026-12-25T13:24:43.4415368Z   • downloaded electron zip extracted successfully  output=D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\release\win-unpacked
+2026-12-25T13:24:43.4622087Z   • searching for node modules  pm=npm searchDir=D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-25T13:24:44.3036080Z   • duplicate dependency references  dependencies=["debug@4.4.3","fetch-blob@3.2.0","gaxios@7.3.1","ecdsa-sig-formatter@1.0.11","@types/node@22.20.8","@jridgewell/trace-mapping@0.3.31","lightningcss@1.33.0","@emnapi/wasi-threads@1.2.3","@emnapi/core@1.11.3","@emnapi/runtime@1.11.3","@tybys/wasm-util@0.10.3","vite@8.4.6","vite@8.4.6","http-errors@2.0.1","on-finished@2.4.2","qs@6.16.3","http-errors@2.0.1","iconv-lite@0.4.24","type-is@1.6.18","on-finished@2.4.2","get-intrinsic@1.3.0","call-bind-apply-helpers@1.0.2","call-bind-apply-helpers@1.0.2","es-object-atoms@1.1.2","call-bound@1.0.4","get-intrinsic@1.3.0","side-channel-map@1.0.1","http-errors@2.0.1","on-finished@2.4.2","send@0.19.2","mime-types@2.1.35","esbuild@0.28.2"]
+2026-12-25T13:24:51.5251138Z   • updating asar integrity executable resource  executablePath=release\win-unpacked\QartuGame.exe
+2026-12-25T13:24:51.5468751Z   • no code signing certificate configured, signing is skipped  path=release\win-unpacked\resources\tools\uehelper\QartuUeHelper.exe
+2026-12-25T13:24:51.9940401Z   • no code signing certificate configured, signing is skipped  path=release\win-unpacked\QartuGame.exe
+2026-12-25T13:24:51.9991901Z   • building        target=nsis file=release\QartuGame-Setup.exe archs=x64 oneClick=false perMachine=false
+2026-12-25T13:24:52.0854934Z   • downloaded      label=7zip-win-x64.tar.gz progress=100%
+2026-12-25T13:25:59.5320882Z   • downloaded      label=nsis-3.0.4.1.7z progress=100%
+2026-12-25T13:25:59.6487715Z   • no code signing certificate configured, signing is skipped  path=C:\Users\RUNNER~1\AppData\Local\Temp\t-bb9VAg\elevate-staging-1\resources\elevate.exe
+2026-12-25T13:26:00.2137375Z   • downloaded      label=nsis-resources-3.4.1.7z progress=100%
+2026-12-25T13:26:01.1754616Z   • no code signing certificate configured, signing is skipped  path=release\QartuGame-Setup.__uninstaller.exe
+2026-12-25T13:26:03.4453144Z   • no code signing certificate configured, signing is skipped  path=release\QartuGame-Setup.exe
+2026-12-25T13:26:03.4456744Z   • building block map  blockMapFile=release\QartuGame-Setup.exe.blockmap
+2026-12-25T13:26:07.9916281Z   • building        target=portable file=release\QartuGame-Portable.exe archs=x64
+2026-12-25T13:29:30.4809158Z   • no code signing certificate configured, signing is skipped  path=C:\Users\RUNNER~1\AppData\Local\Temp\t-bb9VAg\elevate-staging-4\resources\elevate.exe
+2026-12-25T13:29:32.7268980Z   • no code signing certificate configured, signing is skipped  path=release\QartuGame-Portable.exe
+2026-12-25T13:29:32.8461130Z ##[group]Run $ErrorActionPreference = "Stop"
+2026-12-25T13:29:32.8461687Z [36;1m$ErrorActionPreference = "Stop"[0m
+2026-12-25T13:29:32.8461938Z [36;1m$expectedVer = "1.0.1"[0m
+2026-12-25T13:29:32.8462373Z [36;1m$required = @([0m
+2026-12-25T13:29:32.8462602Z [36;1m  "release/QartuGame-Setup.exe",[0m
+2026-12-25T13:29:32.8462882Z [36;1m  "release/QartuGame-Setup.exe.blockmap",[0m
+2026-12-25T13:29:32.8463158Z [36;1m  "release/QartuGame-Portable.exe",[0m
+2026-12-25T13:29:32.8463434Z [36;1m  "release/latest.yml"[0m
+2026-12-25T13:29:32.8463662Z [36;1m)[0m
+2026-12-25T13:29:32.8463851Z [36;1mforeach ($f in $required) {[0m
+2026-12-25T13:29:32.8464186Z [36;1m  if (!(Test-Path -LiteralPath $f)) { throw "Incomplete release build: missing $f" }[0m
+2026-12-25T13:29:32.8464604Z [36;1m  if ((Get-Item -LiteralPath $f).Length -le 0) { throw "Empty release file: $f" }[0m
+2026-12-25T13:29:32.8464908Z [36;1m}[0m
+2026-12-25T13:29:32.8465163Z [36;1m[0m
+2026-12-25T13:29:32.8465582Z [36;1m# Verify Windows PE MZ headers and minimum realistic executable size (> 1 MB)[0m
+2026-12-25T13:29:32.8466194Z [36;1mforeach ($exe in @("release/QartuGame-Setup.exe", "release/QartuGame-Portable.exe")) {[0m
+2026-12-25T13:29:32.8466566Z [36;1m  $item = Get-Item -LiteralPath $exe[0m
+2026-12-25T13:29:32.8466827Z [36;1m  if ($item.Length -lt 1048576) {[0m
+2026-12-25T13:29:32.8467152Z [36;1m    throw "Executable $exe is suspiciously small ($($item.Length) bytes)."[0m
+2026-12-25T13:29:32.8467460Z [36;1m  }[0m
+2026-12-25T13:29:32.8467717Z [36;1m  $fs = [System.IO.File]::OpenRead($item.FullName)[0m
+2026-12-25T13:29:32.8467977Z [36;1m  try {[0m
+2026-12-25T13:29:32.8468183Z [36;1m    $hdr = New-Object byte[] 64[0m
+2026-12-25T13:29:32.8468422Z [36;1m    $n = $fs.Read($hdr, 0, 64)[0m
+2026-12-25T13:29:32.8468695Z [36;1m    if ($n -lt 64 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {[0m
+2026-12-25T13:29:32.8469043Z [36;1m      throw "Executable $exe lacks valid Windows PE MZ signature."[0m
+2026-12-25T13:29:32.8469357Z [36;1m    }[0m
+2026-12-25T13:29:32.8469552Z [36;1m  } finally {[0m
+2026-12-25T13:29:32.8469766Z [36;1m    $fs.Dispose()[0m
+2026-12-25T13:29:32.8469977Z [36;1m  }[0m
+2026-12-25T13:29:32.8470159Z [36;1m}[0m
+2026-12-25T13:29:32.8470336Z [36;1m[0m
+2026-12-25T13:29:32.8470654Z [36;1m# Strictly verify latest.yml matches exact SemVer, installer filename, and base64 sha512[0m
+2026-12-25T13:29:32.8471177Z [36;1m& npx tsx scripts/release-version.mjs --mode verify-latest-yml --file release/latest.yml --version $expectedVer[0m
+2026-12-25T13:29:32.8471695Z [36;1mif ($LASTEXITCODE -ne 0) { throw "latest.yml validation failed with exit code $LASTEXITCODE" }[0m
+2026-12-25T13:29:32.8472029Z [36;1m[0m
+2026-12-25T13:29:32.8472212Z [36;1m$hashFiles = @([0m
+2026-12-25T13:29:32.8472455Z [36;1m  "release/QartuGame-Setup.exe",[0m
+2026-12-25T13:29:32.8472734Z [36;1m  "release/QartuGame-Setup.exe.blockmap",[0m
+2026-12-25T13:29:32.8473014Z [36;1m  "release/QartuGame-Portable.exe",[0m
+2026-12-25T13:29:32.8473267Z [36;1m  "release/latest.yml"[0m
+2026-12-25T13:29:32.8473475Z [36;1m)[0m
+2026-12-25T13:29:32.8473663Z [36;1m$expectedMap = @{}[0m
+2026-12-25T13:29:32.8473924Z [36;1m$lines = foreach ($hf in $hashFiles) {[0m
+2026-12-25T13:29:32.8474276Z [36;1m  $hash = (Get-FileHash -LiteralPath $hf -Algorithm SHA256).Hash.ToLowerInvariant()[0m
+2026-12-25T13:29:32.8474625Z [36;1m  $name = Split-Path -Path $hf -Leaf[0m
+2026-12-25T13:29:32.8474875Z [36;1m  $expectedMap[$name] = $hash[0m
+2026-12-25T13:29:32.8475102Z [36;1m  "$hash  $name"[0m
+2026-12-25T13:29:32.8475298Z [36;1m}[0m
+2026-12-25T13:29:32.8475655Z [36;1mSet-Content -LiteralPath "release/SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding ascii -NoNewline[0m
+2026-12-25T13:29:32.8476108Z [36;1mAdd-Content -LiteralPath "release/SHA256SUMS.txt" -Value "`n" -NoNewline[0m
+2026-12-25T13:29:32.8476409Z [36;1m[0m
+2026-12-25T13:29:32.8478081Z [36;1m$sumLines = Get-Content -LiteralPath "release/SHA256SUMS.txt" | Where-Object { $_ -and $_.Trim().Length -gt 0 }[0m
+2026-12-25T13:29:32.8478548Z [36;1mif ($sumLines.Count -ne $hashFiles.Count) {[0m
+2026-12-25T13:29:32.8478954Z [36;1m  throw "SHA256SUMS.txt line count mismatch."[0m
+2026-12-25T13:29:32.8479198Z [36;1m}[0m
+2026-12-25T13:29:32.8479397Z [36;1mforeach ($sl in $sumLines) {[0m
+2026-12-25T13:29:32.8479648Z [36;1m  if ($sl -notmatch '^([a-f0-9]{64})\s{2}(.+)$') {[0m
+2026-12-25T13:29:32.8479930Z [36;1m    throw "Invalid SHA256SUMS.txt entry: $sl"[0m
+2026-12-25T13:29:32.8480199Z [36;1m  }[0m
+2026-12-25T13:29:32.8480394Z [36;1m  $recordedHash = $Matches[1][0m
+2026-12-25T13:29:32.8480636Z [36;1m  $fileName = $Matches[2].Trim()[0m
+2026-12-25T13:29:32.8480904Z [36;1m  if ($expectedMap[$fileName] -ne $recordedHash) {[0m
+2026-12-25T13:29:32.8481219Z [36;1m    throw "SHA256SUMS.txt verification failed for $fileName."[0m
+2026-12-25T13:29:32.8481501Z [36;1m  }[0m
+2026-12-25T13:29:32.8481711Z [36;1m}[0m
+2026-12-25T13:29:32.8481884Z [36;1m[0m
+2026-12-25T13:29:32.8482064Z [36;1m$notes = @([0m
+2026-12-25T13:29:32.8482274Z [36;1m  "# QartuGame v$expectedVer",[0m
+2026-12-25T13:29:32.8482501Z [36;1m  "",[0m
+2026-12-25T13:29:32.8482753Z [36;1m  "Official Windows x64 release artifacts for **QartuGame**.",[0m
+2026-12-25T13:29:32.8483058Z [36;1m  "",[0m
+2026-12-25T13:29:32.8483245Z [36;1m  "## Downloads",[0m
+2026-12-25T13:29:32.8483668Z [36;1m  "- **QartuGame-Setup.exe** — Windows Installer (supports automatic in-app updates via electron-updater)",[0m
+2026-12-25T13:29:32.8484196Z [36;1m  "- **QartuGame-Portable.exe** — Portable Windows edition (supports verified in-app self-updates)",[0m
+2026-12-25T13:29:32.8484674Z [36;1m  "- **QartuGame-Setup.exe.blockmap** — Differential update blockmap for NSIS installer",[0m
+2026-12-25T13:29:32.8485093Z [36;1m  "- **latest.yml** — Auto-updater metadata for v$expectedVer",[0m
+2026-12-25T13:29:32.8485479Z [36;1m  "- **SHA256SUMS.txt** — SHA-256 verification checksums for release assets",[0m
+2026-12-25T13:29:32.8485937Z [36;1m  "- **RELEASE_NOTES.md** — Release notes for v$expectedVer",[0m
+2026-12-25T13:29:32.8486335Z [36;1m  "",[0m
+2026-12-25T13:29:32.8486669Z [36;1m  "Your local projects, SQLite database, fonts, TM library, and settings are preserved across updates."[0m
+2026-12-25T13:29:32.8487063Z [36;1m) -join "`n"[0m
+2026-12-25T13:29:32.8487374Z [36;1mSet-Content -LiteralPath "release/RELEASE_NOTES.md" -Value $notes -Encoding utf8[0m
+2026-12-25T13:29:32.8487698Z [36;1m[0m
+2026-12-25T13:29:32.8488077Z [36;1mGet-Item release/QartuGame-*, release/latest.yml, release/SHA256SUMS.txt, release/RELEASE_NOTES.md | Format-Table Name, Length[0m
+2026-12-25T13:29:32.8488530Z [36;1mGet-Content -LiteralPath release/SHA256SUMS.txt[0m
+2026-12-25T13:29:32.8564553Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-25T13:29:32.8564857Z env:
+2026-12-25T13:29:32.8565094Z   DOTNET_ROOT: C:\Program Files\dotnet
+2026-12-25T13:29:32.8565350Z ##[endgroup]
+2026-12-25T13:29:33.9067302Z {
+2026-12-25T13:29:33.9067946Z   "ok": true,
+2026-12-25T13:29:33.9068480Z   "version": "1.0.1",
+2026-12-25T13:29:33.9069030Z   "path": "QartuGame-Setup.exe"
+2026-12-25T13:29:33.9069567Z }
+2026-12-25T13:29:34.3987111Z 
+2026-12-25T13:29:34.4003056Z [32;1mName                        [0m[32;1m    Length[0m
+2026-12-25T13:29:34.4003780Z [32;1m----                        [0m [32;1m   ------[0m
+2026-12-25T13:29:34.4004568Z QartuGame-Portable.exe       178008693
+2026-12-25T13:29:34.4005145Z QartuGame-Setup.exe          192367514
+2026-12-25T13:29:34.4005590Z QartuGame-Setup.exe.blockmap    202514
+2026-12-25T13:29:34.4005984Z latest.yml                         335
+2026-12-25T13:29:34.4006554Z SHA256SUMS.txt                     347
+2026-12-25T13:29:34.4007041Z RELEASE_NOTES.md                   665
+2026-12-25T13:29:34.4007412Z 
+2026-12-25T13:29:34.4017040Z 85fe95950dbebc4f8d8754cf634f7ca7e05a6862dcdfc11d370222d24c14eb18  QartuGame-Setup.exe
+2026-12-25T13:29:34.4018090Z c0826c95a2ba119818abed44f30ae493c7541e7f164b2680c0c012e31a53c4b3  QartuGame-Setup.exe.blockmap
+2026-12-25T13:29:34.4018891Z 03415d8a783337856fa2cc9a49d6376e78be73b2ff23251c6c61d569ad22450a  QartuGame-Portable.exe
+2026-12-25T13:29:34.4019875Z f5fc151d77e1682e87a86a70596091469369bc6ec8b4764d3167f8f1ffc5b103  latest.yml
+2026-12-25T13:29:34.4626660Z ##[group]Run actions/upload-artifact@v7
+2026-12-25T13:29:34.4626951Z with:
+2026-12-25T13:29:34.4627156Z   name: QartuGame-Windows-x64
+2026-12-25T13:29:34.4627791Z   path: release/QartuGame-Setup.exe
+release/QartuGame-Setup.exe.blockmap
+release/QartuGame-Portable.exe
+release/latest.yml
+release/SHA256SUMS.txt
+release/RELEASE_NOTES.md
+
+2026-12-25T13:29:34.4628318Z   if-no-files-found: error
+2026-12-25T13:29:34.4628565Z   compression-level: 6
+2026-12-25T13:29:34.4628764Z   overwrite: false
+2026-12-25T13:29:34.4628967Z   include-hidden-files: false
+2026-12-25T13:29:34.4629180Z   archive: true
+2026-12-25T13:29:34.4629369Z env:
+2026-12-25T13:29:34.4629575Z   DOTNET_ROOT: C:\Program Files\dotnet
+2026-12-25T13:29:34.4629805Z ##[endgroup]
+2026-12-25T13:29:34.6387186Z Multiple search paths detected. Calculating the least common ancestor of all paths
+2026-12-25T13:29:34.6389998Z The least common ancestor is D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\release. This will be the root directory of the artifact
+2026-12-25T13:29:34.6390852Z With the provided path, there will be 6 files uploaded
+2026-12-25T13:29:34.6391660Z Artifact name is valid!
+2026-12-25T13:29:34.6392179Z Root directory input is valid!
+2026-12-25T13:29:35.0538669Z Uploading artifact: QartuGame-Windows-x64.zip
+2026-12-25T13:29:35.0566552Z Beginning upload of artifact content to blob storage
+2026-12-25T13:29:36.5581358Z Uploaded bytes 8388608
+2026-12-25T13:29:36.8769145Z Uploaded bytes 16777216
+2026-12-25T13:29:36.8971356Z Uploaded bytes 25165824
+2026-12-25T13:29:36.9983796Z Uploaded bytes 33554432
+2026-12-25T13:29:37.1444369Z Uploaded bytes 41943040
+2026-12-25T13:29:37.1453569Z Uploaded bytes 50331648
+2026-12-25T13:29:37.2194263Z Uploaded bytes 58720256
+2026-12-25T13:29:37.2973774Z Uploaded bytes 67108864
+2026-12-25T13:29:37.4410671Z Uploaded bytes 75497472
+2026-12-25T13:29:37.5969819Z Uploaded bytes 83886080
+2026-12-25T13:29:37.8169262Z Uploaded bytes 92274688
+2026-12-25T13:29:37.9707307Z Uploaded bytes 100663296
+2026-12-25T13:29:38.1735403Z Uploaded bytes 109051904
+2026-12-25T13:29:38.4484391Z Uploaded bytes 117440512
+2026-12-25T13:29:38.6128576Z Uploaded bytes 125829120
+2026-12-25T13:29:38.8051337Z Uploaded bytes 134217728
+2026-12-25T13:29:39.0519325Z Uploaded bytes 142606336
+2026-12-25T13:29:39.2616484Z Uploaded bytes 150994944
+2026-12-25T13:29:39.5027289Z Uploaded bytes 159383552
+2026-12-25T13:29:39.7215484Z Uploaded bytes 167772160
+2026-12-25T13:29:39.9064784Z Uploaded bytes 176160768
+2026-12-25T13:29:40.1077400Z Uploaded bytes 184549376
+2026-12-25T13:29:40.3622631Z Uploaded bytes 192937984
+2026-12-25T13:29:40.5813161Z Uploaded bytes 201326592
+2026-12-25T13:29:40.8412868Z Uploaded bytes 209715200
+2026-12-25T13:29:41.0504745Z Uploaded bytes 218103808
+2026-12-25T13:29:41.2252663Z Uploaded bytes 226492416
+2026-12-25T13:29:41.4313896Z Uploaded bytes 234881024
+2026-12-25T13:29:41.6693788Z Uploaded bytes 243269632
+2026-12-25T13:29:41.8620206Z Uploaded bytes 251658240
+2026-12-25T13:29:42.0691100Z Uploaded bytes 260046848
+2026-12-25T13:29:42.3108172Z Uploaded bytes 268435456
+2026-12-25T13:29:42.5108258Z Uploaded bytes 276824064
+2026-12-25T13:29:42.7585601Z Uploaded bytes 285212672
+2026-12-25T13:29:42.9379751Z Uploaded bytes 293601280
+2026-12-25T13:29:43.1252076Z Uploaded bytes 301989888
+2026-12-25T13:29:43.3312014Z Uploaded bytes 310378496
+2026-12-25T13:29:43.7689610Z Uploaded bytes 318767104
+2026-12-25T13:29:43.9512883Z Uploaded bytes 327155712
+2026-12-25T13:29:44.1430024Z Uploaded bytes 335544320
+2026-12-25T13:29:44.3431723Z Uploaded bytes 343932928
+2026-12-25T13:29:44.5671081Z Uploaded bytes 352321536
+2026-12-25T13:29:44.7980742Z Uploaded bytes 360710144
+2026-12-25T13:29:45.1002031Z Uploaded bytes 369098752
+2026-12-25T13:29:45.2120737Z Uploaded bytes 370610592
+2026-12-25T13:29:45.2877392Z Finished uploading artifact content to blob storage!
+2026-12-25T13:29:45.2880934Z SHA256 digest of uploaded artifact is b22ea87cd44b6b46a8a81b5de7a5833f6098507403b81e84b0651b2ec95aacd6
+2026-12-25T13:29:45.2885652Z Finalizing artifact upload
+2026-12-25T13:29:45.7984809Z Artifact QartuGame-Windows-x64 successfully finalized. Artifact ID 17850702862
+2026-12-25T13:29:45.8001777Z Artifact QartuGame-Windows-x64 has been successfully uploaded! Final size is 370610592 bytes. Artifact ID is 17850702862
+2026-12-25T13:29:45.8003109Z Artifact download URL: https://github.com/Gogson25/QARTUGAME_GITHUB_REPO/actions/runs/51791672946/artifacts/17850702862
+2026-12-25T13:29:45.8345066Z Post job cleanup.
+2026-12-25T13:29:45.9670328Z Post job cleanup.
+2026-12-25T13:29:46.0812247Z (node:5824) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-25T13:29:46.0828066Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-25T13:29:46.1089174Z Post job cleanup.
+2026-12-25T13:29:46.2488017Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-25T13:29:46.2890087Z git version 2.56.1.windows.2
+2026-12-25T13:29:46.2997223Z Temporarily overriding HOME='D:\a\_temp\04b1b789-247a-420b-abcb-021789a84489' before making global git config changes
+2026-12-25T13:29:46.2998154Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-25T13:29:46.2999330Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2026-12-25T13:29:46.3387156Z Removing SSH command configuration
+2026-12-25T13:29:46.3388304Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-25T13:29:46.3792996Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-25T13:29:46.8517299Z Removing HTTP extra header
+2026-12-25T13:29:46.8526464Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-25T13:29:46.8811323Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-25T13:29:47.3225239Z Removing includeIf entries pointing to credentials config files
+2026-12-25T13:29:47.3235862Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-25T13:29:47.3479576Z includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path
+2026-12-25T13:29:47.3480431Z includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path
+2026-12-25T13:29:47.3481124Z includeif.gitdir:/github/workspace/.git.path
+2026-12-25T13:29:47.3482069Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-25T13:29:47.3510042Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path
+2026-12-25T13:29:47.3755071Z D:\a\_temp\git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:29:47.3789714Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path D\:\\a\\_temp\\git\-credentials\-2227fbc5\-b85d\-4620\-bb55\-a2788f1f6e85\.config
+2026-12-25T13:29:47.4068347Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path
+2026-12-25T13:29:47.4311742Z D:\a\_temp\git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:29:47.4341710Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path D\:\\a\\_temp\\git\-credentials\-2227fbc5\-b85d\-4620\-bb55\-a2788f1f6e85\.config
+2026-12-25T13:29:47.4619335Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-25T13:29:47.4880451Z /github/runner_temp/git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:29:47.4985199Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-2227fbc5\-b85d\-4620\-bb55\-a2788f1f6e85\.config
+2026-12-25T13:29:47.5290948Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-25T13:29:47.5526102Z /github/runner_temp/git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config
+2026-12-25T13:29:47.5575869Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-2227fbc5\-b85d\-4620\-bb55\-a2788f1f6e85\.config
+2026-12-25T13:29:47.5833925Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-25T13:29:48.0228274Z Removing credentials config 'D:\a\_temp\git-credentials-2227fbc5-b85d-4620-bb55-a2788f1f6e85.config'
+2026-12-25T13:29:48.0422987Z Evaluate and set job outputs
+2026-12-25T13:29:48.0429039Z Set output 'should_publish'
+2026-12-25T13:29:48.0430231Z Set output 'version'
+2026-12-25T13:29:48.0430458Z Set output 'tag_name'
+2026-12-25T13:29:48.0430809Z Cleaning up orphan processes
+2026-12-25T13:29:48.0708919Z Terminate orphan process: pid (1196) (MSBuild)
+2026-12-25T13:29:48.0768644Z Terminate orphan process: pid (1368) (conhost)
+2026-12-25T13:29:48.0956630Z Terminate orphan process: pid (6696) (VBCSCompiler)
+2026-12-25T13:29:48.1056832Z Terminate orphan process: pid (4720) (conhost)

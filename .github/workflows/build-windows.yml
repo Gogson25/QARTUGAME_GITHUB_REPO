@@ -78,24 +78,69 @@ jobs:
           if (!(Test-Path package.json)) { throw "Missing package.json" }
           if (!(Test-Path package-lock.json)) { throw "Missing package-lock.json for reproducible builds." }
 
-          # Ordinary PRs and ordinary pushes to main run build/test CI only without bumping or publishing.
-          # Releases publish on:
-          #   - workflow_dispatch (default publish_release=true, default bump_type=patch)
-          #   - explicit v* tag pushes
-          #   - push to main whose commit message contains [release] or [publish]
+          # Pull requests stay CI-only (never bump or publish unmerged code).
+          # Every push to main automatically bumps SemVer (default: patch; optional [minor]/[major]),
+          # builds, verifies, publishes to Gogson25/QartuGame-Releases, and syncs back with [skip ci].
+          # Skip publishing only for:
+          #   - pull_request events
+          #   - workflow_dispatch with publish_release='false'
+          #   - bot version-sync commits ("chore(release): sync version ...")
+          #   - pushes whose commit message contains [skip release] or [no release]
           $shouldPublish = $false
           $explicitTag = ""
+          $skipReason = ""
           $bumpType = if ([string]::IsNullOrWhiteSpace($env:BUMP_INPUT)) { "patch" } else { $env:BUMP_INPUT.Trim().ToLowerInvariant() }
+          $commitMsg = if ($null -eq $env:COMMIT_MSG) { "" } else { [string]$env:COMMIT_MSG }
 
           if ($env:EVENT_NAME -eq "pull_request") {
             $shouldPublish = $false
+            $skipReason = "Pull requests run build and test verification only (no version bump or release publishing)."
           } elseif ($env:EVENT_NAME -eq "workflow_dispatch") {
             $shouldPublish = ($env:PUB_INPUT -ne "false")
+            if (-not $shouldPublish) {
+              $skipReason = "workflow_dispatch was run with publish_release='false'."
+            }
           } elseif ($env:GITHUB_REF_FULL.StartsWith("refs/tags/v")) {
             $shouldPublish = $true
             $explicitTag = $env:GITHUB_REF_SHORT
-          } elseif ($env:EVENT_NAME -eq "push" -and $env:COMMIT_MSG -match '\[(release|publish)\]') {
-            $shouldPublish = $true
+          } elseif ($env:EVENT_NAME -eq "push" -and $env:GITHUB_REF_FULL -eq "refs/heads/main") {
+            if ($commitMsg -match '^chore\(release\):\s*sync version\b') {
+              $shouldPublish = $false
+              $skipReason = "Automated version-sync commit does not trigger a new release."
+            } elseif ($commitMsg -match '\[(skip release|no release)\]') {
+              $shouldPublish = $false
+              $skipReason = "Commit message explicitly opted out with [skip release] or [no release]."
+            } else {
+              $shouldPublish = $true
+              if ($commitMsg -match '\[major\]') {
+                $bumpType = "major"
+              } elseif ($commitMsg -match '\[minor\]') {
+                $bumpType = "minor"
+              }
+            }
+          } else {
+            $skipReason = "Event '$($env:EVENT_NAME)' on ref '$($env:GITHUB_REF_FULL)' runs CI build/test verification only."
+          }
+
+          if (-not $shouldPublish) {
+            Write-Host "::notice title=Release publishing skipped (CI-only run)::$skipReason"
+            if ($env:GITHUB_STEP_SUMMARY) {
+              @(
+                '### Release Publishing Skipped (CI-Only Run)',
+                '',
+                "- **Reason:** $skipReason",
+                '- **Artifacts:** Windows build artifacts are still uploaded to this workflow run.'
+              ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            }
+          } elseif ($env:GITHUB_STEP_SUMMARY) {
+            $tagSuffix = if ($explicitTag) { ' (explicit tag: `' + $explicitTag + '`)' } else { '' }
+            @(
+              '### Automatic Release Publishing Enabled',
+              '',
+              '- **Target repository:** `Gogson25/QartuGame-Releases`',
+              "- **Trigger:** ``$($env:EVENT_NAME)`` (``$($env:GITHUB_REF_FULL)``)",
+              "- **Bump type:** ``$bumpType``$tagSuffix"
+            ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
 
           $cliArgs = @(
@@ -332,6 +377,8 @@ jobs:
         id: verify_public
         if: steps.release_meta.outputs.should_publish == 'true'
         shell: pwsh
+        env:
+          QARTUGAME_RELEASES_TOKEN: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
           $publicRepo = "${{ steps.release_meta.outputs.public_repo }}"

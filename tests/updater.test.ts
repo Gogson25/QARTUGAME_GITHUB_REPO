@@ -733,13 +733,18 @@ test('syncVersionInRepoFiles updates package.json, package-lock.json, and update
   }
 });
 
-test('GitHub Actions release workflow enforces concurrency, automatic SemVer, safe non-destructive tags, explicit PAT, RELEASE_NOTES.md, and [skip ci] version sync', () => {
+test('GitHub Actions release workflow enforces concurrency, automatic SemVer on push to main, safe non-destructive tags, explicit PAT, RELEASE_NOTES.md, and [skip ci] version sync', () => {
   const rootDir = path.resolve(import.meta.dirname, '..');
   const workflow = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'build-windows.yml'), 'utf-8');
 
   assert.match(workflow, /concurrency:/);
   assert.match(workflow, /bump_type:/);
   assert.match(workflow, /default:\s*'patch'/);
+  assert.ok(workflow.includes('refs/heads/main'));
+  assert.ok(workflow.includes('chore\\(release\\):\\s*sync version\\b'));
+  assert.ok(workflow.includes('skip release|no release'));
+  assert.ok(workflow.includes('[major]'));
+  assert.ok(workflow.includes('[minor]'));
   assert.ok(workflow.includes('scripts/release-version.mjs'));
   assert.ok(workflow.includes('token: ${{ secrets.QARTUGAME_RELEASES_TOKEN }}'));
   assert.ok(workflow.includes('repository: ${{ steps.release_meta.outputs.public_repo }}'));

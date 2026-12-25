@@ -200,25 +200,47 @@ async function runCalculate(args) {
   }
 
   const releases = await fetchAllReleasesForCi(repoSlug, token);
-  const calc = calculateNextReleaseVersion({
+  let calc = calculateNextReleaseVersion({
     localVersion,
     publishedReleases: releases,
     bumpType,
     explicitTag: explicitTag || null,
   });
 
-  // Also ensure the git tag doesn't already exist on the public repository
-  const tagCheck = await fetch(`https://api.github.com/repos/${repoSlug}/git/ref/tags/${calc.tagName}`, {
-    headers,
-    cache: 'no-store',
-  });
-  if (tagCheck.status === 200) {
-    throw new Error(
-      `Git tag ${calc.tagName} already exists in ${repoSlug}. Refusing to overwrite or delete existing tags.`,
-    );
+  // Never overwrite or delete an existing tag on the public repository.
+  // For explicit tag pushes, fail immediately. For automatic runs, safely skip orphaned tags
+  // left behind by an interrupted upload so future pushes to main never get stuck.
+  let tagAdvances = 0;
+  const seenReleases = [...releases];
+  while (tagAdvances < 20) {
+    const tagCheck = await fetch(`https://api.github.com/repos/${repoSlug}/git/ref/tags/${calc.tagName}`, {
+      headers,
+      cache: 'no-store',
+    });
+    if (tagCheck.status === 404) {
+      break;
+    }
+    if (tagCheck.status !== 200) {
+      throw new Error(`Unexpected status while checking tag ${calc.tagName} in ${repoSlug}: HTTP ${tagCheck.status}.`);
+    }
+    if (calc.source === 'explicit_tag') {
+      throw new Error(
+        `Git tag ${calc.tagName} already exists in ${repoSlug}. Refusing to overwrite or delete existing tags.`,
+      );
+    }
+    tagAdvances += 1;
+    seenReleases.push({ tag_name: calc.tagName, draft: false, prerelease: false });
+    const bumped = calculateNextReleaseVersion({
+      localVersion: calc.version,
+      publishedReleases: seenReleases,
+      bumpType: 'patch',
+      explicitTag: null,
+    });
+    console.warn(`Tag ${calc.tagName} already exists in ${repoSlug} without a published release; advancing automatically to ${bumped.tagName}.`);
+    calc = bumped;
   }
-  if (tagCheck.status !== 404) {
-    throw new Error(`Unexpected status while checking tag ${calc.tagName} in ${repoSlug}: HTTP ${tagCheck.status}.`);
+  if (tagAdvances >= 20) {
+    throw new Error(`Too many consecutive existing tags found in ${repoSlug} while calculating automatic release version.`);
   }
 
   const out = {
@@ -264,10 +286,12 @@ async function runVerifyPublishedRelease(args) {
     throw new Error('Missing --tag and/or --version for verify-published-release.');
   }
 
+  const token = (process.env.QARTUGAME_RELEASES_TOKEN || '').trim();
   const headers = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': 'QartuGame-Release-CLI',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
   let release = null;
