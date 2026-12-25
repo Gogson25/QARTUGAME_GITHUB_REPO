@@ -653,6 +653,7 @@ export interface FontBuildManifestEntry {
     | 'composite_subface_rebuild'
     | 'skipped_unsupported';
   dependencyPaths?: string[];
+  outputSha256?: string;
   status?: 'rebuilt' | 'validated' | 'skipped' | 'failed';
   validated: boolean;
   warning?: string;
@@ -675,6 +676,7 @@ export interface FontDiagnosticIssue {
     | 'offline_atlas'
     | 'embedded_unextracted'
     | 'variable_font'
+    | 'duplicate_binary_collapse'
     | 'build_failed'
     | 'build_skipped'
     | 'stale_asset'
@@ -789,6 +791,7 @@ export interface PakIndexVerificationReport {
   entryCount: number;
   locresPaths: string[];
   fontPaths: string[];
+  dataTablePaths?: string[];
   duplicatePaths: string[];
   unexpectedRoots: string[];
   missingExpectedPaths: string[];

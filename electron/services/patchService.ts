@@ -46,10 +46,18 @@ import {
 } from '../../src/shared/localizationDiagnostics.js';
 import { inspectPakFooter } from './aesKeyService.js';
 import { assertPathInside } from './pathGuard.js';
-import { listArchiveEntries, packArchive } from './archiveService.js';
+import { extractArchive, listArchiveEntries, packArchive } from './archiveService.js';
 import type { QartuDatabase } from './database.js';
 import { rebuildAssignedFontsForBuild } from './fontService.js';
 import { runUeHelper } from './locToolService.js';
+
+function getProjectExtractSearchRoots(dataDir?: string, projectId?: string): string[] {
+  if (!dataDir?.trim() || !projectId?.trim()) return [];
+  return [
+    path.join(dataDir, 'workspaces', projectId, 'extracted'),
+    path.join(dataDir, 'extracted', projectId),
+  ];
+}
 
 export function sha256File(filePath: string): string {
   const hash = crypto.createHash('sha256');
@@ -103,8 +111,7 @@ export function inspectGameLocalizationIniHints(params: {
     }
   }
 
-  if (params.dataDir?.trim() && params.projectId?.trim()) {
-    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+  for (const extractRoot of getProjectExtractSearchRoots(params.dataDir, params.projectId)) {
     try {
       const stack = [extractRoot];
       let visited = 0;
@@ -470,8 +477,7 @@ export function discoverSiblingLocalizationCultures(params: {
     scanLocTargetDir(path.join(params.gameDir, 'Content', 'Localization', params.targetName));
   }
 
-  if (params.dataDir && params.projectId) {
-    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+  for (const extractRoot of getProjectExtractSearchRoots(params.dataDir, params.projectId)) {
     if (fs.existsSync(extractRoot)) {
       const walk = (dir: string, depth: number) => {
         if (depth > 6) return;
@@ -531,8 +537,7 @@ function findOriginalCultureLocresPath(params: {
     }
   }
 
-  if (params.dataDir && params.projectId) {
-    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+  for (const extractRoot of getProjectExtractSearchRoots(params.dataDir, params.projectId)) {
     if (fs.existsSync(extractRoot)) {
       const targetLower = params.targetName.toLowerCase();
       const cultureLower = params.culture.toLowerCase();
@@ -588,8 +593,7 @@ function detectLocmetaPresence(params: {
     if (fs.existsSync(c)) return true;
   }
 
-  if (params.dataDir && params.projectId) {
-    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+  for (const extractRoot of getProjectExtractSearchRoots(params.dataDir, params.projectId)) {
     if (fs.existsSync(extractRoot)) {
       const metaLower = metaName.toLowerCase();
       let found = false;
@@ -653,9 +657,9 @@ async function verifyPackedArchiveIndex(params: {
     const duplicatePaths: string[] = [];
     const locresPaths: string[] = [];
     const fontPaths: string[] = [];
+    const dataTablePaths: string[] = [];
     const rootSet = new Set<string>();
     const allNormalized = new Set<string>();
-    const expectedLowerSet = new Set(params.expectedPaths.map((p) => normalize(p).toLowerCase()));
 
     for (const entry of listed.entries) {
       const norm = normalize(entry.path);
@@ -669,9 +673,11 @@ async function verifyPackedArchiveIndex(params: {
       if (lower.endsWith('.locres')) locresPaths.push(norm);
       if (
         /\.(ufont|ttf|otf)$/i.test(lower) ||
-        (/\.(uasset|uexp)$/i.test(lower) && (/font/i.test(lower) || expectedLowerSet.has(lower)))
+        (/\.(uasset|uexp)$/i.test(lower) && /(\/fonts?\/|\/5_ui\/|fontface|compositefont|typeface|roboto|noto|dejavu)/i.test(lower))
       ) {
         fontPaths.push(norm);
+      } else if (/\.(uasset|uexp|ubulk)$/i.test(lower)) {
+        dataTablePaths.push(norm);
       }
       const firstSeg = norm.split('/')[0];
       if (firstSeg) rootSet.add(firstSeg);
@@ -691,6 +697,7 @@ async function verifyPackedArchiveIndex(params: {
       entryCount: listed.entries.length,
       locresPaths,
       fontPaths,
+      dataTablePaths,
       duplicatePaths,
       unexpectedRoots,
       missingExpectedPaths,
@@ -702,6 +709,7 @@ async function verifyPackedArchiveIndex(params: {
       entryCount: 0,
       locresPaths: [],
       fontPaths: [],
+      dataTablePaths: [],
       duplicatePaths: [],
       unexpectedRoots: [],
       missingExpectedPaths: [],
@@ -710,15 +718,91 @@ async function verifyPackedArchiveIndex(params: {
   }
 }
 
-function findOriginalUassetPath(params: {
+export function applyDualRoutingToBuildEntries(entries: TranslationEntry[]): {
+  entries: TranslationEntry[];
+  syncedToUassetCount: number;
+  syncedToLocresCount: number;
+} {
+  const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+  const { locresEntries, uassetEntries } = partitionEntriesByBuildTarget(entries);
+  if (locresEntries.length === 0 || uassetEntries.length === 0) {
+    return { entries, syncedToUassetCount: 0, syncedToLocresCount: 0 };
+  }
+
+  const normalizeSource = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const buildUniqueMap = (list: TranslationEntry[]) => {
+    const exact = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    for (const item of list) {
+      const tr = (item.translatedText || '').trim();
+      const src = normalizeSource(item.sourceText || '');
+      if (!src || !tr || (!georgianRe.test(tr) && tr === (item.sourceText || '').trim())) continue;
+      const existing = exact.get(src);
+      if (existing === undefined) {
+        exact.set(src, item.translatedText);
+      } else if (existing !== item.translatedText) {
+        ambiguous.add(src);
+      }
+    }
+    for (const k of ambiguous) exact.delete(k);
+    return exact;
+  };
+
+  const locresMap = buildUniqueMap(locresEntries);
+  const uassetMap = buildUniqueMap(uassetEntries);
+
+  let syncedToUassetCount = 0;
+  let syncedToLocresCount = 0;
+
+  const updated = entries.map((entry) => {
+    const existingTr = (entry.translatedText || '').trim();
+    if (existingTr.length > 0 && (georgianRe.test(existingTr) || existingTr !== (entry.sourceText || '').trim())) {
+      return entry;
+    }
+    const cleanPath = (entry.filePath || '').replace(/\\/g, '/').toLowerCase();
+    const isUassetTarget =
+      entry.assetType === 'data_table' ||
+      entry.assetType === 'string_table' ||
+      entry.assetType === 'uasset' ||
+      cleanPath.endsWith('.uasset') ||
+      cleanPath.endsWith('.uexp');
+    const normSrc = normalizeSource(entry.sourceText || '');
+    if (!normSrc) return entry;
+
+    if (isUassetTarget) {
+      const match = locresMap.get(normSrc);
+      if (match) {
+        syncedToUassetCount += 1;
+        return { ...entry, translatedText: match };
+      }
+    } else if (entry.assetType === 'locres' || cleanPath.endsWith('.locres')) {
+      const match = uassetMap.get(normSrc);
+      if (match) {
+        syncedToLocresCount += 1;
+        return { ...entry, translatedText: match };
+      }
+    }
+    return entry;
+  });
+
+  return { entries: updated, syncedToUassetCount, syncedToLocresCount };
+}
+
+export function findOriginalUassetPath(params: {
   relPath: string;
   gameDir?: string;
   dataDir?: string;
   projectId?: string;
   projectRoot: string;
+  extraRoots?: string[];
 }): string | null {
   const cleanRel = params.relPath.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!cleanRel) return null;
+
+  const searchRoots = [
+    ...(params.extraRoots ?? []),
+    ...getProjectExtractSearchRoots(params.dataDir, params.projectId),
+  ];
 
   const candidates: string[] = [];
   if (params.gameDir) {
@@ -727,8 +811,7 @@ function findOriginalUassetPath(params: {
       path.join(params.gameDir, params.projectRoot, cleanRel),
     );
   }
-  if (params.dataDir && params.projectId) {
-    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
+  for (const extractRoot of searchRoots) {
     candidates.push(
       path.join(extractRoot, cleanRel),
       path.join(extractRoot, params.projectRoot, cleanRel),
@@ -743,41 +826,129 @@ function findOriginalUassetPath(params: {
     }
   }
 
-  // Fallback: match by relative suffix or basename inside extracted cache
-  if (params.dataDir && params.projectId) {
-    const extractRoot = path.join(params.dataDir, 'extracted', params.projectId);
-    if (fs.existsSync(extractRoot)) {
-      const targetBase = path.basename(cleanRel).toLowerCase();
-      const targetSuffix = cleanRel.toLowerCase();
-      let found: string | null = null;
-      const walk = (dir: string, depth: number) => {
-        if (found || depth > 10) return;
-        try {
-          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-            if (found) return;
-            const full = path.join(dir, entry.name);
-            if (entry.isDirectory()) {
-              walk(full, depth + 1);
-            } else if (entry.isFile() && entry.name.toLowerCase() === targetBase) {
-              const relPosix = path.relative(extractRoot, full).replace(/\\/g, '/').toLowerCase();
-              if (relPosix.endsWith(targetSuffix) || !cleanRel.includes('/')) {
-                found = full;
-              }
+  // Fallback: match by relative suffix or basename inside workspace/extracted cache
+  const targetBase = path.basename(cleanRel).toLowerCase();
+  const targetSuffix = cleanRel.toLowerCase();
+  for (const extractRoot of searchRoots) {
+    if (!fs.existsSync(extractRoot)) continue;
+    let found: string | null = null;
+    const walk = (dir: string, depth: number) => {
+      if (found || depth > 10) return;
+      try {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (found) return;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full, depth + 1);
+          } else if (entry.isFile() && entry.name.toLowerCase() === targetBase) {
+            const relPosix = path.relative(extractRoot, full).replace(/\\/g, '/').toLowerCase();
+            if (relPosix.endsWith(targetSuffix) || !cleanRel.includes('/')) {
+              found = full;
             }
           }
-        } catch {
-          // ignore unreadable dir
         }
-      };
-      walk(extractRoot, 0);
-      return found;
-    }
+      } catch {
+        // ignore unreadable dir
+      }
+    };
+    walk(extractRoot, 0);
+    if (found) return found;
   }
 
   return null;
 }
 
-async function stageNonLocresUassetTargetsToDir(params: {
+async function ensureOriginalUassetOnDisk(params: {
+  relPath: string;
+  gameDir?: string;
+  dataDir?: string;
+  projectId?: string;
+  projectRoot: string;
+  toolsDir: string;
+  tempExtractDir: string;
+  aesKey?: string;
+  spawnEnv?: NodeJS.ProcessEnv;
+}): Promise<string | null> {
+  const existing = findOriginalUassetPath({
+    relPath: params.relPath,
+    gameDir: params.gameDir,
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+    projectRoot: params.projectRoot,
+    extraRoots: [params.tempExtractDir],
+  });
+  if (existing) return existing;
+
+  if (!params.gameDir || !fs.existsSync(params.gameDir)) return null;
+
+  const cleanRel = params.relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const withRoot =
+    cleanRel.toLowerCase().startsWith(`${params.projectRoot.toLowerCase()}/`) || cleanRel.toLowerCase().startsWith('engine/')
+      ? cleanRel
+      : path.posix.join(params.projectRoot, cleanRel);
+  const targets = Array.from(new Set([cleanRel, withRoot]));
+
+  fs.mkdirSync(params.tempExtractDir, { recursive: true });
+  await runUeHelper({
+    toolsDir: params.toolsDir,
+    mode: 'extract-archive-assets',
+    inputPath: params.gameDir,
+    outputPath: params.tempExtractDir,
+    extraArgs: targets,
+    aesKey: params.aesKey,
+  });
+
+  const afterUeHelper = findOriginalUassetPath({
+    relPath: params.relPath,
+    gameDir: params.gameDir,
+    dataDir: params.dataDir,
+    projectId: params.projectId,
+    projectRoot: params.projectRoot,
+    extraRoots: [params.tempExtractDir],
+  });
+  if (afterUeHelper) return afterUeHelper;
+
+  // Fallback for loose .pak files via RePak when QartuUeHelper archive mounting isn't active
+  const paksDir = path.join(params.gameDir, params.projectRoot, 'Content', 'Paks');
+  const candidatePaks: string[] = [];
+  if (fs.existsSync(paksDir)) {
+    try {
+      for (const f of fs.readdirSync(paksDir, { withFileTypes: true })) {
+        if (f.isFile() && f.name.toLowerCase().endsWith('.pak') && !/^zzz_qartugame_/i.test(f.name)) {
+          candidatePaks.push(path.join(paksDir, f.name));
+        }
+      }
+    } catch {
+      // ignore unreadable paks dir
+    }
+  }
+  const expandCompanions = targets.flatMap((t) => [
+    t,
+    t.replace(/\.uasset$/i, '.uexp'),
+    t.replace(/\.uasset$/i, '.ubulk'),
+  ]);
+  for (const pakFile of candidatePaks) {
+    await extractArchive({
+      archivePath: pakFile,
+      outputDir: params.tempExtractDir,
+      toolsDir: params.toolsDir,
+      selectedPaths: expandCompanions,
+      aesKey: params.aesKey,
+      jobId: `ondemand_${Date.now()}`,
+      spawnEnv: params.spawnEnv,
+    });
+    const afterPak = findOriginalUassetPath({
+      relPath: params.relPath,
+      extraRoots: [params.tempExtractDir],
+      projectRoot: params.projectRoot,
+    });
+    if (afterPak) return afterPak;
+  }
+
+  return null;
+}
+
+export async function stageNonLocresUassetTargetsToDir(params: {
   stageRoot: string;
   outDir: string;
   uassetEntries: TranslationEntry[];
@@ -786,7 +957,15 @@ async function stageNonLocresUassetTargetsToDir(params: {
   gameDir?: string;
   dataDir?: string;
   projectId?: string;
-}): Promise<{ stagedRelativePaths: string[]; warnings: string[]; updatedCount: number }> {
+  aesKey?: string;
+  spawnEnv?: NodeJS.ProcessEnv;
+}): Promise<{
+  stagedRelativePaths: string[];
+  warnings: string[];
+  updatedCount: number;
+  expectedFilesCount: number;
+  failedFilesCount: number;
+}> {
   const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
   const translated = params.uassetEntries.filter(
     (e) =>
@@ -794,7 +973,7 @@ async function stageNonLocresUassetTargetsToDir(params: {
       (georgianRe.test(e.translatedText) || e.translatedText !== e.sourceText),
   );
   if (translated.length === 0) {
-    return { stagedRelativePaths: [], warnings: [], updatedCount: 0 };
+    return { stagedRelativePaths: [], warnings: [], updatedCount: 0, expectedFilesCount: 0, failedFilesCount: 0 };
   }
 
   const byFile = new Map<string, TranslationEntry[]>();
@@ -809,112 +988,161 @@ async function stageNonLocresUassetTargetsToDir(params: {
   const stagedRelativePaths: string[] = [];
   const warnings: string[] = [];
   let updatedCount = 0;
+  let failedFilesCount = 0;
+  const tempOnDemandDir = path.join(params.outDir, '_ondemand_uasset_cache');
 
-  for (const [relFile, list] of byFile.entries()) {
-    const lowerRel = relFile.toLowerCase();
-    const isUasset = lowerRel.endsWith('.uasset');
-    if (!isUasset) {
-      warnings.push(
-        `Skipped ${list.length} translated DataTable/StringTable entry/entries from "${relFile}" because no source .uasset path is associated.`,
-      );
-      continue;
-    }
-
-    const origPath = findOriginalUassetPath({
-      relPath: relFile,
-      gameDir: params.gameDir,
-      dataDir: params.dataDir,
-      projectId: params.projectId,
-      projectRoot: params.projectRoot,
-    });
-    if (!origPath) {
-      warnings.push(
-        `Could not patch ${list.length} translated entry/entries into "${relFile}" because the original .uasset/.uexp was not extracted to disk. Run a Full/Advanced scan to extract DataTable/StringTable assets (e.g. voice-line/subtitle tables).`,
-      );
-      continue;
-    }
-
-    let stagedRel = relFile;
-    if (!lowerRel.startsWith('engine/') && !lowerRel.startsWith(`${params.projectRoot.toLowerCase()}/`)) {
-      if (lowerRel.startsWith('content/')) {
-        stagedRel = path.posix.join(params.projectRoot, relFile);
+  try {
+    for (const [relFile, list] of byFile.entries()) {
+      const lowerRel = relFile.toLowerCase();
+      const isUasset = lowerRel.endsWith('.uasset');
+      if (!isUasset) {
+        failedFilesCount += 1;
+        warnings.push(
+          `Skipped ${list.length} translated DataTable/StringTable entry/entries from "${relFile}" because no source .uasset path is associated.`,
+        );
+        continue;
       }
-    }
 
-    const tempJson = path.join(
-      params.outDir,
-      `uasset_updates_${path.basename(relFile, path.extname(relFile))}_${Date.now()}.json`,
-    );
-    const outUasset = assertPathInside(params.stageRoot, path.join(params.stageRoot, stagedRel));
-    fs.mkdirSync(path.dirname(tempJson), { recursive: true });
-    fs.mkdirSync(path.dirname(outUasset), { recursive: true });
-
-    const payload = list.map((e) => ({
-      namespace: e.namespace ?? '',
-      key: e.sourceKey,
-      sourceText: e.sourceText,
-      translatedText: e.translatedText,
-    }));
-    fs.writeFileSync(tempJson, JSON.stringify(payload, null, 2), 'utf-8');
-
-    try {
-      const res = await runUeHelper({
+      const origPath = await ensureOriginalUassetOnDisk({
+        relPath: relFile,
+        gameDir: params.gameDir,
+        dataDir: params.dataDir,
+        projectId: params.projectId,
+        projectRoot: params.projectRoot,
         toolsDir: params.toolsDir,
-        mode: 'import-strings',
-        inputPath: origPath,
-        extraJsonPath: tempJson,
-        outputPath: outUasset,
+        tempExtractDir: tempOnDemandDir,
+        aesKey: params.aesKey,
+        spawnEnv: params.spawnEnv,
       });
-      if (!res.ok) {
+      if (!origPath) {
+        failedFilesCount += 1;
         warnings.push(
-          `Could not rebuild "${relFile}" (${list.length} translated entry/entries): ${res.error || 'QartuUeHelper import-strings failed.'}`,
+          `Could not patch ${list.length} translated entry/entries into "${relFile}" because the original .uasset/.uexp was not extracted to disk or archives.`,
         );
         continue;
       }
 
-      let fileUpdated = 0;
-      try {
-        const parsed = JSON.parse(res.stdout) as { updatedCount?: number };
-        fileUpdated = typeof parsed.updatedCount === 'number' ? parsed.updatedCount : 0;
-      } catch {
-        fileUpdated = 0;
-      }
-
-      if (fileUpdated === 0 || !fs.existsSync(outUasset)) {
-        warnings.push(
-          `QartuUeHelper import-strings updated 0/${list.length} entry/entries in "${relFile}" — verify FText keys and source asset format.`,
-        );
-        try {
-          if (fs.existsSync(outUasset)) fs.unlinkSync(outUasset);
-          const emptyUexp = outUasset.replace(/\.uasset$/i, '.uexp');
-          if (fs.existsSync(emptyUexp)) fs.unlinkSync(emptyUexp);
-        } catch {
-          // ignore cleanup failure
+      let stagedRel = relFile;
+      if (!lowerRel.startsWith('engine/') && !lowerRel.startsWith(`${params.projectRoot.toLowerCase()}/`)) {
+        if (lowerRel.startsWith('content/')) {
+          stagedRel = path.posix.join(params.projectRoot, relFile);
         }
-        continue;
       }
 
-      updatedCount += fileUpdated;
-      stagedRelativePaths.push(stagedRel);
-      const outUexp = outUasset.replace(/\.uasset$/i, '.uexp');
-      if (fs.existsSync(outUexp)) {
-        stagedRelativePaths.push(stagedRel.replace(/\.uasset$/i, '.uexp'));
-      }
-      if (fileUpdated < list.length) {
-        warnings.push(
-          `Partially rebuilt "${relFile}": updated ${fileUpdated}/${list.length} translated entry/entries.`,
-        );
-      }
-    } finally {
+      const tempJson = path.join(
+        params.outDir,
+        `uasset_updates_${path.basename(relFile, path.extname(relFile))}_${Date.now()}.json`,
+      );
+      const outUasset = assertPathInside(params.stageRoot, path.join(params.stageRoot, stagedRel));
+      fs.mkdirSync(path.dirname(tempJson), { recursive: true });
+      fs.mkdirSync(path.dirname(outUasset), { recursive: true });
+
+      const payload = list.map((e) => ({
+        namespace: e.namespace ?? '',
+        key: e.sourceKey,
+        sourceText: e.sourceText,
+        translatedText: e.translatedText,
+      }));
+      fs.writeFileSync(tempJson, JSON.stringify(payload, null, 2), 'utf-8');
+
       try {
-        if (fs.existsSync(tempJson)) fs.unlinkSync(tempJson);
-      } catch {
-        // ignore temp cleanup failure
+        const res = await runUeHelper({
+          toolsDir: params.toolsDir,
+          mode: 'import-strings',
+          inputPath: origPath,
+          extraJsonPath: tempJson,
+          outputPath: outUasset,
+        });
+        if (!res.ok) {
+          failedFilesCount += 1;
+          warnings.push(
+            `Could not rebuild "${relFile}" (${list.length} translated entry/entries): ${res.error || 'QartuUeHelper import-strings failed.'}`,
+          );
+          continue;
+        }
+
+        let fileUpdated = 0;
+        let helperUnicodeOk = true;
+        try {
+          const parsed = JSON.parse(res.stdout) as { updatedCount?: number; unicodePayloadVerified?: boolean };
+          fileUpdated = typeof parsed.updatedCount === 'number' ? parsed.updatedCount : 0;
+          if (parsed.unicodePayloadVerified === false) helperUnicodeOk = false;
+        } catch {
+          fileUpdated = 0;
+        }
+
+        const origHasUexp = fs.existsSync(origPath.replace(/\.uasset$/i, '.uexp'));
+        const outUexp = outUasset.replace(/\.uasset$/i, '.uexp');
+        const hasOutUexp = fs.existsSync(outUexp);
+
+        // Verify Georgian UTF-16LE / UTF-8 text actually exists in rebuilt .uexp / .uasset bytes
+        let binaryUnicodeOk = true;
+        const georgianSamples = list
+          .map((e) => e.translatedText.trim())
+          .filter((t) => georgianRe.test(t))
+          .slice(0, 5);
+        if (georgianSamples.length > 0 && (hasOutUexp || fs.existsSync(outUasset))) {
+          const payloadBuf = fs.readFileSync(hasOutUexp ? outUexp : outUasset);
+          binaryUnicodeOk = georgianSamples.some(
+            (s) => payloadBuf.includes(Buffer.from(s, 'utf16le')) || payloadBuf.includes(Buffer.from(s, 'utf8')),
+          );
+        }
+
+        if (fileUpdated === 0 || !fs.existsSync(outUasset) || (origHasUexp && !hasOutUexp) || !helperUnicodeOk || !binaryUnicodeOk) {
+          failedFilesCount += 1;
+          const reason =
+            origHasUexp && !hasOutUexp
+              ? 'companion .uexp file was not produced alongside .uasset'
+              : !binaryUnicodeOk || !helperUnicodeOk
+                ? 'Georgian UTF-16LE payload verification failed inside rebuilt .uasset/.uexp'
+                : `updated 0/${list.length} entry/entries`;
+          warnings.push(
+            `Failed DataTable/UAsset rebuild for "${relFile}" (${reason}) — verify FText keys and source asset format.`,
+          );
+          try {
+            if (fs.existsSync(outUasset)) fs.unlinkSync(outUasset);
+            if (hasOutUexp) fs.unlinkSync(outUexp);
+          } catch {
+            // ignore cleanup failure
+          }
+          continue;
+        }
+
+        updatedCount += fileUpdated;
+        stagedRelativePaths.push(stagedRel);
+        if (hasOutUexp) {
+          stagedRelativePaths.push(stagedRel.replace(/\.uasset$/i, '.uexp'));
+        }
+        const origUbulk = origPath.replace(/\.uasset$/i, '.ubulk');
+        const outUbulk = outUasset.replace(/\.uasset$/i, '.ubulk');
+        if (fs.existsSync(origUbulk)) {
+          if (!fs.existsSync(outUbulk)) fs.copyFileSync(origUbulk, outUbulk);
+          stagedRelativePaths.push(stagedRel.replace(/\.uasset$/i, '.ubulk'));
+        }
+        if (fileUpdated < list.length) {
+          warnings.push(
+            `Partially rebuilt "${relFile}": updated ${fileUpdated}/${list.length} translated entry/entries.`,
+          );
+        }
+      } finally {
+        try {
+          if (fs.existsSync(tempJson)) fs.unlinkSync(tempJson);
+        } catch {
+          // ignore temp cleanup failure
+        }
       }
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tempOnDemandDir)) {
+        fs.rmSync(tempOnDemandDir, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore temp cleanup failure
     }
   }
 
-  return { stagedRelativePaths, warnings, updatedCount };
+  return { stagedRelativePaths, warnings, updatedCount, expectedFilesCount: byFile.size, failedFilesCount };
 }
 
 function stageSubtitleFilesToDir(params: {
@@ -1479,14 +1707,26 @@ export async function createTestBuildToDisk(params: {
     const pakFileName = `zzz_QartuGame_TEST_${paddedNum}_${safeName}_${params.targetLang}_P.pak`;
     const pakOutPath = path.join(outDir, pakFileName);
 
+    const planDualRouted = applyDualRoutingToBuildEntries(plan.compiledEntries);
+    const effectiveCompiledEntries = planDualRouted.entries;
+    if (planDualRouted.syncedToUassetCount > 0 || planDualRouted.syncedToLocresCount > 0) {
+      warnings.push(
+        `Dual-routed translations: synced ${planDualRouted.syncedToUassetCount} DataTable/UAsset line(s) from .locres and ${planDualRouted.syncedToLocresCount} .locres line(s) from DataTables.`,
+      );
+    }
+
+    const effectiveGeorgianEntriesCount = effectiveCompiledEntries.filter((e) =>
+      /[\u10A0-\u10FF\u1C90-\u1CBF]/.test(e.translatedText),
+    ).length;
+
     const strategy: CultureActivationStrategy = params.config.cultureActivationStrategy || 'override_all';
-    const detectedSourceCultures = detectAllSourceCultures(plan.compiledEntries, params.targetLang, 'en');
+    const detectedSourceCultures = detectAllSourceCultures(effectiveCompiledEntries, params.targetLang, 'en');
     const overrideCult = (params.config.overrideCulture || detectedSourceCultures.join(', ') || 'en').trim() || 'en';
     const stageRoot = path.join(outDir, 'stage');
 
     const stagedLoc = stageLocalizationTargetsToDir({
       stageRoot,
-      entries: plan.compiledEntries,
+      entries: effectiveCompiledEntries,
       project: params.project,
       fonts,
       gameDir: effectiveGameDir,
@@ -1498,7 +1738,7 @@ export async function createTestBuildToDisk(params: {
     });
     warnings.push(...stagedLoc.warnings);
 
-    const { uassetEntries: testUassetEntries } = partitionEntriesByBuildTarget(plan.compiledEntries);
+    const { uassetEntries: testUassetEntries } = partitionEntriesByBuildTarget(effectiveCompiledEntries);
     const stagedUassets = await stageNonLocresUassetTargetsToDir({
       stageRoot,
       outDir,
@@ -1508,6 +1748,8 @@ export async function createTestBuildToDisk(params: {
       gameDir: effectiveGameDir,
       dataDir: params.dataDir,
       projectId: params.projectId,
+      aesKey: (params.project as { aesKey?: string } | null | undefined)?.aesKey,
+      spawnEnv: params.spawnEnv,
     });
     warnings.push(...stagedUassets.warnings);
 
@@ -1624,7 +1866,7 @@ export async function createTestBuildToDisk(params: {
       targetCulture: params.targetLang,
       locresBytesWritten: stagedLoc.totalBytesWritten,
       locresEntriesWritten: stagedLoc.totalEntriesWritten,
-      georgianEntriesCount,
+      georgianEntriesCount: effectiveGeorgianEntriesCount,
       pakMountPoint: pakVerification.mountPoint || detectedMountPoint,
       pakPath: pakOutPath,
       pakVersion: pakVerification.pakVersion || basePakVersion,
@@ -1651,11 +1893,34 @@ export async function createTestBuildToDisk(params: {
     });
     warnings.push(...fontDiagnosis.warningsEn);
 
+    const translatedUassetCount = testUassetEntries.filter(
+      (e) =>
+        !isInvisibleOnlyText(e.translatedText) &&
+        (/[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText) || e.translatedText !== e.sourceText),
+    ).length;
+    const missingUassetInPak = pakVerification.missingExpectedPaths.filter((p) => /\.(uasset|uexp)$/i.test(p));
+    const dataTableInPakCount = pakVerification.dataTablePaths?.length ?? 0;
+    const dataTableValidationPassed =
+      translatedUassetCount === 0 ||
+      (stagedUassets.updatedCount > 0 &&
+        stagedUassets.failedFilesCount === 0 &&
+        (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0)));
+    if (!dataTableValidationPassed) {
+      warnings.push(
+        `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable entry/entries exist, updated=${stagedUassets.updatedCount}, failedFiles=${stagedUassets.failedFilesCount}, packedDataTableFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
+      );
+    }
+
     const pakIndexOk =
       !pakVerification.reopened ||
       (pakVerification.duplicatePaths.length === 0 &&
         pakVerification.missingExpectedPaths.length === 0);
-    const validationPassed = stagedLoc.primaryLocresValid && stagedLoc.roundTripValidated && pakSize > 0 && pakIndexOk;
+    const validationPassed =
+      stagedLoc.primaryLocresValid &&
+      stagedLoc.roundTripValidated &&
+      dataTableValidationPassed &&
+      pakSize > 0 &&
+      pakIndexOk;
 
     const manifest = {
       buildId,
@@ -1674,6 +1939,17 @@ export async function createTestBuildToDisk(params: {
       errorSkippedCount: plan.errorSkippedCount,
       stagedFiles: expectedStagedFiles,
       fontReplacements,
+      dataTableVerification: {
+        translatedUassetCount,
+        updatedCount: stagedUassets.updatedCount,
+        expectedFilesCount: stagedUassets.expectedFilesCount,
+        failedFilesCount: stagedUassets.failedFilesCount,
+        stagedFiles: stagedUassets.stagedRelativePaths,
+        packedFilesCount: dataTableInPakCount,
+        syncedFromLocresCount: planDualRouted.syncedToUassetCount,
+        syncedToLocresCount: planDualRouted.syncedToLocresCount,
+        passed: dataTableValidationPassed,
+      },
       pakVerification,
       localizationDiagnosis,
       fontDiagnosis,
@@ -1940,9 +2216,15 @@ export async function buildPakPatchToDisk(params: {
   }
 
   const stageRoot = path.join(outDir, 'stage');
+  const buildDualRouted = applyDualRoutingToBuildEntries(params.entries);
+  const effectiveBuildEntries = buildDualRouted.entries;
+  const effectiveBuildGeorgianCount = effectiveBuildEntries.filter((e) =>
+    /[\u10A0-\u10FF\u1C90-\u1CBF]/.test(e.translatedText),
+  ).length;
+
   const stagedLoc = stageLocalizationTargetsToDir({
     stageRoot,
-    entries: params.entries,
+    entries: effectiveBuildEntries,
     project: params.project,
     fonts,
     gameDir: effectiveGameDir,
@@ -1954,7 +2236,12 @@ export async function buildPakPatchToDisk(params: {
   });
 
   const warnings: string[] = [...stagedLoc.warnings];
-  const { uassetEntries: buildUassetEntries } = partitionEntriesByBuildTarget(params.entries);
+  if (buildDualRouted.syncedToUassetCount > 0 || buildDualRouted.syncedToLocresCount > 0) {
+    warnings.push(
+      `Dual-routed translations: synced ${buildDualRouted.syncedToUassetCount} DataTable/UAsset line(s) from .locres and ${buildDualRouted.syncedToLocresCount} .locres line(s) from DataTables.`,
+    );
+  }
+  const { uassetEntries: buildUassetEntries } = partitionEntriesByBuildTarget(effectiveBuildEntries);
   const stagedUassets = await stageNonLocresUassetTargetsToDir({
     stageRoot,
     outDir,
@@ -1964,6 +2251,8 @@ export async function buildPakPatchToDisk(params: {
     gameDir: effectiveGameDir,
     dataDir: params.dataDir,
     projectId: params.projectId,
+    aesKey: (params.project as { aesKey?: string } | null | undefined)?.aesKey,
+    spawnEnv: params.spawnEnv,
   });
   warnings.push(...stagedUassets.warnings);
   let fontReplacements: FontBuildManifestEntry[] = [];
@@ -2078,7 +2367,7 @@ export async function buildPakPatchToDisk(params: {
     targetCulture: params.targetLang,
     locresBytesWritten: stagedLoc.totalBytesWritten,
     locresEntriesWritten: stagedLoc.totalEntriesWritten,
-    georgianEntriesCount,
+    georgianEntriesCount: effectiveBuildGeorgianCount,
     pakMountPoint: pakVerification.mountPoint || detectedMountPoint,
     pakPath: pakOutPath,
     pakVersion: pakVerification.pakVersion || basePakVersion,
@@ -2105,11 +2394,34 @@ export async function buildPakPatchToDisk(params: {
   });
   warnings.push(...fontDiagnosis.warningsEn);
 
+  const translatedUassetCount = buildUassetEntries.filter(
+    (e) =>
+      !isInvisibleOnlyText(e.translatedText) &&
+      (/[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText) || e.translatedText !== e.sourceText),
+  ).length;
+  const missingUassetInPak = pakVerification.missingExpectedPaths.filter((p) => /\.(uasset|uexp)$/i.test(p));
+  const dataTableInPakCount = pakVerification.dataTablePaths?.length ?? 0;
+  const dataTableValidationPassed =
+    translatedUassetCount === 0 ||
+    (stagedUassets.updatedCount > 0 &&
+      stagedUassets.failedFilesCount === 0 &&
+      (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0)));
+  if (!dataTableValidationPassed) {
+    warnings.push(
+      `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable entry/entries exist, updated=${stagedUassets.updatedCount}, failedFiles=${stagedUassets.failedFilesCount}, packedDataTableFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
+    );
+  }
+
   const pakIndexOk =
     !pakVerification.reopened ||
     (pakVerification.duplicatePaths.length === 0 &&
       pakVerification.missingExpectedPaths.length === 0);
-  const validationPassed = stagedLoc.primaryLocresValid && stagedLoc.roundTripValidated && pakSize > 0 && pakIndexOk;
+  const validationPassed =
+    stagedLoc.primaryLocresValid &&
+    stagedLoc.roundTripValidated &&
+    dataTableValidationPassed &&
+    pakSize > 0 &&
+    pakIndexOk;
 
   const manifest = {
     buildId,
@@ -2121,6 +2433,17 @@ export async function buildPakPatchToDisk(params: {
     pakVersion: pakVerification.pakVersion || basePakVersion,
     stagedFiles: expectedStagedFiles,
     fontReplacements,
+    dataTableVerification: {
+      translatedUassetCount,
+      updatedCount: stagedUassets.updatedCount,
+      expectedFilesCount: stagedUassets.expectedFilesCount,
+      failedFilesCount: stagedUassets.failedFilesCount,
+      stagedFiles: stagedUassets.stagedRelativePaths,
+      packedFilesCount: dataTableInPakCount,
+      syncedFromLocresCount: buildDualRouted.syncedToUassetCount,
+      syncedToLocresCount: buildDualRouted.syncedToLocresCount,
+      passed: dataTableValidationPassed,
+    },
     pakVerification,
     localizationDiagnosis,
     fontDiagnosis,

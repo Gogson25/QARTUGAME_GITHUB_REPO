@@ -249,24 +249,142 @@ export function isFontReplaceable(font: GameFontAsset): boolean {
   return compat === 'full' || compat === 'partial';
 }
 
+export interface FontStyleSignature {
+  familyBase: string;
+  weight: number;
+  isItalic: boolean;
+  isCondensed: boolean;
+}
+
+function inferWeightFromLabel(label: string): number {
+  const lower = label.toLowerCase();
+  if (/black|heavy/.test(lower)) return 900;
+  if (/extrabold|ultrabold/.test(lower)) return 800;
+  if (/semibold|demibold/.test(lower)) return 600;
+  if (/(^|[^a-z])bold([^a-z]|$)|bolditalic/.test(lower)) return 700;
+  if (/medium/.test(lower)) return 500;
+  if (/extralight|ultralight/.test(lower)) return 200;
+  if (/light/.test(lower)) return 300;
+  if (/thin|hairline/.test(lower)) return 100;
+  return 400;
+}
+
+function normalizeFontFamilyBase(raw: string): string {
+  return raw
+    .replace(/\.(ttf|otf|ufont|uasset)$/i, '')
+    .replace(/[_-]?(extra|ultra|semi|demi)?(black|heavy|bold|medium|regular|book|light|thin|italic|oblique|condensed|narrow|mono|sans|serif)\b/gi, ' ')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function inferUserFontStyleSignature(uf: UserFontItem): FontStyleSignature {
+  const label = `${uf.name} ${uf.fileName} ${uf.inspection?.subfamilyName ?? ''}`;
+  const weight = uf.inspection?.metrics?.weightClass ?? inferWeightFromLabel(label);
+  const isItalic = Boolean(uf.inspection?.metrics?.isItalic) || /italic|oblique/i.test(label);
+  const isCondensed = /condensed|narrow/i.test(label);
+  const familyRaw = uf.inspection?.familyName && uf.inspection.familyName !== 'Unknown Family'
+    ? uf.inspection.familyName
+    : uf.name || uf.fileName;
+  return {
+    familyBase: normalizeFontFamilyBase(familyRaw),
+    weight,
+    isItalic,
+    isCondensed,
+  };
+}
+
+export function inferGameFontStyleSignature(gf: GameFontAsset): FontStyleSignature {
+  const label = `${gf.assetName ?? ''} ${gf.name} ${gf.internalPath} ${gf.subfamilyName ?? ''}`;
+  const weight = gf.fontWeight && gf.fontWeight !== 400
+    ? gf.fontWeight
+    : gf.isBold
+      ? 700
+      : inferWeightFromLabel(label);
+  const isItalic = Boolean(gf.isItalic || gf.fontStyle === 'italic' || /italic|oblique/i.test(label));
+  const isCondensed = /condensed|narrow/i.test(label);
+  const familyRaw = gf.familyName && gf.familyName !== 'Unknown Family' ? gf.familyName : gf.assetName || gf.name;
+  return {
+    familyBase: normalizeFontFamilyBase(familyRaw),
+    weight,
+    isItalic,
+    isCondensed,
+  };
+}
+
+/**
+ * Matches each compatible GameFontAsset to the closest weight/style variant inside the same
+ * family from My Fonts (e.g. Regular -> Regular, Bold -> Bold, Italic -> Italic, Light -> Light)
+ * instead of collapsing all styles onto a single font binary when variants are present.
+ */
+export function selectStyleMatchedUserFont(
+  gameFont: GameFontAsset,
+  primaryUserFontId: string,
+  userFonts: UserFontItem[],
+): UserFontItem | undefined {
+  const primary = userFonts.find((u) => u.id === primaryUserFontId);
+  if (!primary || userFonts.length <= 1) return primary;
+
+  const primarySig = inferUserFontStyleSignature(primary);
+  const requireGeorgian = Boolean(primary.inspection?.mkhedruliComplete);
+  const candidates = userFonts.filter((u) => {
+    if (u.id === primary.id) return true;
+    if (requireGeorgian && !u.inspection?.mkhedruliComplete) return false;
+    const sig = inferUserFontStyleSignature(u);
+    if (!primarySig.familyBase || !sig.familyBase) return false;
+    return sig.familyBase === primarySig.familyBase || sig.familyBase.includes(primarySig.familyBase) || primarySig.familyBase.includes(sig.familyBase);
+  });
+
+  if (candidates.length <= 1) return primary;
+
+  const target = inferGameFontStyleSignature(gameFont);
+  let best = primary;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const cand of candidates) {
+    const sig = inferUserFontStyleSignature(cand);
+    const weightPenalty = Math.abs(sig.weight - target.weight);
+    const italicPenalty = sig.isItalic === target.isItalic ? 0 : 1200;
+    const condensedPenalty = sig.isCondensed === target.isCondensed ? 0 : 150;
+    const primaryTieBreaker = cand.id === primary.id ? 0 : 1;
+    const score = italicPenalty + weightPenalty + condensedPenalty + primaryTieBreaker;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  return best;
+}
+
 export function applyBulkFontIntegration(
   gameFonts: GameFontAsset[],
   replacementFontId: string,
   mode: IntegrationApplyMode,
   selectedGameFontId?: string,
+  userFonts?: UserFontItem[],
 ): {
   updated: GameFontAsset[];
   appliedCount: number;
   skippedUnsupported: string[];
   skippedReasons: Array<{ fontId: string; fontName: string; reason: string }>;
+  distinctReplacementIdsUsed: number;
+  singleBinaryCollapseWarning: boolean;
 } {
   const skippedUnsupported: string[] = [];
   const skippedReasons: Array<{ fontId: string; fontName: string; reason: string }> = [];
+  const assignedReplacementIds = new Set<string>();
+  const assignedStyleKeys = new Set<string>();
   let appliedCount = 0;
 
   const updated = gameFonts.map((font) => {
     const compat = computeFontCompatibility(font);
     const replaceable = compat === 'full' || compat === 'partial';
+    const matchedReplacementId =
+      userFonts && userFonts.length > 1
+        ? selectStyleMatchedUserFont(font, replacementFontId, userFonts)?.id ?? replacementFontId
+        : replacementFontId;
 
     if (mode === 'selected') {
       if (font.id !== selectedGameFontId) return font;
@@ -280,9 +398,12 @@ export function applyBulkFontIntegration(
         return font;
       }
       appliedCount += 1;
+      assignedReplacementIds.add(matchedReplacementId);
+      const sig = inferGameFontStyleSignature(font);
+      assignedStyleKeys.add(`${sig.weight}:${sig.isItalic ? 'i' : 'n'}:${sig.isCondensed ? 'c' : 'r'}`);
       return {
         ...font,
-        replacementFontId,
+        replacementFontId: matchedReplacementId,
         noReplacementNeeded: false,
         status: 'assigned' as const,
         workflowStatus: 'replacement_assigned' as const,
@@ -336,9 +457,12 @@ export function applyBulkFontIntegration(
     }
 
     appliedCount += 1;
+    assignedReplacementIds.add(matchedReplacementId);
+    const sig = inferGameFontStyleSignature(font);
+    assignedStyleKeys.add(`${sig.weight}:${sig.isItalic ? 'i' : 'n'}:${sig.isCondensed ? 'c' : 'r'}`);
     return {
       ...font,
-      replacementFontId,
+      replacementFontId: matchedReplacementId,
       noReplacementNeeded: false,
       status: 'assigned' as const,
       workflowStatus: 'replacement_assigned' as const,
@@ -348,7 +472,17 @@ export function applyBulkFontIntegration(
     };
   });
 
-  return { updated, appliedCount, skippedUnsupported, skippedReasons };
+  const singleBinaryCollapseWarning =
+    appliedCount >= 3 && assignedStyleKeys.size >= 2 && assignedReplacementIds.size === 1;
+
+  return {
+    updated,
+    appliedCount,
+    skippedUnsupported,
+    skippedReasons,
+    distinctReplacementIdsUsed: assignedReplacementIds.size,
+    singleBinaryCollapseWarning,
+  };
 }
 
 export function computeFontCoveragePct(
@@ -1114,6 +1248,34 @@ export function diagnoseFontRendering(params: {
     );
     warningsEn.push(
       `Assigned variable font(s) (${vNames}) contain an fvar table; static TTF/OTF weights are recommended for reliable Unreal Engine subtitle/UI rendering.`,
+    );
+  }
+
+  // Detect single-binary collapse when >= 3 distinct game font weights/styles all receive the exact same payload
+  const validatedReplacements = (params.replacements ?? []).filter((r) => r.validated);
+  const distinctStyleTargets = new Set(
+    replacedFonts.map((gf) => {
+      const sig = inferGameFontStyleSignature(gf);
+      return `${sig.weight}:${sig.isItalic ? 'i' : 'n'}:${sig.isCondensed ? 'c' : 'r'}`;
+    }),
+  );
+  const replacementBinaryHashes = new Set(
+    validatedReplacements.map((r) => r.outputSha256 || r.replacementFontId).filter(Boolean),
+  );
+  const collapsedByManifest =
+    validatedReplacements.length >= 3 && distinctStyleTargets.size >= 2 && replacementBinaryHashes.size === 1;
+  const collapsedByAssignment =
+    replacedFonts.length >= 3 &&
+    distinctStyleTargets.size >= 2 &&
+    new Set(replacedFonts.map((f) => f.replacementFontId).filter(Boolean)).size === 1;
+
+  if (collapsedByManifest || collapsedByAssignment) {
+    const singleName = usedUserFonts[0]?.name || validatedReplacements[0]?.replacementFontName || 'single font';
+    warningsKa.push(
+      `${replacedFonts.length} განსხვავებული სტილის ფონტი (Regular/Bold/Italic/Light) ჩანაცვლებულია ერთი და იმავე ფაილით (${singleName}). დაამატეთ შესაბამისი Regular, Bold და Italic ვარიანტები „My Fonts“-ში სწორი ტიპოგრაფიის შესანარჩუნებლად.`,
+    );
+    warningsEn.push(
+      `All ${replacedFonts.length} assigned game font styles (spanning Regular/Bold/Italic/Light) resolve to a single identical binary (${singleName}). Import matching weight/italic variants into My Fonts for distinct in-game typography.`,
     );
   }
 

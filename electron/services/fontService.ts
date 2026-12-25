@@ -56,6 +56,38 @@ function sanitizeFileBase(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'font';
 }
 
+export function isFallbackArchiveFontCandidatePath(itemPath: string, hasCompanionUfont = false): boolean {
+  const lower = itemPath.replace(/\\/g, '/').toLowerCase();
+  if (lower.endsWith('.ttf') || lower.endsWith('.otf') || lower.endsWith('.ufont')) {
+    return true;
+  }
+  if (!lower.endsWith('.uasset')) {
+    return false;
+  }
+  if (
+    hasCompanionUfont ||
+    lower.includes('/fonts/') ||
+    lower.includes('/font/') ||
+    lower.includes('fontface') ||
+    lower.includes('compositefont') ||
+    lower.includes('typeface') ||
+    lower.includes('textstyle') ||
+    lower.includes('fontstyle')
+  ) {
+    return true;
+  }
+  if (lower.includes('/5_ui/') || lower.includes('/ui/') || lower.includes('_ui/')) {
+    const base = path.posix.basename(lower, '.uasset');
+    if (/^(wbp_|bp_|t_|m_|mi_|mat_|tex_|sfx_|img_|bg_|w_|btn_|icon_|ui_widget|widget_)/i.test(base)) {
+      return false;
+    }
+    return /(^|[/_-])(font|roboto|noto|arial|segoe|sans|serif|mono|typeface|fira|inter|barlow|cinzel|oswald|montserrat|ptsans|lato|ubuntu|bungee|tahoma|verdana|dejavu|subtitle|title|heading|header|dialogue|caption|hud_font|ui_font|mainfont|defaultfont)/i.test(
+      base,
+    );
+  }
+  return false;
+}
+
 function classifyReferenceCategory(refPath: string): FontReferenceCategory {
   const lower = refPath.toLowerCase();
   if (lower.includes('subtitle') || lower.includes('caption')) return 'subtitle';
@@ -295,6 +327,110 @@ function makeFontAssetId(projectId: string, internalPath: string): string {
   return `gfont_${hash}`;
 }
 
+export function inspectDiscoveredFontDtoToAsset(params: {
+  projectId: string;
+  dto: UeHelperDiscoveredFontDto;
+  archivePath?: string;
+  existing?: GameFontAsset;
+  savedAssignedId?: string;
+  projectTexts?: string[];
+  scannedAt?: string;
+}): GameFontAsset {
+  const { dto, existing } = params;
+  const normPath = dto.path.replace(/\\/g, '/').replace(/^\/+/, '');
+  const id = makeFontAssetId(params.projectId, normPath);
+  const scannedAt = params.scannedAt ?? new Date().toISOString();
+
+  const previewPath = dto.extractedPreviewPath && fs.existsSync(dto.extractedPreviewPath) ? dto.extractedPreviewPath : undefined;
+  let inspection = undefined;
+  if (previewPath) {
+    try {
+      inspection = inspectFontBinary(fs.readFileSync(previewPath), params.projectTexts ?? []);
+    } catch {
+      inspection = undefined;
+    }
+  }
+
+  const lower = normPath.toLowerCase();
+  const format: GameFontAsset['format'] =
+    dto.unrealClass === 'CompositeFont'
+      ? 'composite'
+      : lower.endsWith('.otf')
+        ? 'otf'
+        : lower.endsWith('.ttf')
+          ? 'ttf'
+          : lower.endsWith('.ufont')
+            ? 'ufont'
+            : 'uasset';
+
+  const isOfflineAtlas = Boolean(dto.isOfflineAtlas || dto.storageKind === 'offline_atlas');
+  const georgianCoveragePct = inspection?.valid ? inspection.overallGeorgianPct : 0;
+  const hasGeorgianGlyphs = Boolean(inspection?.valid && inspection.mkhedruliComplete);
+  const assignedId = params.savedAssignedId ?? existing?.replacementFontId;
+  const refs = dto.referencedByAssets ?? [];
+  const refCategories = Array.from(new Set(refs.map(classifyReferenceCategory)));
+
+  const asset: GameFontAsset = {
+    id,
+    projectId: params.projectId,
+    name: dto.assetName || path.basename(normPath),
+    assetName: dto.assetName || path.basename(normPath, path.extname(normPath)),
+    internalPath: normPath,
+    format,
+    sizeBytes: Number(dto.sizeBytes ?? 0),
+    usedInGame: refs.length > 0 || dto.assetCategory !== 'engine',
+    hasGeorgianGlyphs,
+    georgianCoveragePct,
+    missingCharsSample: inspection?.valid
+      ? inspection.ranges.find((r) => r.id === 'basic')?.missingChars.slice(0, 14) ?? []
+      : [],
+    replacementFontId: assignedId,
+    status: 'needs_replacement',
+    adapterNote: dto.warning || undefined,
+    inspection,
+    assetCategory: dto.assetCategory ?? (lower.startsWith('engine/') || lower.includes('/engine/') ? 'engine' : 'game'),
+    unrealClass: dto.unrealClass ?? (format === 'ttf' || format === 'otf' ? 'SFNT' : 'FontFace'),
+    storageKind: (dto.storageKind as GameFontAsset['storageKind']) ?? (format === 'ufont' ? 'ufont_container' : format === 'ttf' || format === 'otf' ? 'standalone_sfnt' : 'embedded_fontface'),
+    familyName: inspection?.valid ? inspection.familyName : undefined,
+    subfamilyName: inspection?.valid ? inspection.subfamilyName : undefined,
+    fontWeight: inspection?.metrics?.weightClass ?? 400,
+    fontStyle: inspection?.metrics?.isItalic ? 'italic' : 'normal',
+    isBold: inspection?.metrics?.isBold ?? false,
+    isItalic: inspection?.metrics?.isItalic ?? false,
+    extractionState: isOfflineAtlas ? 'unsupported' : dto.extracted || previewPath ? 'complete' : 'partial',
+    isOfflineAtlas,
+    isVariableFont: inspection?.metrics?.isVariableFont ?? false,
+    referencedByAssets: refs,
+    referencedCategories: refCategories,
+    compositeSubFaces: (dto.compositeSubFaces ?? []).map((s, idx) => ({
+      name: s,
+      isPrimary: idx === 0,
+    })),
+    companions: dto.companions ?? [],
+    extractedPreviewPath: previewPath,
+    archivePath: params.archivePath,
+    sourceHash: dto.sourceHash || undefined,
+    rebuildValidated: existing?.rebuildValidated,
+    rebuiltOutputPath: existing?.rebuiltOutputPath,
+    lastScannedAt: scannedAt,
+  };
+
+  asset.compatibilityStatus = computeFontCompatibility(asset);
+  asset.workflowStatus = computeFontWorkflowStatus(asset, assignedId);
+  asset.status =
+    asset.compatibilityStatus === 'unsupported'
+      ? 'unsupported'
+      : assignedId
+        ? asset.rebuildValidated
+          ? 'validated'
+          : 'assigned'
+        : hasGeorgianGlyphs
+          ? 'validated'
+          : 'needs_replacement';
+
+  return asset;
+}
+
 export async function scanAndExtractProjectFonts(params: {
   dataDir: string;
   toolsDir: string;
@@ -320,94 +456,15 @@ export async function scanAndExtractProjectFonts(params: {
     const normPath = dto.path.replace(/\\/g, '/').replace(/^\/+/, '');
     const key = normPath.toLowerCase();
     const id = makeFontAssetId(params.projectId, normPath);
-    const existing = existingById.get(id);
-
-    const previewPath = dto.extractedPreviewPath && fs.existsSync(dto.extractedPreviewPath) ? dto.extractedPreviewPath : undefined;
-    let inspection = undefined;
-    if (previewPath) {
-      try {
-        inspection = inspectFontBinary(fs.readFileSync(previewPath), params.projectTexts ?? []);
-      } catch {
-        inspection = undefined;
-      }
-    }
-
-    const lower = normPath.toLowerCase();
-    const format: GameFontAsset['format'] =
-      dto.unrealClass === 'CompositeFont'
-        ? 'composite'
-        : lower.endsWith('.otf')
-          ? 'otf'
-          : lower.endsWith('.ttf')
-            ? 'ttf'
-            : lower.endsWith('.ufont')
-              ? 'ufont'
-              : 'uasset';
-
-    const isOfflineAtlas = Boolean(dto.isOfflineAtlas || dto.storageKind === 'offline_atlas');
-    const georgianCoveragePct = inspection?.valid ? inspection.overallGeorgianPct : 0;
-    const hasGeorgianGlyphs = Boolean(inspection?.valid && inspection.mkhedruliComplete);
-    const assignedId = savedAssignments[id] ?? existing?.replacementFontId;
-    const refs = dto.referencedByAssets ?? [];
-    const refCategories = Array.from(new Set(refs.map(classifyReferenceCategory)));
-
-    const asset: GameFontAsset = {
-      id,
+    const asset = inspectDiscoveredFontDtoToAsset({
       projectId: params.projectId,
-      name: dto.assetName || path.basename(normPath),
-      assetName: dto.assetName || path.basename(normPath, path.extname(normPath)),
-      internalPath: normPath,
-      format,
-      sizeBytes: Number(dto.sizeBytes ?? 0),
-      usedInGame: refs.length > 0 || dto.assetCategory !== 'engine',
-      hasGeorgianGlyphs,
-      georgianCoveragePct,
-      missingCharsSample: inspection?.valid
-        ? inspection.ranges.find((r) => r.id === 'basic')?.missingChars.slice(0, 14) ?? []
-        : [],
-      replacementFontId: assignedId,
-      status: 'needs_replacement',
-      adapterNote: dto.warning || undefined,
-      inspection,
-      assetCategory: dto.assetCategory ?? (lower.startsWith('engine/') || lower.includes('/engine/') ? 'engine' : 'game'),
-      unrealClass: dto.unrealClass ?? (format === 'ttf' || format === 'otf' ? 'SFNT' : 'FontFace'),
-      storageKind: (dto.storageKind as GameFontAsset['storageKind']) ?? (format === 'ufont' ? 'ufont_container' : format === 'ttf' || format === 'otf' ? 'standalone_sfnt' : 'embedded_fontface'),
-      familyName: inspection?.valid ? inspection.familyName : undefined,
-      subfamilyName: inspection?.valid ? inspection.subfamilyName : undefined,
-      fontWeight: inspection?.metrics?.weightClass ?? 400,
-      fontStyle: inspection?.metrics?.isItalic ? 'italic' : 'normal',
-      isBold: inspection?.metrics?.isBold ?? false,
-      isItalic: inspection?.metrics?.isItalic ?? false,
-      extractionState: isOfflineAtlas ? 'unsupported' : dto.extracted || previewPath ? 'complete' : 'partial',
-      isOfflineAtlas,
-      isVariableFont: inspection?.metrics?.isVariableFont ?? false,
-      referencedByAssets: refs,
-      referencedCategories: refCategories,
-      compositeSubFaces: (dto.compositeSubFaces ?? []).map((s, idx) => ({
-        name: s,
-        isPrimary: idx === 0,
-      })),
-      companions: dto.companions ?? [],
-      extractedPreviewPath: previewPath,
+      dto,
       archivePath,
-      sourceHash: dto.sourceHash || undefined,
-      rebuildValidated: existing?.rebuildValidated,
-      rebuiltOutputPath: existing?.rebuiltOutputPath,
-      lastScannedAt: scannedAt,
-    };
-
-    asset.compatibilityStatus = computeFontCompatibility(asset);
-    asset.workflowStatus = computeFontWorkflowStatus(asset, assignedId);
-    asset.status =
-      asset.compatibilityStatus === 'unsupported'
-        ? 'unsupported'
-        : assignedId
-          ? asset.rebuildValidated
-            ? 'validated'
-            : 'assigned'
-          : hasGeorgianGlyphs
-            ? 'validated'
-            : 'needs_replacement';
+      existing: existingById.get(id),
+      savedAssignedId: savedAssignments[id],
+      projectTexts: params.projectTexts,
+      scannedAt,
+    });
 
     // Prefer entries with richer UAssetAPI / extracted preview data on collision
     const prev = discoveredByPath.get(key);
@@ -551,21 +608,7 @@ export async function scanAndExtractProjectFonts(params: {
           const lower = item.path.toLowerCase();
           const noUasset = lower.endsWith('.uasset') ? lower.slice(0, -7) : '';
           const hasCompanionUfont = noUasset ? ufontBases.has(noUasset) : false;
-          if (
-            lower.endsWith('.ttf') ||
-            lower.endsWith('.otf') ||
-            lower.endsWith('.ufont') ||
-            (lower.endsWith('.uasset') &&
-              (hasCompanionUfont ||
-                lower.includes('/fonts/') ||
-                lower.includes('/font/') ||
-                lower.includes('fontface') ||
-                lower.includes('compositefont') ||
-                lower.includes('textstyle') ||
-                lower.includes('fontstyle') ||
-                ((lower.includes('/5_ui/') || lower.includes('/ui/') || lower.includes('_ui/')) &&
-                  /(^|[/_-])(font|roboto|noto|arial|segoe|sans|serif|mono|typeface)/i.test(path.basename(lower)))))
-          ) {
+          if (isFallbackArchiveFontCandidatePath(item.path, hasCompanionUfont)) {
             sawArchive = true;
             const isCompHint = lower.includes('compositefont') || lower.includes('textstyle') || lower.includes('fontstyle');
             registerDto(
@@ -878,6 +921,7 @@ export async function rebuildAssignedFontsForBuild(params: {
         if (validated) stagedRelativeFiles.push(stagedRel);
         else warnings.push(`${gFont.name}: Re-read validation failed after staging ${stagedRel}.`);
 
+        const outputSha256 = sha256Hex(fs.readFileSync(outPath));
         buildStatusPatch.set(gFont.id, {
           lastBuildStatus: validated ? 'validated' : 'failed',
           lastBuildError: validated ? undefined : 'Post-write SFNT validation failed.',
@@ -898,6 +942,7 @@ export async function rebuildAssignedFontsForBuild(params: {
           outputRelativePath: stagedRel,
           rebuiltMethod: method,
           dependencyPaths: viaCompositeName ? [viaCompositeName] : undefined,
+          outputSha256,
           status: validated ? 'validated' : 'failed',
           validated,
           warning: viaCompositeName ? `Rebuilt via CompositeFont "${viaCompositeName}".` : undefined,
@@ -927,6 +972,7 @@ export async function rebuildAssignedFontsForBuild(params: {
       let helperMethod: FontBuildManifestEntry['rebuiltMethod'] = 'ufont_sfnt_replace';
       let validated = false;
       let outputRel = hasKnownUfontCompanion ? ufontRel : stagedRel;
+      let outputSha256: string | undefined;
       let entryWarning: string | undefined;
 
       if (origDiskPath) {
@@ -941,7 +987,12 @@ export async function rebuildAssignedFontsForBuild(params: {
         });
         if (helperRes.ok) {
           try {
-            const parsed = JSON.parse(helperRes.stdout) as { validated?: boolean; method?: string; outputPath?: string };
+            const parsed = JSON.parse(helperRes.stdout) as {
+              validated?: boolean;
+              method?: string;
+              outputPath?: string;
+              stagedPaths?: string[];
+            };
             validated = Boolean(parsed.validated);
             if (parsed.method === 'uasset_inline_sfnt_replace') {
               helperMethod = 'uasset_inline_sfnt_replace';
@@ -953,6 +1004,20 @@ export async function rebuildAssignedFontsForBuild(params: {
             if (parsed.outputPath && fs.existsSync(parsed.outputPath)) {
               outputRel = path.relative(params.stageDir, parsed.outputPath).replace(/\\/g, '/');
               stagedRelativeFiles.push(outputRel);
+              outputSha256 = sha256Hex(fs.readFileSync(parsed.outputPath));
+              const companionUexp = parsed.outputPath.replace(/\.uasset$/i, '.uexp');
+              if (fs.existsSync(companionUexp)) {
+                stagedRelativeFiles.push(path.relative(params.stageDir, companionUexp).replace(/\\/g, '/'));
+              }
+              const companionUasset = parsed.outputPath.replace(/\.(uexp|ubulk)$/i, '.uasset');
+              if (companionUasset !== parsed.outputPath && fs.existsSync(companionUasset)) {
+                stagedRelativeFiles.push(path.relative(params.stageDir, companionUasset).replace(/\\/g, '/'));
+              }
+            }
+            for (const sp of parsed.stagedPaths ?? []) {
+              if (sp && fs.existsSync(sp)) {
+                stagedRelativeFiles.push(path.relative(params.stageDir, sp).replace(/\\/g, '/'));
+              }
             }
           } catch {
             validated = false;
@@ -969,6 +1034,7 @@ export async function rebuildAssignedFontsForBuild(params: {
         validated = verify.valid;
         helperMethod = 'ufont_sfnt_replace';
         outputRel = ufontRel;
+        outputSha256 = sha256Hex(repBytes);
         if (validated) {
           stagedRelativeFiles.push(ufontRel);
           if (!entryWarning && !origDiskPath) {
@@ -1013,6 +1079,7 @@ export async function rebuildAssignedFontsForBuild(params: {
         outputRelativePath: outputRel,
         rebuiltMethod: helperMethod,
         dependencyPaths: viaCompositeName ? [viaCompositeName] : undefined,
+        outputSha256,
         status: rowStatus,
         validated,
         warning: entryWarning,

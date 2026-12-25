@@ -107,6 +107,7 @@ export async function runUeHelper(params: {
     | 'inspect-fonts'
     | 'scan-archive-fonts'
     | 'extract-archive-font-assets'
+    | 'extract-archive-assets'
     | 'rebuild-font'
     | 'rebuild-composite-font';
   inputPath: string;
@@ -141,7 +142,7 @@ export async function runUeHelper(params: {
       break;
     case 'extract-strings':
       if (!params.outputPath) return { ok: false, stdout: '', stderr: '', error: 'Missing outputJson path.' };
-      args = ['extract-strings', input, path.resolve(params.outputPath)];
+      args = ['extract-strings', input, path.resolve(params.outputPath), ...(params.extraArgs ?? [])];
       break;
     case 'import-strings':
       if (!params.extraJsonPath || !params.outputPath) {
@@ -177,10 +178,11 @@ export async function runUeHelper(params: {
       }
       break;
     case 'extract-archive-font-assets':
+    case 'extract-archive-assets':
       if (!params.outputPath || !params.extraArgs?.length) {
         return { ok: false, stdout: '', stderr: '', error: 'Missing output directory or virtual asset paths.' };
       }
-      args = ['extract-archive-font-assets', input, path.resolve(params.outputPath), ...params.extraArgs];
+      args = [params.mode, input, path.resolve(params.outputPath), ...params.extraArgs];
       if (params.aesKey?.trim()) {
         args.push('--aes', params.aesKey.trim());
       }
@@ -208,12 +210,14 @@ export async function extractStringsWithUeHelper(params: {
   toolsDir: string;
   inputPath: string;
   outputJsonPath: string;
+  includeNormalExports?: boolean;
 }): Promise<{ ok: boolean; entries: UeHelperStringEntry[]; warnings: string[]; error?: string }> {
   const res = await runUeHelper({
     toolsDir: params.toolsDir,
     mode: 'extract-strings',
     inputPath: params.inputPath,
     outputPath: params.outputJsonPath,
+    extraArgs: params.includeNormalExports ? ['--include-normal-exports'] : undefined,
   });
   if (!res.ok) {
     return { ok: false, entries: [], warnings: [], error: res.error ?? 'QartuUeHelper extraction failed.' };

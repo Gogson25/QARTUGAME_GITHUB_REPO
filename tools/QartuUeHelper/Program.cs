@@ -82,9 +82,20 @@ internal static class Program
     {
         EGame.GAME_UE5_4,
         EGame.GAME_UE5_3,
+        EGame.GAME_UE5_2,
         EGame.GAME_UE5_1,
+        EGame.GAME_UE5_0,
         EGame.GAME_UE4_27,
+        EGame.GAME_UE4_26,
+        EGame.GAME_UE4_25,
+        EGame.GAME_UE4_22,
     };
+
+    private static FString MakeUeString(string value)
+    {
+        bool needsUnicode = value.Any(c => c > 0x7F);
+        return needsUnicode ? FString.FromString(value, Encoding.Unicode) : FString.FromString(value);
+    }
 
     public static int Main(string[] args)
     {
@@ -92,7 +103,7 @@ internal static class Program
         {
             if (args.Length == 0 || args[0] is "--version" or "-v" or "--help" or "-h")
             {
-                Console.WriteLine("QartuUeHelper 1.1.0 (CUE4Parse Apache-2.0 + UAssetAPI MIT)");
+                Console.WriteLine("QartuUeHelper 1.2.0 (CUE4Parse Apache-2.0 + UAssetAPI MIT)");
                 return 0;
             }
 
@@ -107,6 +118,7 @@ internal static class Program
                 "inspect-fonts" => RunInspectFonts(args.Skip(1).ToArray()),
                 "scan-archive-fonts" => RunScanArchiveFonts(args.Skip(1).ToArray()),
                 "extract-archive-font-assets" => RunExtractArchiveFontAssets(args.Skip(1).ToArray()),
+                "extract-archive-assets" => RunExtractArchiveFontAssets(args.Skip(1).ToArray()),
                 "rebuild-font" => RunRebuildFont(args.Skip(1).ToArray()),
                 "rebuild-composite-font" => RunRebuildCompositeFont(args.Skip(1).ToArray()),
                 _ => WriteError($"Unknown command: {command}"),
@@ -246,6 +258,20 @@ internal static class Program
             for (int i = 0; i < arrProp.Value.Length; i++)
             {
                 CollectProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", assetClass, relPath, results, dedupe);
+            }
+            return;
+        }
+
+        if (prop is MapPropertyData mapProp && mapProp.Value != null)
+        {
+            int idx = 0;
+            foreach (var kv in mapProp.Value)
+            {
+                if (kv.Value != null)
+                {
+                    CollectProperties(kv.Value, ns, $"{nextKey}[{idx}]", assetClass, relPath, results, dedupe);
+                }
+                idx++;
             }
         }
     }
@@ -404,12 +430,12 @@ internal static class Program
                 {
                     // Never overwrite textProp.Value on Base history — in UAssetAPI Value is the FText lookup key!
                     // Updating CultureInvariantString supplies the Georgian source/fallback text while preserving lookup identity.
-                    textProp.CultureInvariantString = FString.FromString(replacement);
+                    textProp.CultureInvariantString = MakeUeString(replacement);
                     updated++;
                 }
                 else if (textProp.CultureInvariantString != null || textProp.HistoryType == TextHistoryType.None)
                 {
-                    textProp.CultureInvariantString = FString.FromString(replacement);
+                    textProp.CultureInvariantString = MakeUeString(replacement);
                     updated++;
                 }
             }
@@ -421,7 +447,7 @@ internal static class Program
             string? src = strProp.Value?.Value;
             if (TryResolveReplacement(ns, nextKey, src, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
             {
-                strProp.Value = FString.FromString(replacement);
+                strProp.Value = MakeUeString(replacement);
                 updated++;
             }
             return updated;
@@ -441,6 +467,20 @@ internal static class Program
             for (int i = 0; i < arrProp.Value.Length; i++)
             {
                 updated += UpdateProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", byNamespaceKey, byKey, bySource);
+            }
+            return updated;
+        }
+
+        if (prop is MapPropertyData mapProp && mapProp.Value != null)
+        {
+            int idx = 0;
+            foreach (var kv in mapProp.Value)
+            {
+                if (kv.Value != null)
+                {
+                    updated += UpdateProperties(kv.Value, ns, $"{nextKey}[{idx}]", byNamespaceKey, byKey, bySource);
+                }
+                idx++;
             }
         }
 
@@ -526,7 +566,7 @@ internal static class Program
                     string srcStr = st.Table[k!]?.Value ?? st.Table[k!]?.ToString() ?? string.Empty;
                     if (TryResolveReplacement(tableNs, keyStr, srcStr, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
                     {
-                        st.Table[k!] = FString.FromString(replacement);
+                        st.Table[k!] = MakeUeString(replacement);
                         updatedCount++;
                     }
                 }
@@ -557,6 +597,13 @@ internal static class Program
         if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
         asset.Write(outputPath);
 
+        string srcUbulk = Path.ChangeExtension(uassetPath, ".ubulk");
+        string dstUbulk = Path.ChangeExtension(outputPath, ".ubulk");
+        if (File.Exists(srcUbulk) && !File.Exists(dstUbulk))
+        {
+            File.Copy(srcUbulk, dstUbulk, overwrite: true);
+        }
+
         var (reloaded, _, reloadErr) = TryLoadUAsset(outputPath);
         if (reloaded is null)
         {
@@ -564,12 +611,34 @@ internal static class Program
         }
 
         string companionUexp = Path.ChangeExtension(outputPath, ".uexp");
+        string srcUexp = Path.ChangeExtension(uassetPath, ".uexp");
+        if (File.Exists(srcUexp) && !File.Exists(companionUexp))
+        {
+            return WriteError("Post-import validation failed: source .uasset had .uexp companion but output .uexp was not emitted.");
+        }
+
+        bool unicodePayloadVerified = true;
+        if (updatedCount > 0)
+        {
+            string? sampleUnicode = updates
+                .Select(u => u.TranslatedText?.Trim())
+                .FirstOrDefault(t => !string.IsNullOrWhiteSpace(t) && t.Any(c => c > 0x7F));
+            if (!string.IsNullOrEmpty(sampleUnicode))
+            {
+                byte[] utf16Probe = Encoding.Unicode.GetBytes(sampleUnicode);
+                byte[] targetBytes = File.Exists(companionUexp) ? File.ReadAllBytes(companionUexp) : File.ReadAllBytes(outputPath);
+                unicodePayloadVerified = targetBytes.AsSpan().IndexOf(utf16Probe) >= 0;
+            }
+        }
+
         return WriteJson(new
         {
             ok = true,
             updatedCount,
             outputPath,
+            uexpPath = File.Exists(companionUexp) ? companionUexp : null,
             validated = true,
+            unicodePayloadVerified,
             hasCompanionUexp = File.Exists(companionUexp),
         });
     }
@@ -589,6 +658,8 @@ internal static class Program
             return p.Contains("/localization/")
                 || p.Contains("/fonts/")
                 || p.Contains("/font/")
+                || p.Contains("/5_ui/")
+                || p.Contains("/2_gameplay/")
                 || p.Contains("stringtable")
                 || p.Contains("st_")
                 || p.Contains("datatable")
@@ -599,7 +670,9 @@ internal static class Program
                 || p.Contains("audioline")
                 || p.Contains("audio_line")
                 || p.Contains("subtit")
-                || p.Contains("fontface");
+                || p.Contains("fontface")
+                || p.Contains("compositefont")
+                || p.Contains("typeface");
         }
         return false;
     }
@@ -1851,7 +1924,77 @@ internal static class Program
                 return WriteError("CompositeFont UAsset delegates glyphs to FontFace sub-assets and has no direct SFNT/ufont payload to replace.");
             }
 
-            // Attempt safe inline SFNT payload replacement when replacement bytes fit inside the existing embedded slot.
+            // First try UAssetAPI-managed FFontFaceData resize inside NormalExport.Extras
+            // This handles replacement fonts that are LARGER than the original embedded SFNT because
+            // asset.Write(...) automatically updates SerialSize / SerialOffset across .uasset & .uexp!
+            foreach (var export in asset.Exports)
+            {
+                if (export is not NormalExport norm || norm.Extras == null || norm.Extras.Length < 20) continue;
+                int extraSfnt = FindSfntHeaderOffset(norm.Extras);
+                if (extraSfnt < 4) continue;
+                int origSfntLen = ComputeSfntPayloadLength(norm.Extras, extraSfnt);
+                if (origSfntLen <= 0 || extraSfnt + origSfntLen > norm.Extras.Length) continue;
+
+                int storedLen = BitConverter.ToInt32(norm.Extras, extraSfnt - 4);
+                bool hasExactInt32Len = storedLen == origSfntLen;
+                if (!hasExactInt32Len && repBytes.Length > origSfntLen) continue;
+
+                byte[] newExtras;
+                if (hasExactInt32Len)
+                {
+                    int tailOffset = extraSfnt + origSfntLen;
+                    int tailLen = norm.Extras.Length - tailOffset;
+                    newExtras = new byte[extraSfnt + repBytes.Length + tailLen];
+                    Buffer.BlockCopy(norm.Extras, 0, newExtras, 0, extraSfnt - 4);
+                    Buffer.BlockCopy(BitConverter.GetBytes(repBytes.Length), 0, newExtras, extraSfnt - 4, 4);
+                    Buffer.BlockCopy(repBytes, 0, newExtras, extraSfnt, repBytes.Length);
+                    if (tailLen > 0)
+                    {
+                        Buffer.BlockCopy(norm.Extras, tailOffset, newExtras, extraSfnt + repBytes.Length, tailLen);
+                    }
+                }
+                else
+                {
+                    newExtras = new byte[norm.Extras.Length];
+                    Buffer.BlockCopy(norm.Extras, 0, newExtras, 0, norm.Extras.Length);
+                    Array.Clear(newExtras, extraSfnt, origSfntLen);
+                    Buffer.BlockCopy(repBytes, 0, newExtras, extraSfnt, repBytes.Length);
+                }
+
+                norm.Extras = newExtras;
+                asset.Write(outputPath);
+
+                var (reloadedFont, _, reloadFontErr) = TryLoadUAsset(outputPath);
+                if (reloadedFont == null)
+                {
+                    return WriteError($"Post-rebuild FontFace .uasset reload failed: {reloadFontErr}");
+                }
+
+                string outUexp = Path.ChangeExtension(outputPath, ".uexp");
+                byte[] verifyBuf = File.Exists(outUexp) ? File.ReadAllBytes(outUexp) : File.ReadAllBytes(outputPath);
+                var (verifySlice, _, _) = ExtractSfntFromRawBytes(verifyBuf, outUexp);
+                if (verifySlice == null || !HasValidSfntPayload(verifySlice))
+                {
+                    return WriteError("Post-write validation failed: rebuilt FontFace SFNT payload has invalid tables.");
+                }
+
+                var stagedFiles = new List<string> { outputPath };
+                if (File.Exists(outUexp)) stagedFiles.Add(outUexp);
+
+                return WriteJson(new
+                {
+                    ok = true,
+                    method = "uasset_fontface_rebuild",
+                    validated = true,
+                    outputPath,
+                    stagedPaths = stagedFiles.ToArray(),
+                    sizeBytes = File.Exists(outUexp) ? new FileInfo(outUexp).Length : new FileInfo(outputPath).Length,
+                    originalSlotBytes = origSfntLen,
+                    replacementBytes = repBytes.Length,
+                });
+            }
+
+            // Fallback: Safe inline SFNT payload replacement when replacement bytes fit inside the existing embedded slot.
             // Never corrupt table offsets and never report fake validated success.
             string[] inlineCandidates =
             {
@@ -1886,14 +2029,17 @@ internal static class Program
                         );
                     File.WriteAllBytes(outSibling, patched);
 
+                    var stagedFiles = new List<string>();
                     // Copy companion .uasset/.uexp/.ubulk siblings alongside output when patching a sibling file
                     if (!string.Equals(candPath, originalPath, StringComparison.OrdinalIgnoreCase))
                     {
                         if (File.Exists(originalPath) && !string.Equals(originalPath, outputPath, StringComparison.OrdinalIgnoreCase))
                         {
                             File.Copy(originalPath, outputPath, overwrite: true);
+                            stagedFiles.Add(outputPath);
                         }
                     }
+                    stagedFiles.Add(outSibling);
 
                     // Validate post-write SFNT slice
                     byte[] verifyBuf = File.ReadAllBytes(outSibling);
@@ -1920,6 +2066,7 @@ internal static class Program
                         method = "uasset_inline_sfnt_replace",
                         validated = true,
                         outputPath = outSibling,
+                        stagedPaths = stagedFiles.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
                         sizeBytes = patched.LongLength,
                         originalSlotBytes = origSfntLen,
                         replacementBytes = repBytes.Length,
@@ -1939,7 +2086,7 @@ internal static class Program
     {
         if (args.Length < 3)
         {
-            return WriteError("Usage: extract-archive-font-assets <gameOrPaksDir> <outputDir> <virtualPath1> [virtualPath2...] [--aes <hex>]");
+            return WriteError("Usage: extract-archive-assets <gameOrPaksDir> <outputDir> <virtualPath1> [virtualPath2...] [--aes <hex>]");
         }
 
         string sourceDir = Path.GetFullPath(args[0]);
@@ -1960,14 +2107,14 @@ internal static class Program
         }
 
         if (!Directory.Exists(sourceDir)) return WriteError($"Source directory not found: {sourceDir}");
-        if (targets.Count == 0) return WriteError("No target font asset paths specified.");
+        if (targets.Count == 0) return WriteError("No target asset paths specified.");
 
         var provider = MountProvider(sourceDir, aesHex);
         if (provider is null) return WriteError("Failed to mount Unreal Engine archives (.pak/.utoc).");
 
         var targetSet = new HashSet<string>(targets, StringComparer.OrdinalIgnoreCase);
         var extractedFiles = new List<string>();
-        var allowedExts = new[] { ".uasset", ".uexp", ".ubulk", ".ufont", ".ttf", ".otf" };
+        var allowedExts = new[] { ".uasset", ".uexp", ".ubulk", ".uptnl", ".ufont", ".ttf", ".otf", ".locres", ".locmeta" };
 
         Directory.CreateDirectory(outputDir);
         using (provider)

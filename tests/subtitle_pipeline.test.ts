@@ -365,8 +365,9 @@ test('8. archive target selection and QartuUeHelper source include DT_AudioLines
   assert.ok(cs.includes('p.Contains("datatable")'));
   assert.ok(cs.includes('p.Contains("dt_")'));
   assert.ok(cs.includes('TextHistoryType.StringTableEntry'));
-  assert.ok(cs.includes('TextHistoryType.Base'));
-  assert.ok(!cs.includes('method = "uasset_fontface_rebuild"'));
+  assert.ok(cs.includes('method = "uasset_fontface_rebuild"'));
+  assert.ok(cs.includes('TryLoadUAsset(outputPath)'));
+  assert.ok(cs.includes('ExtractSfntFromRawBytes(verifyBuf, outUexp)'));
 });
 
 test('9. createTestBuildToDisk warns honestly when DataTable subtitle assets are unextracted', async () => {

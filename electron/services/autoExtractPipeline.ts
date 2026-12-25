@@ -17,7 +17,7 @@ import type {
 } from '../../src/shared/types.js';
 import { extractArchive, listArchiveEntries } from './archiveService.js';
 import { extractAssetsFromDisk } from './assetExtractor.js';
-import { findSfntOffsetNode } from './fontService.js';
+import { findSfntOffsetNode, inspectDiscoveredFontDtoToAsset } from './fontService.js';
 import { inspectGameDirectory } from './gameDetector.js';
 import { extractStringsWithUeHelper, runUeHelper } from './locToolService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
@@ -33,7 +33,10 @@ import {
 import type { ResourceFingerprint } from '../../src/shared/types.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
-  /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|st_|dt_|loc_|ui_text)/i;
+  /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|\/5_ui\/|\/2_gameplay\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
+
+const DIALOGUE_TABLE_RE =
+  /(datatable|stringtable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|dt_|st_|\/2_gameplay\/)/i;
 
 export interface ArchiveTargetSelectionResult {
   selected: string[];
@@ -42,7 +45,7 @@ export interface ArchiveTargetSelectionResult {
 }
 
 /**
- * Selects archive localization, font, subtitle, and text targets without silent truncation.
+ * Selects archive localization, font, subtitle, dialogue DataTable, and text targets without silent truncation.
  * Returns both selected targets and any matched targets skipped due to maxFiles limit.
  */
 export function selectArchiveLocalizationTargetsDetailed(
@@ -51,6 +54,18 @@ export function selectArchiveLocalizationTargetsDetailed(
   profile: ExtractionProfile = 'localization_and_fonts',
 ): ArchiveTargetSelectionResult {
   const prioritized: Array<{ path: string; score: number }> = [];
+  const matchedUassetBases = new Set<string>();
+
+  if (profile !== 'localization_only') {
+    for (const entry of entries) {
+      const cleanPath = entry.path.replace(/\\/g, '/');
+      const lower = cleanPath.toLowerCase();
+      const ext = entry.extension.toLowerCase();
+      if (ext === '.uasset' && (LOCALIZATION_ASSET_NAME_RE.test(lower) || lower.includes('/5_ui/') || lower.includes('/ui/') || lower.includes('_ui/'))) {
+        matchedUassetBases.add(lower.slice(0, -7));
+      }
+    }
+  }
 
   for (const entry of entries) {
     const cleanPath = entry.path.replace(/\\/g, '/');
@@ -72,21 +87,28 @@ export function selectArchiveLocalizationTargetsDetailed(
 
     if (profile !== 'localization_only') {
       if (ext === '.ttf' || ext === '.otf' || ext === '.ufont') {
-        prioritized.push({ path: cleanPath, score: 90 });
+        prioritized.push({ path: cleanPath, score: 95 });
         continue;
       }
       if (ext === '.srt' || ext === '.vtt') {
-        prioritized.push({ path: cleanPath, score: 85 });
+        prioritized.push({ path: cleanPath, score: 90 });
         continue;
       }
       if (TEXT_SUBFOLDER_EXTENSIONS.has(ext) && isGenuineLocalizationTextFile(cleanPath)) {
         prioritized.push({ path: cleanPath, score: 75 });
         continue;
       }
-    }
-
-    if (profile === 'full_advanced' && (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') && LOCALIZATION_ASSET_NAME_RE.test(lower)) {
-      prioritized.push({ path: cleanPath, score: 50 });
+      if (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') {
+        const baseNoExt = lower.slice(0, lower.length - ext.length);
+        const matchesLocOrFont = LOCALIZATION_ASSET_NAME_RE.test(lower) || matchedUassetBases.has(baseNoExt);
+        if (matchesLocOrFont) {
+          const isDialogueOrTable = DIALOGUE_TABLE_RE.test(lower);
+          prioritized.push({
+            path: cleanPath,
+            score: isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 60,
+          });
+        }
+      }
     }
   }
 
@@ -329,12 +351,12 @@ export async function autoAnalyzeAndExtractGame(params: {
       continue;
     }
 
-    const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, 500, profile);
+    const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, 2500, profile);
     const targets = targetSelection.selected;
     if (targetSelection.skipped.length > 0) {
       allSkippedTargets.push(...targetSelection.skipped.map((p) => `${arch.relativePath}::${p}`));
       warnings.push(
-        `${arch.relativePath}: ${targetSelection.skipped.length} matched resource(s) exceeded the batch extraction cap (500) and were explicitly marked as skipped — inspect Extraction Report to review.`,
+        `${arch.relativePath}: ${targetSelection.skipped.length} matched resource(s) exceeded the batch extraction cap (2500) and were explicitly marked as skipped — inspect Extraction Report to review.`,
       );
       for (const skippedPath of targetSelection.skipped) {
         resourceReports.push({
@@ -499,42 +521,147 @@ export async function autoAnalyzeAndExtractGame(params: {
         }
       }
     }
-    // Optional advanced UAsset string table/data table extraction into separate bucket
-    if (profile === 'full_advanced') {
+    // Extract structured DataTable / StringTable strings (e.g. DT_AudioLines subtitles & dialogue tables)
+    if (profile !== 'localization_only') {
       const ueJson = path.join(archOutDir, '_qartu_uasset_strings.json');
       const ueRes = await extractStringsWithUeHelper({
         toolsDir: params.toolsDir,
         inputPath: archOutDir,
         outputJsonPath: ueJson,
+        includeNormalExports: profile === 'full_advanced',
       });
       if (ueRes.ok && ueRes.entries.length > 0) {
         ueHelperUsed = true;
         rawCandidatesCount += ueRes.entries.length;
+        const tableCounts = new Map<string, { assetClass: string; count: number }>();
+
         for (const ue of ueRes.entries) {
-          advancedCandidates.push({
-            id: `${params.projectId}_adv_${advancedCandidates.length + 1}`,
+          const cleanUassetPath = ue.filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+          const isStructuredTable = ue.assetClass === 'StringTable' || ue.assetClass === 'DataTable';
+          const isDialogue = /(voice|audio.?line|dialog|subtit|caption|convo|dt_audio)/i.test(
+            `${cleanUassetPath} ${ue.key} ${ue.namespace}`,
+          );
+          const mappedEntry: TranslationEntry = {
+            id: `${params.projectId}_${isStructuredTable ? 'ue' : 'adv'}_${allEntriesRaw.length + advancedCandidates.length + 1}`,
             projectId: params.projectId,
             sourceKey: ue.key,
             namespace: ue.namespace || ue.assetClass,
             sourceText: ue.sourceText,
             translatedText: '',
-            sourceLang: sourceLang,
+            sourceLang,
             targetLang,
-            filePath: ue.filePath,
+            filePath: cleanUassetPath,
             assetType: ue.assetClass === 'StringTable' ? 'string_table' : ue.assetClass === 'DataTable' ? 'data_table' : 'uasset',
-            category: 'ui',
+            category: isDialogue ? 'dialogue' : 'ui',
             contextNote: `[${ue.assetClass}] Extracted via QartuUeHelper.`,
             status: 'untranslated',
             translationSource: 'none',
             aiGenerated: false,
             bookmarked: false,
-            tags: ['advanced_candidate', ue.assetClass.toLowerCase()],
+            tags: isStructuredTable ? [ue.assetClass.toLowerCase(), isDialogue ? 'subtitle_datatable' : 'datatable'] : ['advanced_candidate', ue.assetClass.toLowerCase()],
             notes: '',
             validationWarnings: [],
             lastModified: new Date().toISOString(),
             parserUsed: 'QartuUeHelper',
             archivePath: arch.relativePath,
+          };
+
+          if (isStructuredTable) {
+            allEntriesRaw.push(mappedEntry);
+            const prev = tableCounts.get(cleanUassetPath);
+            tableCounts.set(cleanUassetPath, {
+              assetClass: ue.assetClass,
+              count: (prev?.count ?? 0) + 1,
+            });
+          } else {
+            advancedCandidates.push(mappedEntry);
+          }
+        }
+
+        for (const [tablePath, info] of tableCounts.entries()) {
+          resourceReports.push({
+            id: `res_dt_${i}_${resourceReports.length}`,
+            archivePath: arch.relativePath,
+            internalPath: tablePath,
+            detectedLanguage: sourceLang,
+            isEngineResource: tablePath.toLowerCase().startsWith('engine/'),
+            resourceType: 'UNREAL_ASSET',
+            parserUsed: 'QartuUeHelper',
+            rawEntriesFound: info.count,
+            validEntriesCount: info.count,
+            duplicateCount: 0,
+            invalidCount: 0,
+            status: 'parsed',
+            includedInMainTable: true,
+            warnings: [],
+            errors: [],
           });
+        }
+      }
+    }
+  }
+
+  // 2b. Discover game-specific UI & FontFace/CompositeFont .uasset fonts on initial import
+  if (profile !== 'localization_only') {
+    const fontScanCache = path.join(projectExtractRoot, '_font_scan_cache');
+    fs.mkdirSync(fontScanCache, { recursive: true });
+    const archiveFontScanJson = path.join(fontScanCache, 'archive-fonts.json');
+    const seenFontPaths = new Set(fonts.map((f) => f.internalPath.replace(/\\/g, '/').toLowerCase()));
+
+    const registerDiscoveredFontDtos = (dtos: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>, archiveLabel?: string) => {
+      for (const dto of dtos) {
+        const norm = (dto.path || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+        if (!norm || seenFontPaths.has(norm)) continue;
+        seenFontPaths.add(norm);
+        fonts.push(
+          inspectDiscoveredFontDtoToAsset({
+            projectId: params.projectId,
+            dto,
+            archivePath: archiveLabel,
+            scannedAt: new Date().toISOString(),
+          }),
+        );
+      }
+    };
+
+    const archFontScanRes = await runUeHelper({
+      toolsDir: params.toolsDir,
+      mode: 'scan-archive-fonts',
+      inputPath: safeGameDir,
+      outputPath: fontScanCache,
+      extraJsonPath: archiveFontScanJson,
+      aesKey: params.aesKey,
+    });
+    if (archFontScanRes.ok && fs.existsSync(archiveFontScanJson)) {
+      ueHelperUsed = true;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(archiveFontScanJson, 'utf-8')) as {
+          fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
+        };
+        if (Array.isArray(parsed.fonts)) {
+          registerDiscoveredFontDtos(parsed.fonts, 'CUE4Parse');
+        }
+      } catch {
+        // Non-fatal: fallback inspect-fonts below still covers extracted assets
+      }
+    } else {
+      const inspectRes = await runUeHelper({
+        toolsDir: params.toolsDir,
+        mode: 'inspect-fonts',
+        inputPath: projectExtractRoot,
+        outputPath: fontScanCache,
+      });
+      if (inspectRes.ok && inspectRes.stdout.trim()) {
+        ueHelperUsed = true;
+        try {
+          const parsed = JSON.parse(inspectRes.stdout) as {
+            fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
+          };
+          if (Array.isArray(parsed.fonts)) {
+            registerDiscoveredFontDtos(parsed.fonts);
+          }
+        } catch {
+          // ignore unparseable inspect-fonts stdout
         }
       }
     }

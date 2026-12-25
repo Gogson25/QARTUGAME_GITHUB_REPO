@@ -547,6 +547,7 @@ export function FontsView({
       targetUser.id,
       mode,
       selectedGameFont?.id,
+      userFonts,
     );
 
     const preservedCustomCount = res.skippedReasons.filter((s) => s.reason === 'already_assigned').length;
@@ -587,12 +588,25 @@ export function FontsView({
     });
 
     const notes: string[] = [];
+    if (res.distinctReplacementIdsUsed > 1) {
+      notes.push(
+        isKa
+          ? `${res.distinctReplacementIdsUsed} წონის/სტილის ვარიანტი ავტომატურად შეესაბამა`
+          : `${res.distinctReplacementIdsUsed} weight/style variants auto-matched`,
+      );
+    } else if (res.singleBinaryCollapseWarning) {
+      notes.push(
+        isKa
+          ? 'ყველა წონა ერთ ფაილზე დაჯდა (დაამატეთ Bold/Italic ვარიანტები My Fonts-ში)'
+          : 'all weights share one binary (import Bold/Italic variants to My Fonts for distinct styles)',
+      );
+    }
     if (preservedCustomCount > 0) notes.push(isKa ? `${preservedCustomCount} არსებული შენარჩუნდა` : `${preservedCustomCount} custom preserved`);
     if (skippedNoRepCount > 0) notes.push(isKa ? `${skippedNoRepCount} „არ სჭირდება“ გამოტოვებულია` : `${skippedNoRepCount} skipped (no replacement needed)`);
     if (res.skippedUnsupported.length > 0) notes.push(isKa ? `${res.skippedUnsupported.length} დაუჭერელი გამოტოვებულია` : `${res.skippedUnsupported.length} unsupported skipped`);
 
     setBannerMsg({
-      kind: 'ok',
+      kind: res.singleBinaryCollapseWarning ? 'warn' : 'ok',
       text: isKa
         ? `${targetUser.name} მომზადდა ${res.appliedCount} ფონტისთვის${notes.length > 0 ? ` (${notes.join(' · ')})` : ''}. დააჭირეთ „ცვლილებების შენახვა“ (Ctrl+S).`
         : `Staged ${targetUser.name} across ${res.appliedCount} game font(s)${notes.length > 0 ? ` (${notes.join(' · ')})` : ''}. Click Save Changes (Ctrl+S) to persist.`,
