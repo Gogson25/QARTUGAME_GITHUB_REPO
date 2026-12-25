@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
 import type { InterfaceLang, UpdaterState } from '../shared/types';
 import { formatUpdateBytes, formatUpdateSpeed } from '../shared/updaterUtils';
 import { Button, InlineNotice, ProgressBar } from './ui/Primitives';
@@ -32,7 +32,10 @@ export function UpdateToastBanner({
     state.stage !== 'available' &&
     state.stage !== 'downloading' &&
     state.stage !== 'verifying' &&
-    state.stage !== 'downloaded'
+    state.stage !== 'downloaded' &&
+    state.stage !== 'installing' &&
+    state.stage !== 'restarting' &&
+    !(state.stage === 'error' && state.availableRelease)
   ) {
     return null;
   }
@@ -40,6 +43,11 @@ export function UpdateToastBanner({
   const isKa = lang === 'ka';
   const release = state.availableRelease;
   const percent = Math.min(100, Math.max(0, Math.round(state.progress?.percent ?? 0)));
+  const isBusy =
+    state.stage === 'downloading' ||
+    state.stage === 'verifying' ||
+    state.stage === 'installing' ||
+    state.stage === 'restarting';
 
   const handleRestartClick = () => {
     if (unsavedCount > 0 && !confirmUnsaved) {
@@ -60,14 +68,18 @@ export function UpdateToastBanner({
         <div className="flex min-w-0 items-start gap-2.5">
           <div
             className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
-              state.stage === 'downloaded'
-                ? 'border-[var(--qg-success)]/35 bg-[var(--qg-success)]/12 text-[var(--qg-success)]'
-                : 'border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+              state.stage === 'error'
+                ? 'border-[var(--qg-error)]/35 bg-[var(--qg-error)]/12 text-[var(--qg-error)]'
+                : state.stage === 'downloaded'
+                  ? 'border-[var(--qg-success)]/35 bg-[var(--qg-success)]/12 text-[var(--qg-success)]'
+                  : 'border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
             }`}
           >
-            {state.stage === 'downloaded' ? (
+            {state.stage === 'error' ? (
+              <AlertTriangle className="h-4 w-4" />
+            ) : state.stage === 'downloaded' ? (
               <CheckCircle2 className="h-4 w-4" />
-            ) : state.stage === 'downloading' || state.stage === 'verifying' ? (
+            ) : isBusy ? (
               <RefreshCw className="h-4 w-4 animate-spin" />
             ) : (
               <Download className="h-4 w-4" />
@@ -75,24 +87,38 @@ export function UpdateToastBanner({
           </div>
           <div className="min-w-0">
             <div className="truncate text-xs font-semibold text-[var(--qg-text)]">
-              {state.stage === 'downloaded'
+              {state.stage === 'error'
                 ? isKa
-                  ? `განახლება v${release?.version ?? ''} მზადაა`
-                  : `Update v${release?.version ?? ''} is ready`
-                : state.stage === 'downloading'
+                  ? `განახლების შეცდომა (v${release?.version ?? ''})`
+                  : `Update failed (v${release?.version ?? ''})`
+                : state.stage === 'restarting'
                   ? isKa
-                    ? `განახლება იტვირთება (${percent}%)`
-                    : `Downloading update (${percent}%)`
-                  : state.stage === 'verifying'
+                    ? 'QartuGame გადაიტვირთება...'
+                    : 'Restarting QartuGame...'
+                  : state.stage === 'installing'
                     ? isKa
-                      ? 'ფაილის შემოწმება...'
-                      : 'Verifying update...'
-                    : isKa
-                      ? `ხელმისაწვდომია QartuGame v${release?.version ?? ''}`
-                      : `QartuGame v${release?.version ?? ''} available`}
+                      ? 'ინსტალაციის მომზადება...'
+                      : 'Preparing update...'
+                    : state.stage === 'downloaded'
+                      ? isKa
+                        ? `განახლება v${release?.version ?? ''} მზადაა`
+                        : `Update v${release?.version ?? ''} is ready`
+                      : state.stage === 'downloading'
+                        ? isKa
+                          ? `განახლება იტვირთება (${percent}%)`
+                          : `Downloading update (${percent}%)`
+                        : state.stage === 'verifying'
+                          ? isKa
+                            ? 'ფაილის შემოწმება...'
+                            : 'Verifying update...'
+                          : isKa
+                            ? `ხელმისაწვდომია QartuGame v${release?.version ?? ''}`
+                            : `QartuGame v${release?.version ?? ''} available`}
             </div>
             <p className="mt-0.5 text-[11px] text-[var(--qg-text-muted)]">
-              {state.stage === 'downloading' ? (
+              {state.stage === 'error' ? (
+                <span className="text-[var(--qg-error)]">{state.error || (isKa ? 'ჩამოტვირთვა ვერ მოხერხდა.' : 'Download failed.')}</span>
+              ) : state.stage === 'downloading' ? (
                 <span className="font-mono tabular-nums">
                   {formatUpdateBytes(state.progress?.transferred)}
                   {state.progress?.total ? ` / ${formatUpdateBytes(state.progress.total)}` : ''} ·{' '}
@@ -108,14 +134,16 @@ export function UpdateToastBanner({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onLater}
-          className="rounded-md p-1 text-[var(--qg-text-muted)] transition-colors hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]"
-          aria-label={isKa ? 'მოგვიანებით' : 'Later'}
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        {!isBusy && (
+          <button
+            type="button"
+            onClick={onLater}
+            className="rounded-md p-1 text-[var(--qg-text-muted)] transition-colors hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]"
+            aria-label={isKa ? 'მოგვიანებით' : 'Later'}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       {state.stage === 'downloading' && (
@@ -132,9 +160,9 @@ export function UpdateToastBanner({
         </InlineNotice>
       )}
 
-      {state.stage !== 'downloading' && state.stage !== 'verifying' && (
+      {!isBusy && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-          {release?.version && state.stage === 'available' && (
+          {release?.version && (state.stage === 'available' || state.stage === 'error') && (
             <button
               type="button"
               onClick={() => onSkipVersion(release.version)}
@@ -151,7 +179,7 @@ export function UpdateToastBanner({
               onLater();
             }}
           >
-            {isKa ? 'მოგვიანებით' : 'Update later'}
+            {state.stage === 'error' ? (isKa ? 'დახურვა' : 'Dismiss') : isKa ? 'მოგვიანებით' : 'Update later'}
           </Button>
 
           {state.stage === 'downloaded' && (
@@ -166,13 +194,20 @@ export function UpdateToastBanner({
             </Button>
           )}
 
+          {state.stage === 'error' && state.supportsAutoInstall && (
+            <Button variant="primary" size="xs" leftIcon={<RefreshCw className="h-3 w-3" />} onClick={onDownload}>
+              {isKa ? 'თავიდან ცდა' : 'Retry'}
+            </Button>
+          )}
+
           {state.stage === 'available' && state.supportsAutoInstall && (
             <Button variant="primary" size="xs" onClick={onDownload}>
               {isKa ? 'ჩამოტვირთვა' : 'Download'}
             </Button>
           )}
 
-          {state.stage === 'available' && !state.supportsAutoInstall && (
+          {((state.stage === 'available' && !state.supportsAutoInstall) ||
+            (state.stage === 'error' && !state.supportsAutoInstall)) && (
             <Button
               variant="primary"
               size="xs"

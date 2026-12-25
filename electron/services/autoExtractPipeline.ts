@@ -386,34 +386,44 @@ export async function autoAnalyzeAndExtractGame(params: {
     let extractionOk = false;
 
     if (isPak) {
-      const extRes = await extractArchive({
-        archivePath: absArch,
-        outputDir: archOutDir,
-        toolsDir: params.toolsDir,
-        selectedPaths: targets,
-        aesKey: params.aesKey,
-        jobId: `auto_ext_${params.projectId}_${i}`,
-        spawnEnv: params.spawnEnv,
-      });
-      extractionOk = extRes.ok;
-      if (!extRes.ok && extRes.error) {
-        warnings.push(`${arch.relativePath}: ${extRes.error}`);
+      try {
+        const extRes = await extractArchive({
+          archivePath: absArch,
+          outputDir: archOutDir,
+          toolsDir: params.toolsDir,
+          selectedPaths: targets,
+          aesKey: params.aesKey,
+          jobId: `auto_ext_${params.projectId}_${i}`,
+          spawnEnv: params.spawnEnv,
+        });
+        extractionOk = extRes.ok;
+        if (!extRes.ok && extRes.error) {
+          warnings.push(`${arch.relativePath}: ${extRes.error}`);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        warnings.push(`${arch.relativePath} extraction failed: ${msg}`);
       }
     }
 
     if (!extractionOk) {
-      const cueRes = await runUeHelper({
-        toolsDir: params.toolsDir,
-        mode: 'extract-pak-loc',
-        inputPath: path.dirname(absArch),
-        outputPath: archOutDir,
-        aesKey: params.aesKey,
-      });
-      if (cueRes.ok) {
-        ueHelperUsed = true;
-        extractionOk = true;
-      } else if (!isPak && cueRes.error) {
-        warnings.push(`${arch.relativePath}: ${cueRes.error}`);
+      try {
+        const cueRes = await runUeHelper({
+          toolsDir: params.toolsDir,
+          mode: 'extract-pak-loc',
+          inputPath: path.dirname(absArch),
+          outputPath: archOutDir,
+          aesKey: params.aesKey,
+        });
+        if (cueRes.ok) {
+          ueHelperUsed = true;
+          extractionOk = true;
+        } else if (!isPak && cueRes.error) {
+          warnings.push(`${arch.relativePath}: ${cueRes.error}`);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        warnings.push(`${arch.relativePath} fallback extraction failed: ${msg}`);
       }
     }
 

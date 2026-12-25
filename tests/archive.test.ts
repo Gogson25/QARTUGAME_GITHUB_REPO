@@ -6,6 +6,8 @@ import test from 'node:test';
 import {
   classifyArchiveEntryType,
   classifyArchiveError,
+  chunkSelectedPathsForCli,
+  extractArchive,
   toArchiveEntry,
   validateArchiveEntryPath,
 } from '../electron/services/archiveService.js';
@@ -152,5 +154,68 @@ test('inspectGameDirectory and UnrealEngineAdapter.scan detect main and ~mods .p
     assert.equal(jsonAsset.supportLevel, 'full');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('chunkSelectedPathsForCli partitions paths safely below Windows CLI 32,767 length limit', () => {
+  assert.deepEqual(chunkSelectedPathsForCli([]), []);
+
+  // 1. Small list stays in one batch
+  const shortPaths = ['Game/Content/Localization/Game.locres', 'Game/Content/UI/Fonts/Main.uasset'];
+  const singleBatch = chunkSelectedPathsForCli(shortPaths);
+  assert.equal(singleBatch.length, 1);
+  assert.deepEqual(singleBatch[0], shortPaths);
+
+  // 2. 350 realistic Unreal asset paths (~90 chars each)
+  const syntheticPaths = Array.from({ length: 350 }, (_, i) =>
+    `GameName/Content/Dialogue/VoiceLines/Chapter01/Section02/VO_Line_AudioEntry_${String(i).padStart(4, '0')}.uasset`
+  );
+  const chunks = chunkSelectedPathsForCli(syntheticPaths, 7000, 70);
+
+  // Must be split into multiple chunks
+  assert.ok(chunks.length > 1, `Expected multiple chunks, got ${chunks.length}`);
+
+  // Every chunk must respect maxItems (<= 70) and maxChars (<= 7000)
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 70, `Chunk length ${chunk.length} exceeded maxItems 70`);
+    const totalChars = chunk.reduce((sum, p) => sum + p.length + 6, 0);
+    assert.ok(totalChars <= 7000, `Chunk char length ${totalChars} exceeded maxChars 7000`);
+  }
+
+  // All original paths must be preserved in exact order without loss or duplication
+  const flattened = chunks.flat();
+  assert.equal(flattened.length, 350);
+  assert.deepEqual(flattened, syntheticPaths);
+
+  // 3. Very long paths (> 2500 chars) force splitting even when item count is small
+  const giantPaths = [
+    'A'.repeat(3000) + '.uasset',
+    'B'.repeat(3000) + '.uasset',
+    'C'.repeat(3000) + '.uasset',
+  ];
+  const giantChunks = chunkSelectedPathsForCli(giantPaths, 7000, 70);
+  assert.ok(giantChunks.length >= 2);
+  assert.deepEqual(giantChunks.flat(), giantPaths);
+});
+
+test('extractArchive handles missing tools and invalid targets gracefully without throwing unhandled exceptions', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu_extract_resilience_'));
+  try {
+    const dummyArchive = path.join(tmpDir, 'test.pak');
+    fs.writeFileSync(dummyArchive, Buffer.alloc(32));
+
+    // Calling extractArchive with a non-existent tools directory should resolve with ok: false, NEVER throw/reject
+    const res = await extractArchive({
+      archivePath: dummyArchive,
+      outputDir: path.join(tmpDir, 'out'),
+      toolsDir: path.join(tmpDir, 'empty_tools'),
+      selectedPaths: ['Game/Content/Test.locres'],
+      jobId: 'test_job_resilience',
+    });
+
+    assert.equal(res.ok, false);
+    assert.ok(res.error && res.error.includes('RePak is not installed'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

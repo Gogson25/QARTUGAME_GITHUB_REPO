@@ -175,6 +175,8 @@ const api: ElectronQartuAPI = {
   dbSaveFonts: (projectId, fonts) => ipcRenderer.invoke('db:saveFonts', projectId, fonts) as Promise<boolean>,
   fontsGetUserLibrary: (projectId) =>
     ipcRenderer.invoke('fonts:getUserLibrary', projectId) as ReturnType<NonNullable<ElectronQartuAPI['fontsGetUserLibrary']>>,
+  fontsGetGlobalUsage: () =>
+    ipcRenderer.invoke('fonts:getGlobalUsage') as ReturnType<NonNullable<ElectronQartuAPI['fontsGetGlobalUsage']>>,
   fontsImportUserFiles: (params) =>
     ipcRenderer.invoke('fonts:importUserFiles', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsImportUserFiles']>>,
   fontsImportUserBinary: (params) =>

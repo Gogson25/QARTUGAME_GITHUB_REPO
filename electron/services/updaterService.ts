@@ -295,6 +295,9 @@ export class QartuUpdaterService {
   private periodicTimer: NodeJS.Timeout | null = null;
   private autoUpdater: ElectronAutoUpdaterLike | null = null;
   private updaterInitialized = false;
+  private updaterInitPromise: Promise<ElectronAutoUpdaterLike | null> | null = null;
+  private downloadInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
+  private installInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
   private downloadAbortController: AbortController | null = null;
   private updatesDir: string;
   private portableVerifiedSha256: string | null = null;
@@ -420,108 +423,143 @@ export class QartuUpdaterService {
   }
 
   private async ensureElectronUpdater(): Promise<ElectronAutoUpdaterLike | null> {
-    if (this.updaterInitialized) return this.autoUpdater;
-    this.updaterInitialized = true;
-    if (this.state.edition !== 'nsis' || (this.deps.platform ?? process.platform) !== 'win32') {
-      return null;
-    }
-    try {
-      let loaded: ElectronAutoUpdaterLike | null = null;
-      if (this.deps.loadElectronUpdater) {
-        loaded = await this.deps.loadElectronUpdater();
-      } else {
-        const modName = 'electron-updater';
-        const mod = (await import(/* @vite-ignore */ modName)) as { autoUpdater?: ElectronAutoUpdaterLike };
-        loaded = mod.autoUpdater ?? null;
+    if (this.updaterInitialized && this.autoUpdater) return this.autoUpdater;
+    if (this.updaterInitPromise) return this.updaterInitPromise;
+
+    this.updaterInitPromise = (async () => {
+      if (this.state.edition !== 'nsis' || (this.deps.platform ?? process.platform) !== 'win32') {
+        return null;
       }
-      if (!loaded) return null;
+      try {
+        let loaded: ElectronAutoUpdaterLike | null = null;
+        if (this.deps.loadElectronUpdater) {
+          loaded = await this.deps.loadElectronUpdater();
+        } else {
+          const modName = 'electron-updater';
+          const mod = (await import(/* @vite-ignore */ modName)) as { autoUpdater?: ElectronAutoUpdaterLike };
+          loaded = mod.autoUpdater ?? null;
+        }
+        if (!loaded) {
+          this.logEvent('warn', 'Native electron-updater returned null; retrying on next download attempt.');
+          return null;
+        }
 
-      loaded.autoDownload = false;
-      loaded.autoInstallOnAppQuit = false;
-      loaded.allowDowngrade = false;
-      loaded.allowPrerelease = this.state.channel !== 'stable';
-      loaded.channel = this.state.channel === 'stable' ? null : this.state.channel;
-      loaded.setFeedURL({
-        provider: 'github',
-        owner: QARTUGAME_GITHUB_OWNER,
-        repo: QARTUGAME_GITHUB_REPO,
-        private: false,
-      });
-
-      loaded.on('download-progress', (raw) => {
-        const p = raw as { percent?: number; bytesPerSecond?: number; transferred?: number; total?: number };
-        this.emit({
-          stage: 'downloading',
-          progress: {
-            percent: Math.min(100, Math.max(0, Number(p.percent ?? 0))),
-            bytesPerSecond: Math.max(0, Number(p.bytesPerSecond ?? 0)),
-            transferred: Math.max(0, Number(p.transferred ?? 0)),
-            total: Math.max(0, Number(p.total ?? 0)),
-          },
+        loaded.autoDownload = false;
+        loaded.autoInstallOnAppQuit = false;
+        loaded.allowDowngrade = false;
+        loaded.allowPrerelease = this.state.channel !== 'stable';
+        loaded.channel = this.state.channel === 'stable' ? null : this.state.channel;
+        loaded.setFeedURL({
+          provider: 'github',
+          owner: QARTUGAME_GITHUB_OWNER,
+          repo: QARTUGAME_GITHUB_REPO,
+          private: false,
         });
-      });
 
-      loaded.on('update-downloaded', (raw) => {
-        const info = raw as { version?: string; releaseNotes?: unknown; releaseDate?: string };
-        const downloadedVersion = typeof info?.version === 'string' ? info.version : this.state.availableRelease?.version;
-        if (!downloadedVersion || compareSemver(downloadedVersion, this.deps.appVersion) <= 0) {
-          this.logEvent('warn', `Ignored downloaded update older or equal to installed (${downloadedVersion ?? 'unknown'}).`);
+        loaded.removeAllListeners?.('download-progress');
+        loaded.removeAllListeners?.('update-downloaded');
+        loaded.removeAllListeners?.('error');
+
+        loaded.on('download-progress', (raw) => {
+          const p = raw as { percent?: number; bytesPerSecond?: number; transferred?: number; total?: number };
+          this.emit({
+            stage: 'downloading',
+            progress: {
+              percent: Math.min(100, Math.max(0, Number(p.percent ?? 0))),
+              bytesPerSecond: Math.max(0, Number(p.bytesPerSecond ?? 0)),
+              transferred: Math.max(0, Number(p.transferred ?? 0)),
+              total: Math.max(0, Number(p.total ?? 0)),
+            },
+          });
+        });
+
+        loaded.on('update-downloaded', (raw) => {
+          const info = raw as { version?: string; releaseNotes?: unknown; releaseDate?: string };
+          const downloadedVersion = typeof info?.version === 'string' ? info.version : this.state.availableRelease?.version;
+          if (!downloadedVersion || compareSemver(downloadedVersion, this.deps.appVersion) <= 0) {
+            this.logEvent('warn', `Ignored downloaded update older or equal to installed (${downloadedVersion ?? 'unknown'}).`);
+            this.emit({
+              stage: 'error',
+              error: 'Downloaded update version is not newer than the currently installed version.',
+              errorCode: 'DOWNGRADE_BLOCKED',
+              statusCode: 'DOWNGRADE_BLOCKED',
+            });
+            return;
+          }
+          this.logEvent('info', `Update v${downloadedVersion} downloaded and verified (ready to install).`);
+          this.emit({
+            stage: 'downloaded',
+            error: null,
+            errorCode: null,
+            statusCode: null,
+            progress: {
+              percent: 100,
+              bytesPerSecond: 0,
+              transferred: this.state.progress?.total ?? 0,
+              total: this.state.progress?.total ?? 0,
+            },
+            availableRelease: this.state.availableRelease
+              ? {
+                  ...this.state.availableRelease,
+                  version: downloadedVersion,
+                  releaseNotes: this.state.availableRelease.releaseNotes || extractReleaseNotesText(info?.releaseNotes),
+                }
+              : null,
+          });
+        });
+
+        loaded.on('error', (raw) => {
+          const message = raw instanceof Error ? raw.message : String(raw || 'Unknown updater error.');
+          const lower = message.toLowerCase();
+          const code: UpdateErrorCode = lower.includes('404') || lower.includes('not found')
+            ? 'UPDATE_SOURCE_NOT_FOUND'
+            : lower.includes('sha512') || lower.includes('checksum') || lower.includes('digest')
+              ? 'CHECKSUM_MISMATCH'
+              : lower.includes('timeout')
+                ? 'UPDATE_TIMEOUT'
+                : 'UPDATER_ERROR';
+          this.logEvent('error', 'electron-updater error', `${code}: ${message}`);
           this.emit({
             stage: 'error',
-            error: 'Downloaded update version is not newer than the currently installed version.',
-            errorCode: 'DOWNGRADE_BLOCKED',
-            statusCode: 'DOWNGRADE_BLOCKED',
+            checkInProgress: false,
+            error: message,
+            errorCode: code,
+            statusCode: code,
           });
-          return;
-        }
-        this.logEvent('info', `Update v${downloadedVersion} downloaded and verified (ready to install).`);
-        this.emit({
-          stage: 'downloaded',
-          error: null,
-          errorCode: null,
-          progress: {
-            percent: 100,
-            bytesPerSecond: 0,
-            transferred: this.state.progress?.total ?? 0,
-            total: this.state.progress?.total ?? 0,
-          },
-          availableRelease: this.state.availableRelease
-            ? {
-                ...this.state.availableRelease,
-                version: downloadedVersion,
-                releaseNotes: this.state.availableRelease.releaseNotes || extractReleaseNotesText(info?.releaseNotes),
-              }
-            : null,
         });
-      });
 
-      loaded.on('error', (raw) => {
-        const message = raw instanceof Error ? raw.message : String(raw || 'Unknown updater error.');
-        const lower = message.toLowerCase();
-        const code: UpdateErrorCode = lower.includes('404') || lower.includes('not found')
-          ? 'UPDATE_SOURCE_NOT_FOUND'
-          : lower.includes('sha512') || lower.includes('checksum') || lower.includes('digest')
-            ? 'CHECKSUM_MISMATCH'
-            : lower.includes('timeout')
-              ? 'UPDATE_TIMEOUT'
-              : 'UPDATER_ERROR';
-        this.logEvent('error', 'electron-updater error', `${code}: ${message}`);
-        this.emit({
-          stage: 'error',
-          checkInProgress: false,
-          error: message,
-          errorCode: code,
-          statusCode: code,
-        });
-      });
+        this.autoUpdater = loaded;
+        this.updaterInitialized = true;
+        return loaded;
+      } catch (err) {
+        this.autoUpdater = null;
+        this.updaterInitialized = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logEvent('warn', 'Native electron-updater unavailable; using HTTPS GitHub Release checker.', msg);
+        return null;
+      }
+    })().finally(() => {
+      this.updaterInitPromise = null;
+    });
 
-      this.autoUpdater = loaded;
-      return loaded;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logEvent('warn', 'Native electron-updater unavailable; using HTTPS GitHub Release checker.', msg);
-      return null;
-    }
+    return this.updaterInitPromise;
+  }
+
+  private failDownload(
+    errorCode: UpdateErrorCode,
+    message: string,
+    opts?: { clearAvailableRelease?: boolean },
+  ): { ok: false; error: string } {
+    this.logEvent('error', 'Update download blocked/failed', `${errorCode}: ${message}`);
+    this.emit({
+      stage: 'error',
+      checkInProgress: false,
+      error: message,
+      errorCode,
+      statusCode: errorCode,
+      ...(opts?.clearAvailableRelease ? { availableRelease: null } : {}),
+    });
+    return { ok: false, error: message };
   }
 
   async checkForUpdates(opts?: { manual?: boolean; isStartup?: boolean }): Promise<UpdaterState> {
@@ -812,12 +850,24 @@ export class QartuUpdaterService {
   }
 
   async downloadAvailableUpdate(): Promise<{ ok: boolean; error?: string }> {
+    if (this.downloadInFlight) {
+      return this.downloadInFlight;
+    }
+    this.downloadInFlight = this._downloadAvailableUpdateImpl().finally(() => {
+      this.downloadInFlight = null;
+    });
+    return this.downloadInFlight;
+  }
+
+  private async _downloadAvailableUpdateImpl(): Promise<{ ok: boolean; error?: string }> {
     const release = this.state.availableRelease;
     if (!release) {
-      return { ok: false, error: 'No update is currently available to download.' };
+      return this.failDownload('DOWNLOAD_FAILED', 'No update is currently available to download.');
     }
     if (compareSemver(release.version, this.deps.appVersion) <= 0) {
-      return { ok: false, error: 'Refusing to download an older or equal version.' };
+      return this.failDownload('DOWNGRADE_BLOCKED', 'Refusing to download an older or equal version.', {
+        clearAvailableRelease: true,
+      });
     }
 
     if (this.state.edition === 'portable') {
@@ -826,27 +876,23 @@ export class QartuUpdaterService {
     }
 
     if (this.state.edition !== 'nsis') {
-      return {
-        ok: false,
-        error: 'Automatic installation is available only in the packaged Windows installer or portable edition.',
-      };
+      return this.failDownload(
+        'DOWNLOAD_FAILED',
+        'Automatic installation is available only in the packaged Windows installer or portable edition.',
+      );
     }
 
     if (!release.nsisAutoUpdateComplete) {
       const missing = formatMissingAssetsLabel(release, 'nsis');
-      const message = `Installer release v${release.version} is missing required auto-update asset(s): ${missing}.`;
-      this.emit({
-        stage: 'error',
-        error: message,
-        errorCode: 'MISSING_UPDATE_ASSETS',
-        statusCode: 'MISSING_UPDATE_ASSETS',
-      });
-      return { ok: false, error: message };
+      return this.failDownload(
+        'MISSING_UPDATE_ASSETS',
+        `Installer release v${release.version} is missing required auto-update asset(s): ${missing}.`,
+      );
     }
 
     const updater = await this.ensureElectronUpdater();
     if (!updater) {
-      return { ok: false, error: 'Native auto-updater is unavailable in this environment.' };
+      return this.failDownload('UPDATER_ERROR', 'Native auto-updater is unavailable in this environment.');
     }
 
     try {
@@ -855,35 +901,41 @@ export class QartuUpdaterService {
         release.latestYmlAssetName?.toLowerCase() === 'latest.yml' || this.state.channel === 'stable'
           ? null
           : this.state.channel;
+      this.logEvent('info', `Starting installer update download for v${release.version} (${this.state.channel}).`);
       this.emit({
         stage: 'downloading',
         error: null,
         errorCode: null,
+        statusCode: null,
         progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: release.nsisAsset?.sizeBytes ?? 0 },
       });
       const checkResult = await updater.checkForUpdates();
       const feedVer = checkResult?.updateInfo?.version;
       if (feedVer && compareSemver(feedVer, this.deps.appVersion) <= 0) {
-        this.emit({
-          stage: 'error',
-          error: 'Update feed returned an older or equal version.',
-          errorCode: 'DOWNGRADE_BLOCKED',
-          statusCode: 'DOWNGRADE_BLOCKED',
+        return this.failDownload('DOWNGRADE_BLOCKED', 'Update feed returned an older or equal version.', {
+          clearAvailableRelease: true,
         });
-        return { ok: false, error: 'Refusing downgrade from electron-updater feed.' };
+      }
+      if (feedVer && compareSemver(feedVer, release.version) !== 0) {
+        return this.failDownload(
+          'INVALID_RELEASE_METADATA',
+          `Update feed version v${feedVer} did not match verified GitHub release v${release.version}.`,
+        );
       }
       await updater.downloadUpdate();
       return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Update download failed.';
-      this.logEvent('error', 'NSIS update download failed', message);
-      this.emit({
-        stage: 'error',
-        error: message,
-        errorCode: 'DOWNLOAD_FAILED',
-        statusCode: 'DOWNLOAD_FAILED',
-      });
-      return { ok: false, error: message };
+      const lower = message.toLowerCase();
+      const code: UpdateErrorCode =
+        lower.includes('404') || lower.includes('not found')
+          ? 'UPDATE_SOURCE_NOT_FOUND'
+          : lower.includes('sha512') || lower.includes('checksum') || lower.includes('digest')
+            ? 'CHECKSUM_MISMATCH'
+            : lower.includes('timeout')
+              ? 'UPDATE_TIMEOUT'
+              : 'DOWNLOAD_FAILED';
+      return this.failDownload(code, message);
     }
   }
 
@@ -917,7 +969,8 @@ export class QartuUpdaterService {
     const release = this.state.availableRelease;
     const asset = release?.portableAsset;
     if (!release || !asset || !isSafeUpdateUrl(asset.url)) {
-      return { ok: false, error: 'Verified portable Windows executable not found in this release.' };
+      const msg = 'Verified portable Windows executable not found in this release.';
+      return this.failDownload('MISSING_UPDATE_ASSETS', msg);
     }
 
     fs.mkdirSync(this.updatesDir, { recursive: true });
@@ -1070,12 +1123,26 @@ export class QartuUpdaterService {
   }
 
   async installAndRestart(): Promise<{ ok: boolean; error?: string }> {
+    if (this.installInFlight) {
+      return this.installInFlight;
+    }
+    this.installInFlight = this._installAndRestartImpl().finally(() => {
+      this.installInFlight = null;
+    });
+    return this.installInFlight;
+  }
+
+  private async _installAndRestartImpl(): Promise<{ ok: boolean; error?: string }> {
     if (this.state.stage !== 'downloaded') {
-      return { ok: false, error: 'No verified update is downloaded and ready to install.' };
+      const message = 'No verified update is downloaded and ready to install.';
+      this.logEvent('warn', 'Install blocked', message);
+      return { ok: false, error: message };
     }
     const release = this.state.availableRelease;
     if (release && compareSemver(release.version, this.deps.appVersion) <= 0) {
-      return { ok: false, error: 'Refusing to install an older or equal version.' };
+      return this.failDownload('DOWNGRADE_BLOCKED', 'Refusing to install an older or equal version.', {
+        clearAvailableRelease: true,
+      });
     }
 
     if (this.state.edition === 'portable') {
@@ -1084,7 +1151,10 @@ export class QartuUpdaterService {
 
     const updater = await this.ensureElectronUpdater();
     if (!updater) {
-      return { ok: false, error: 'Native auto-updater is unavailable.' };
+      const message = 'Native auto-updater is unavailable.';
+      this.logEvent('error', 'Install failed', message);
+      this.emit({ stage: 'error', error: message, errorCode: 'INSTALL_FAILED', statusCode: 'INSTALL_FAILED' });
+      return { ok: false, error: message };
     }
 
     try {

@@ -730,7 +730,7 @@ export class QartuDatabase {
         this.sqliteDb!.prepare('DELETE FROM artwork_cache WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM resource_fingerprints WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM gemini_usage_history WHERE project_id = ?').run(projectId);
-        this.sqliteDb!.prepare('DELETE FROM user_fonts WHERE project_id = ?').run(projectId);
+        this.sqliteDb!.prepare("DELETE FROM user_fonts WHERE project_id = ? AND project_id != 'global'").run(projectId);
         this.sqliteDb!.prepare('DELETE FROM font_assignments WHERE project_id = ?').run(projectId);
         this.sqliteDb!.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
       });
@@ -743,7 +743,9 @@ export class QartuDatabase {
     delete store.glossary[projectId];
     delete store.characters[projectId];
     if (store.fonts) delete store.fonts[projectId];
-    if (store.userFonts) store.userFonts = store.userFonts.filter((u) => u.projectId !== projectId);
+    if (store.userFonts) {
+      store.userFonts = store.userFonts.filter((u) => u.projectId === 'global' || u.projectId !== projectId);
+    }
     if (store.fontAssignments) delete store.fontAssignments[projectId];
     if (store.audioAssets) delete store.audioAssets[projectId];
     if (store.subtitles) delete store.subtitles[projectId];
@@ -1192,18 +1194,25 @@ export class QartuDatabase {
   /* ---- App Settings ---- */
 
   getAppSettings(): Record<string, unknown> {
+    let raw: Record<string, unknown> = {};
     if (this.sqliteDb) {
       const row = this.sqliteDb
         .prepare('SELECT data_json FROM app_settings WHERE key = ?')
         .get('app_settings') as { data_json: string } | undefined;
-      if (!row) return {};
-      try {
-        return JSON.parse(row.data_json) as Record<string, unknown>;
-      } catch {
-        return {};
+      if (row) {
+        try {
+          raw = JSON.parse(row.data_json) as Record<string, unknown>;
+        } catch {
+          raw = {};
+        }
       }
+    } else {
+      raw = this.readJson().settings ?? {};
     }
-    return this.readJson().settings ?? {};
+    if (raw.closeToTray === undefined && typeof raw.minimizeToTray === 'boolean') {
+      return { ...raw, closeToTray: raw.minimizeToTray };
+    }
+    return raw;
   }
 
   saveAppSettings(patch: Record<string, unknown>): void {
@@ -1214,6 +1223,12 @@ export class QartuDatabase {
       } else {
         merged[key] = val;
       }
+    }
+    if (typeof patch.closeToTray === 'boolean') {
+      merged.closeToTray = patch.closeToTray;
+      merged.minimizeToTray = patch.closeToTray;
+    } else if (typeof patch.minimizeToTray === 'boolean' && patch.closeToTray === undefined) {
+      merged.closeToTray = patch.minimizeToTray;
     }
     const updatedAt = new Date().toISOString();
     if (this.sqliteDb) {

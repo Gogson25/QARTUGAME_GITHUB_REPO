@@ -16,6 +16,8 @@ import type { UpdaterState } from '../src/shared/types.js';
 import {
   classifyReleaseChannel,
   compareSemver,
+  executeDownloadUpdateAction,
+  executeInstallAndRestartAction,
   fetchAndValidateLatestYml,
   fetchGitHubReleasesWithDiagnostics,
   isChannelAllowed,
@@ -755,4 +757,180 @@ test('GitHub Actions release workflow enforces concurrency, automatic SemVer on 
   assert.ok(workflow.includes('[skip ci]'));
   assert.ok(!workflow.includes('-Method Delete'), 'workflow must never delete already-published releases or tags');
   assert.ok(!/env:\s*\n\s*GITHUB_TOKEN:\s*\$\{\{\s*secrets\.QARTUGAME_RELEASES_TOKEN\s*\}\}/.test(workflow));
+});
+
+test('QartuUpdaterService recovers from transient loader failure, deduplicates concurrent downloads, and rejects mismatched feed version', async () => {
+  const dir = makeTempDir('qartu-updater-recovery-');
+  const db = new QartuDatabase(dir);
+  try {
+    await db.init();
+
+    let loadCalls = 0;
+    let downloadCalls = 0;
+    let feedVersion = '1.2.0';
+    const releaseResolvers: Array<() => void> = [];
+    const listenerCounts = new Map<string, number>();
+
+    const mockAutoUpdater = {
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      allowDowngrade: true,
+      allowPrerelease: false,
+      channel: null as string | null,
+      setFeedURL: () => {},
+      removeAllListeners: (event?: string) => {
+        if (event) listenerCounts.set(event, 0);
+      },
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listenerCounts.set(event, (listenerCounts.get(event) ?? 0) + 1);
+        if (event === 'update-downloaded') {
+          (mockAutoUpdater as unknown as { _emitDownloaded?: (info: unknown) => void })._emitDownloaded = listener;
+        }
+      },
+      checkForUpdates: async () => ({ updateInfo: { version: feedVersion } }),
+      downloadUpdate: async () => {
+        downloadCalls += 1;
+        await new Promise<void>((resolve) => {
+          releaseResolvers.push(resolve);
+        });
+        (mockAutoUpdater as unknown as { _emitDownloaded?: (info: unknown) => void })._emitDownloaded?.({
+          version: '1.2.0',
+          releaseNotes: 'Recovered download',
+        });
+        return ['QartuGame-Setup.exe'];
+      },
+      quitAndInstall: () => {},
+    };
+
+    const sampleSha512 = Buffer.alloc(64, 0xcd).toString('base64');
+    const latestYml = [
+      'version: 1.2.0',
+      'files:',
+      '  - url: QartuGame-Setup.exe',
+      `    sha512: ${sampleSha512}`,
+      '    size: 1024',
+      'path: QartuGame-Setup.exe',
+      `sha512: ${sampleSha512}`,
+    ].join('\n');
+
+    const service = new QartuUpdaterService({
+      appVersion: '1.0.1',
+      isPackaged: true,
+      dataDir: dir,
+      db,
+      platform: 'win32',
+      env: {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/latest.yml')) return new Response(latestYml, { status: 200 });
+        return new Response(JSON.stringify([makeReleaseDto({ tag_name: 'v1.2.0' })]), { status: 200 });
+      },
+      onStateChange: () => {},
+      requestBeforeQuitFlush: async () => ({ unsavedCount: 0, timedOut: false }),
+      quitApp: () => {},
+      loadElectronUpdater: async () => {
+        loadCalls += 1;
+        if (loadCalls === 1) throw new Error('Transient dynamic import error');
+        return mockAutoUpdater;
+      },
+    });
+
+    await service.checkForUpdates({ manual: true });
+
+    // First download fails transiently when loader throws and transitions cleanly to error stage
+    const firstFail = await service.downloadAvailableUpdate();
+    assert.equal(firstFail.ok, false);
+    assert.equal(service.getState().stage, 'error');
+    assert.equal(service.getState().errorCode, 'UPDATER_ERROR');
+
+    // Feed mismatch must be rejected with INVALID_RELEASE_METADATA (never silently drop or download wrong build)
+    feedVersion = '1.1.9';
+    const mismatchRes = await service.downloadAvailableUpdate();
+    assert.equal(mismatchRes.ok, false);
+    assert.equal(service.getState().stage, 'error');
+    assert.equal(service.getState().errorCode, 'INVALID_RELEASE_METADATA');
+    assert.equal(downloadCalls, 0);
+
+    // Concurrent retry with matching feed version recovers and deduplicates downloadUpdate call
+    feedVersion = '1.2.0';
+    const p1 = service.downloadAvailableUpdate();
+    const p2 = service.downloadAvailableUpdate();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(downloadCalls, 1);
+    releaseResolvers.shift()?.();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(service.getState().stage, 'downloaded');
+    assert.equal(listenerCounts.get('update-downloaded'), 1);
+  } finally {
+    db.close();
+    safeRemoveTempDir(dir);
+  }
+});
+
+test('executeDownloadUpdateAction and executeInstallAndRestartAction emit error state without clobbering richer errors', async () => {
+  let state: UpdaterState = {
+    stage: 'available',
+    edition: 'nsis',
+    currentVersion: '1.0.1',
+    channel: 'stable',
+    isStartupCheck: false,
+    availableRelease: null,
+    latestKnownRelease: null,
+    progress: null,
+    error: null,
+    errorCode: null,
+    statusCode: null,
+    portableUpdateReadyPath: null,
+    supportsAutoInstall: true,
+    updateSource: QARTUGAME_RELEASES_HTML_URL,
+    checkInProgress: false,
+    deferredByUser: false,
+  };
+
+  const dlRes = await executeDownloadUpdateAction({
+    isDesktop: true,
+    updaterDownload: async () => ({ ok: false, error: 'Custom download refusal' }),
+    applyErrorPatch: (updater) => {
+      state = updater(state);
+    },
+  });
+  assert.equal(dlRes.ok, false);
+  assert.equal(state.stage, 'error');
+  assert.equal(state.error, 'Custom download refusal');
+  assert.equal(state.errorCode, 'DOWNLOAD_FAILED');
+
+  // Richer backend error already applied must NOT be overwritten
+  state = {
+    ...state,
+    stage: 'error',
+    error: 'Checksum SHA-256 mismatch',
+    errorCode: 'CHECKSUM_MISMATCH',
+    statusCode: 'CHECKSUM_MISMATCH',
+  };
+  await executeDownloadUpdateAction({
+    isDesktop: true,
+    updaterDownload: async () => ({ ok: false, error: 'Generic fallback' }),
+    applyErrorPatch: (updater) => {
+      state = updater(state);
+    },
+  });
+  assert.equal(state.error, 'Checksum SHA-256 mismatch');
+  assert.equal(state.errorCode, 'CHECKSUM_MISMATCH');
+
+  state = { ...state, stage: 'downloaded', error: null, errorCode: null, statusCode: null };
+  const instRes = await executeInstallAndRestartAction({
+    isDesktop: true,
+    updaterInstallAndRestart: async () => {
+      throw new Error('NSIS elevation cancelled');
+    },
+    applyErrorPatch: (updater) => {
+      state = updater(state);
+    },
+  });
+  assert.equal(instRes.ok, false);
+  assert.equal(state.stage, 'error');
+  assert.equal(state.error, 'NSIS elevation cancelled');
+  assert.equal(state.errorCode, 'INSTALL_FAILED');
 });

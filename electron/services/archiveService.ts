@@ -29,6 +29,7 @@ import {
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 
 const activeArchiveJobs = new Map<string, ChildProcess>();
+const cancelledJobIds = new Set<string>();
 const MAX_TAIL_CHARS = 16_000;
 const capabilityCache = new Map<string, { mtimeMs: number; caps: ArchiveToolCapabilities }>();
 
@@ -38,6 +39,7 @@ function appendTail(current: string, chunk: string): string {
 }
 
 export function cancelArchiveJob(jobId: string): boolean {
+  cancelledJobIds.add(jobId);
   const proc = activeArchiveJobs.get(jobId);
   if (!proc) return false;
   try {
@@ -61,6 +63,7 @@ export function cancelArchiveJob(jobId: string): boolean {
 export function cancelAllArchiveJobs(): number {
   let count = 0;
   for (const [jobId, proc] of Array.from(activeArchiveJobs.entries())) {
+    cancelledJobIds.add(jobId);
     try {
       proc.kill('SIGTERM');
       count += 1;
@@ -70,6 +73,42 @@ export function cancelAllArchiveJobs(): number {
     activeArchiveJobs.delete(jobId);
   }
   return count;
+}
+
+/**
+ * Splits an array of archive file paths into safe batches to avoid Windows CLI length limits.
+ * On Windows, CreateProcessW / uv_spawn fails with ENAMETOOLONG when the serialized command line
+ * exceeds 32,767 characters (and cmd.exe limits to 8,191 chars).
+ * We default to max 70 items or 7,000 characters per batch for a guaranteed safe margin.
+ */
+export function chunkSelectedPathsForCli(
+  paths: string[],
+  maxChars = 7000,
+  maxItems = 70,
+): string[][] {
+  if (!paths || paths.length === 0) return [];
+  const chunks: string[][] = [];
+  let currentChunk: string[] = [];
+  let currentLength = 0;
+
+  for (const p of paths) {
+    const itemLength = p.length + 6; // allowance for ' -i ' and quotation/escape characters
+    if (
+      currentChunk.length >= maxItems ||
+      (currentChunk.length > 0 && currentLength + itemLength > maxChars)
+    ) {
+      chunks.push(currentChunk);
+      currentChunk = [];
+      currentLength = 0;
+    }
+    currentChunk.push(p);
+    currentLength += itemLength;
+  }
+
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk);
+  }
+  return chunks;
 }
 
 export function getDiskSpace(targetDir: string): DiskSpaceInfo {
@@ -837,29 +876,47 @@ export async function extractArchive(params: {
 
   const targetPath = isIoStore ? resolveIoStoreUtocPath(resolved, ext) : resolved;
   const caps = await probeArchiveToolCapabilities(toolsDir, toolId);
-  let args: string[];
+
+  if (!isIoStore && safeSelected.length > 0 && caps.rawHelp && !caps.supportsIncludeFlag) {
+    return {
+      ok: false,
+      extractedCount: 0,
+      outputDir: safeOutputDir,
+      stdoutTail: '',
+      stderrTail: '',
+      error: `Installed RePak (${caps.version ?? 'unknown'}) does not advertise -i/--include in "repak unpack --help". Refusing to unpack the entire archive automatically.`,
+    };
+  }
+
+  cancelledJobIds.delete(jobId);
+
+  // Prepare batch argument lists. When selective unpacking in RePak, split safeSelected into
+  // chunks of max 70 items / 7000 chars to strictly stay below Windows 32,767 cmdline limit (preventing ENAMETOOLONG).
+  const batches: { args: string[]; itemsCount: number }[] = [];
   if (isIoStore) {
-    args = validKey
-      ? ['--aes-key', validKey, 'unpack', targetPath, safeOutputDir]
-      : ['unpack', targetPath, safeOutputDir];
+    batches.push({
+      args: validKey
+        ? ['--aes-key', validKey, 'unpack', targetPath, safeOutputDir]
+        : ['unpack', targetPath, safeOutputDir],
+      itemsCount: 0,
+    });
+  } else if (safeSelected.length === 0) {
+    batches.push({
+      args: validKey
+        ? ['--aes-key', validKey, 'unpack', '-o', safeOutputDir, targetPath]
+        : ['unpack', '-o', safeOutputDir, targetPath],
+      itemsCount: 0,
+    });
   } else {
-    if (safeSelected.length > 0 && caps.rawHelp && !caps.supportsIncludeFlag) {
-      return {
-        ok: false,
-        extractedCount: 0,
-        outputDir: safeOutputDir,
-        stdoutTail: '',
-        stderrTail: '',
-        error: `Installed RePak (${caps.version ?? 'unknown'}) does not advertise -i/--include in "repak unpack --help". Refusing to unpack the entire archive automatically.`,
-      };
-    }
-    args = validKey ? ['--aes-key', validKey, 'unpack'] : ['unpack'];
-    if (safeSelected.length > 0) {
-      for (const p of safeSelected) {
-        args.push('-i', p);
+    const chunks = chunkSelectedPathsForCli(safeSelected, 7000, 70);
+    for (const chunk of chunks) {
+      const batchArgs = validKey ? ['--aes-key', validKey, 'unpack'] : ['unpack'];
+      for (const p of chunk) {
+        batchArgs.push('-i', p);
       }
+      batchArgs.push('-o', safeOutputDir, targetPath);
+      batches.push({ args: batchArgs, itemsCount: chunk.length });
     }
-    args.push('-o', safeOutputDir, targetPath);
   }
 
   onProgress?.({
@@ -867,74 +924,150 @@ export async function extractArchive(params: {
     operation: 'extract',
     message:
       safeSelected.length > 0 && !isIoStore
-        ? `Extracting ${safeSelected.length} selected file(s)...`
+        ? `Extracting ${safeSelected.length} selected file(s) across ${batches.length} batch(es)...`
         : `Extracting archive to ${safeOutputDir}...`,
     filesProcessed: 0,
     totalFiles: safeSelected.length > 0 ? safeSelected.length : undefined,
   });
 
-  return new Promise((resolve) => {
-    const child = spawn(exePath, args, {
-      shell: false,
-      windowsHide: true,
-      env: spawnEnv ?? process.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    activeArchiveJobs.set(jobId, child);
+  let aggregatedStdoutTail = '';
+  let aggregatedStderrTail = '';
+  let totalProcessed = 0;
+  let accumulatedItems = 0;
 
-    let stdoutTail = '';
-    let stderrTail = '';
-    let processed = 0;
+  for (let bIndex = 0; bIndex < batches.length; bIndex += 1) {
+    if (cancelledJobIds.has(jobId)) {
+      cancelledJobIds.delete(jobId);
+      const cancelMsg = 'Extraction cancelled by user.';
+      onProgress?.({ jobId, operation: 'extract', message: cancelMsg, done: true, error: cancelMsg });
+      return {
+        ok: false,
+        extractedCount: accumulatedItems,
+        outputDir: safeOutputDir,
+        stdoutTail: aggregatedStdoutTail,
+        stderrTail: aggregatedStderrTail,
+        error: cancelMsg,
+      };
+    }
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf-8');
-      stdoutTail = appendTail(stdoutTail, text);
-      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      processed += lines.length;
+    const { args: batchArgs, itemsCount } = batches[bIndex];
+    const isMultiBatch = batches.length > 1;
+
+    if (isMultiBatch) {
       onProgress?.({
         jobId,
         operation: 'extract',
-        message: lines[lines.length - 1]?.slice(0, 140) ?? 'Extracting...',
-        filesProcessed: processed,
-        totalFiles: safeSelected.length > 0 ? safeSelected.length : undefined,
+        message: `Extracting batch ${bIndex + 1}/${batches.length} (${accumulatedItems}/${safeSelected.length} files)...`,
+        filesProcessed: accumulatedItems,
+        totalFiles: safeSelected.length,
       });
-    });
+    }
 
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderrTail = appendTail(stderrTail, chunk.toString('utf-8'));
-    });
+    const batchResult = await new Promise<{ ok: boolean; stdoutTail: string; stderrTail: string; lines: number; error?: string }>((resolve) => {
+      let bStdout = '';
+      let bStderr = '';
+      let bLines = 0;
 
-    child.on('error', (err) => {
-      activeArchiveJobs.delete(jobId);
-      onProgress?.({ jobId, operation: 'extract', message: err.message, done: true, error: err.message });
-      resolve({ ok: false, extractedCount: 0, outputDir: safeOutputDir, stdoutTail, stderrTail, error: err.message });
-    });
-
-    child.on('close', (code) => {
-      activeArchiveJobs.delete(jobId);
-      if (code !== 0) {
-        const error = stderrTail.trim() || `${toolId} unpack failed with exit code ${code ?? 'unknown'}.`;
-        onProgress?.({ jobId, operation: 'extract', message: error, done: true, error });
-        resolve({ ok: false, extractedCount: processed, outputDir: safeOutputDir, stdoutTail, stderrTail, error });
+      let child: ChildProcess;
+      try {
+        child = spawn(exePath, batchArgs, {
+          shell: false,
+          windowsHide: true,
+          env: spawnEnv ?? process.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        activeArchiveJobs.set(jobId, child);
+      } catch (spawnErr: unknown) {
+        activeArchiveJobs.delete(jobId);
+        const errMsg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr);
+        resolve({ ok: false, stdoutTail: '', stderrTail: '', lines: 0, error: errMsg });
         return;
       }
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf-8');
+        bStdout = appendTail(bStdout, text);
+        const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        bLines += lines.length;
+        if (!isMultiBatch) {
+          onProgress?.({
+            jobId,
+            operation: 'extract',
+            message: lines[lines.length - 1]?.slice(0, 140) ?? 'Extracting...',
+            filesProcessed: totalProcessed + bLines,
+            totalFiles: safeSelected.length > 0 ? safeSelected.length : undefined,
+          });
+        }
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        bStderr = appendTail(bStderr, chunk.toString('utf-8'));
+      });
+
+      child.on('error', (err) => {
+        activeArchiveJobs.delete(jobId);
+        resolve({ ok: false, stdoutTail: bStdout, stderrTail: bStderr, lines: bLines, error: err.message });
+      });
+
+      child.on('close', (code) => {
+        activeArchiveJobs.delete(jobId);
+        if (code !== 0) {
+          const error = bStderr.trim() || `${toolId} unpack failed with exit code ${code ?? 'unknown'}.`;
+          resolve({ ok: false, stdoutTail: bStdout, stderrTail: bStderr, lines: bLines, error });
+        } else {
+          resolve({ ok: true, stdoutTail: bStdout, stderrTail: bStderr, lines: bLines });
+        }
+      });
+    });
+
+    aggregatedStdoutTail = appendTail(aggregatedStdoutTail, batchResult.stdoutTail);
+    aggregatedStderrTail = appendTail(aggregatedStderrTail, batchResult.stderrTail);
+    totalProcessed += batchResult.lines;
+
+    if (!batchResult.ok) {
+      const err = batchResult.error ?? `${toolId} unpack failed on batch ${bIndex + 1}.`;
+      onProgress?.({ jobId, operation: 'extract', message: err, done: true, error: err });
+      return {
+        ok: false,
+        extractedCount: accumulatedItems,
+        outputDir: safeOutputDir,
+        stdoutTail: aggregatedStdoutTail,
+        stderrTail: aggregatedStderrTail,
+        error: err,
+      };
+    }
+
+    accumulatedItems += itemsCount;
+    if (isMultiBatch) {
       onProgress?.({
         jobId,
         operation: 'extract',
-        message: `Extraction complete to ${safeOutputDir}`,
-        filesProcessed: safeSelected.length > 0 ? safeSelected.length : processed,
-        totalFiles: safeSelected.length > 0 ? safeSelected.length : processed,
-        done: true,
+        message: `Extracted batch ${bIndex + 1}/${batches.length} (${accumulatedItems}/${safeSelected.length} files)`,
+        filesProcessed: accumulatedItems,
+        totalFiles: safeSelected.length,
       });
-      resolve({
-        ok: true,
-        extractedCount: safeSelected.length > 0 ? safeSelected.length : Math.max(1, processed),
-        outputDir: safeOutputDir,
-        stdoutTail,
-        stderrTail,
-      });
-    });
+    }
+  }
+
+  cancelledJobIds.delete(jobId);
+  const finalExtractedCount = safeSelected.length > 0 ? safeSelected.length : Math.max(1, totalProcessed);
+
+  onProgress?.({
+    jobId,
+    operation: 'extract',
+    message: `Extraction complete to ${safeOutputDir}`,
+    filesProcessed: finalExtractedCount,
+    totalFiles: finalExtractedCount,
+    done: true,
   });
+
+  return {
+    ok: true,
+    extractedCount: finalExtractedCount,
+    outputDir: safeOutputDir,
+    stdoutTail: aggregatedStdoutTail,
+    stderrTail: aggregatedStderrTail,
+  };
 }
 
 export async function packArchive(params: {

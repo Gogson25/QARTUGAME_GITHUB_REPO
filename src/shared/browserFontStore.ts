@@ -105,14 +105,20 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}${bytes.length.toString(16).padStart(8, '0')}`;
 }
 
-export async function registerFontFaceFromBytes(familyKey: string, bytes: Uint8Array): Promise<boolean> {
+export const BROWSER_GLOBAL_FONTS_KEY = 'global';
+
+export async function registerFontFaceFromBytes(
+  familyKey: string,
+  bytes: Uint8Array,
+  descriptors?: FontFaceDescriptors,
+): Promise<boolean> {
   if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) {
     return false;
   }
   if (loadedFontFamilies.has(familyKey)) return true;
   try {
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    const face = new FontFace(familyKey, buf);
+    const face = descriptors ? new FontFace(familyKey, buf, descriptors) : new FontFace(familyKey, buf);
     await face.load();
     document.fonts.add(face);
     loadedFontFamilies.add(familyKey);
@@ -123,7 +129,7 @@ export async function registerFontFaceFromBytes(familyKey: string, bytes: Uint8A
 }
 
 export async function importBrowserFontFiles(params: {
-  projectId: string;
+  projectId?: string;
   files: File[];
   existingFonts: UserFontItem[];
   projectTexts?: string[];
@@ -174,7 +180,7 @@ export async function importBrowserFontFiles(params: {
 
     const id = `ufont_${hash.slice(0, 12)}_${Date.now().toString(36)}`;
     await saveBrowserFontBinary(id, buf);
-    await registerFontFaceFromBytes(`QartuUserFont_${id}`, buf);
+    await registerFontFaceFromBytes(`QartuUserFont_${id}_${hash.slice(0, 8)}`, buf);
 
     const displayName =
       inspection.familyName && inspection.familyName !== 'Unknown Family'
@@ -185,7 +191,7 @@ export async function importBrowserFontFiles(params: {
 
     imported.push({
       id,
-      projectId: params.projectId,
+      projectId: BROWSER_GLOBAL_FONTS_KEY,
       name: displayName,
       fileName: file.name,
       storedPath: `idb://${id}`,
@@ -202,40 +208,49 @@ export async function importBrowserFontFiles(params: {
   return { imported, skippedDuplicates, rejected };
 }
 
-export function readBrowserUserFontMeta(projectId: string): UserFontItem[] {
+export function readBrowserUserFontMeta(_projectId?: string): UserFontItem[] {
   try {
     const raw = localStorage.getItem(BROWSER_USER_FONTS_META_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Record<string, UserFontItem[]>;
-    return Array.isArray(parsed[projectId]) ? parsed[projectId] : [];
+    const legacyKeys = Object.keys(parsed).filter((k) => k !== BROWSER_GLOBAL_FONTS_KEY);
+    if (legacyKeys.length === 0) {
+      return Array.isArray(parsed[BROWSER_GLOBAL_FONTS_KEY]) ? parsed[BROWSER_GLOBAL_FONTS_KEY] : [];
+    }
+
+    const globalList: UserFontItem[] = Array.isArray(parsed[BROWSER_GLOBAL_FONTS_KEY])
+      ? [...parsed[BROWSER_GLOBAL_FONTS_KEY]]
+      : [];
+    const seenSha = new Set(globalList.map((u) => u.sha256.toLowerCase()));
+    const seenId = new Set(globalList.map((u) => u.id));
+    for (const k of legacyKeys) {
+      const items = Array.isArray(parsed[k]) ? parsed[k] : [];
+      for (const item of items) {
+        const sha = (item.sha256 || '').toLowerCase();
+        if (seenId.has(item.id) || (sha && seenSha.has(sha))) continue;
+        seenId.add(item.id);
+        if (sha) seenSha.add(sha);
+        globalList.push({ ...item, projectId: BROWSER_GLOBAL_FONTS_KEY });
+      }
+      delete parsed[k];
+    }
+    parsed[BROWSER_GLOBAL_FONTS_KEY] = globalList;
+    localStorage.setItem(BROWSER_USER_FONTS_META_KEY, JSON.stringify(parsed));
+    return globalList;
   } catch {
     return [];
   }
 }
 
-export function writeBrowserUserFontMeta(projectId: string, list: UserFontItem[]): void {
+export function writeBrowserUserFontMeta(_projectId: string | undefined, list: UserFontItem[]): void {
   try {
-    const raw = localStorage.getItem(BROWSER_USER_FONTS_META_KEY);
-    const parsed: Record<string, UserFontItem[]> = raw ? (JSON.parse(raw) as Record<string, UserFontItem[]>) : {};
-    parsed[projectId] = list;
-    localStorage.setItem(BROWSER_USER_FONTS_META_KEY, JSON.stringify(parsed));
+    const normalized = list.map((u) => ({ ...u, projectId: BROWSER_GLOBAL_FONTS_KEY }));
+    localStorage.setItem(BROWSER_USER_FONTS_META_KEY, JSON.stringify({ [BROWSER_GLOBAL_FONTS_KEY]: normalized }));
   } catch {
     // Never throw on metadata persistence failure
   }
 }
 
-export function deleteBrowserUserFontProjectMeta(projectId: string): void {
-  try {
-    const raw = localStorage.getItem(BROWSER_USER_FONTS_META_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, UserFontItem[]>;
-    const toRemove = parsed[projectId] ?? [];
-    for (const u of toRemove) {
-      void deleteBrowserFontBinary(u.id);
-    }
-    delete parsed[projectId];
-    localStorage.setItem(BROWSER_USER_FONTS_META_KEY, JSON.stringify(parsed));
-  } catch {
-    // Ignore cleanup errors
-  }
+export function deleteBrowserUserFontProjectMeta(_projectId: string): void {
+  // User fonts are stored globally and must never be wiped when a project is deleted.
 }

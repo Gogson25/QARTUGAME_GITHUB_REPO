@@ -75,6 +75,7 @@ export class QartuTrayService {
   private lang: InterfaceLang;
   private readonly iconPath: string | null;
   private readonly opts: TrayServiceOptions;
+  private lastRestoreTriggerAt = 0;
 
   constructor(opts: TrayServiceOptions) {
     this.opts = opts;
@@ -84,6 +85,15 @@ export class QartuTrayService {
       appPath: opts.appPath,
       resourcesPath: opts.resourcesPath,
     });
+  }
+
+  private triggerRestore(forceImmediate = false): void {
+    const now = Date.now();
+    if (!forceImmediate && now - this.lastRestoreTriggerAt < 250) {
+      return;
+    }
+    this.lastRestoreTriggerAt = now;
+    this.opts.onRestore();
   }
 
   public getIconPath(): string | null {
@@ -101,10 +111,10 @@ export class QartuTrayService {
     tray.setToolTip(TRAY_TOOLTIP);
 
     tray.on('click', () => {
-      this.opts.onRestore();
+      this.triggerRestore(false);
     });
     tray.on('double-click', () => {
-      this.opts.onRestore();
+      this.triggerRestore(false);
     });
 
     this.tray = tray;
@@ -127,7 +137,7 @@ export class QartuTrayService {
     const template: MenuItemConstructorOptions[] = [
       {
         label: labels.open,
-        click: () => this.opts.onRestore(),
+        click: () => this.triggerRestore(true),
       },
       {
         label: labels.checkUpdates,

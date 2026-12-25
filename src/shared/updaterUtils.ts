@@ -3,6 +3,7 @@ import type {
   UpdateErrorCode,
   UpdateReleaseAsset,
   UpdateReleaseMetadata,
+  UpdaterState,
 } from './types.js';
 
 export const QARTUGAME_GITHUB_OWNER = 'Gogson25';
@@ -743,4 +744,116 @@ export function getDefaultUpdateSettings() {
     autoDownload: true,
     periodicCheckHours: 4,
   };
+}
+
+export async function executeDownloadUpdateAction(opts: {
+  isDesktop: boolean;
+  updaterDownload?: () => Promise<{ ok: boolean; error?: string }>;
+  applyErrorPatch: (updater: (prev: UpdaterState) => UpdaterState) => void;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!opts.isDesktop || !opts.updaterDownload) {
+    const error = 'Automatic update download is only available in the desktop app.';
+    opts.applyErrorPatch((prev) =>
+      prev.stage === 'error' && prev.error
+        ? prev
+        : {
+            ...prev,
+            stage: 'error',
+            error,
+            errorCode: 'UPDATER_ERROR',
+            statusCode: 'UPDATER_ERROR',
+          },
+    );
+    return { ok: false, error };
+  }
+
+  try {
+    const res = await opts.updaterDownload();
+    if (!res?.ok) {
+      const error = res?.error || 'Update download could not be started.';
+      opts.applyErrorPatch((prev) =>
+        prev.stage === 'error' && prev.error
+          ? prev
+          : {
+              ...prev,
+              stage: 'error',
+              error,
+              errorCode: 'DOWNLOAD_FAILED',
+              statusCode: 'DOWNLOAD_FAILED',
+            },
+      );
+      return { ok: false, error };
+    }
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Update download failed.';
+    opts.applyErrorPatch((prev) =>
+      prev.stage === 'error' && prev.error
+        ? prev
+        : {
+            ...prev,
+            stage: 'error',
+            error,
+            errorCode: 'DOWNLOAD_FAILED',
+            statusCode: 'DOWNLOAD_FAILED',
+          },
+    );
+    return { ok: false, error };
+  }
+}
+
+export async function executeInstallAndRestartAction(opts: {
+  isDesktop: boolean;
+  updaterInstallAndRestart?: () => Promise<{ ok: boolean; error?: string }>;
+  applyErrorPatch: (updater: (prev: UpdaterState) => UpdaterState) => void;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!opts.isDesktop || !opts.updaterInstallAndRestart) {
+    const error = 'Automatic installation is only available in the desktop app.';
+    opts.applyErrorPatch((prev) =>
+      prev.stage === 'error' && prev.error
+        ? prev
+        : {
+            ...prev,
+            stage: 'error',
+            error,
+            errorCode: 'INSTALL_FAILED',
+            statusCode: 'INSTALL_FAILED',
+          },
+    );
+    return { ok: false, error };
+  }
+
+  try {
+    const res = await opts.updaterInstallAndRestart();
+    if (!res?.ok) {
+      const error = res?.error || 'Unable to install downloaded update.';
+      opts.applyErrorPatch((prev) =>
+        prev.stage === 'error' && prev.error
+          ? prev
+          : {
+              ...prev,
+              stage: 'error',
+              error,
+              errorCode: 'INSTALL_FAILED',
+              statusCode: 'INSTALL_FAILED',
+            },
+      );
+      return { ok: false, error };
+    }
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Unable to install downloaded update.';
+    opts.applyErrorPatch((prev) =>
+      prev.stage === 'error' && prev.error
+        ? prev
+        : {
+            ...prev,
+            stage: 'error',
+            error,
+            errorCode: 'INSTALL_FAILED',
+            statusCode: 'INSTALL_FAILED',
+          },
+    );
+    return { ok: false, error };
+  }
 }

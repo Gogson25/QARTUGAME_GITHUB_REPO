@@ -39,7 +39,9 @@ import { QartuTrayService, resolveAppIconPath } from './services/trayService.js'
 import {
   decideWindowCloseAction,
   decideWindowMinimizeAction,
-  resolveMinimizeToTrayEnabled,
+  resolveCloseToTrayEnabled,
+  restoreMainWindowSafe,
+  sendTrayNavigationWhenReady,
 } from '../src/shared/trayUtils.js';
 import { isSafeUpdateUrl, QARTUGAME_RELEASES_HTML_URL } from '../src/shared/updaterUtils.js';
 import { compareGameUpdate } from './services/gameUpdateService.js';
@@ -129,8 +131,11 @@ import {
 } from '../src/shared/localizationDiagnostics.js';
 import {
   deleteUserFontSafely,
+  getGlobalFontUsage,
+  GLOBAL_USER_FONTS_PROJECT_ID,
   importUserFontBuffers,
   importUserFontFilesFromDisk,
+  migrateProjectUserFontsToGlobal,
   readSafeFontPreviewBytes,
   runFontDiagnosticsForProject,
   scanAndExtractProjectFonts,
@@ -168,10 +173,10 @@ function getPersistedInterfaceLang(): 'ka' | 'en' {
   }
 }
 
-function isMinimizeToTrayEnabled(): boolean {
+function isCloseToTrayEnabled(): boolean {
   try {
     const raw = db?.getAppSettings();
-    return resolveMinimizeToTrayEnabled(raw as Partial<AppSettings> | undefined);
+    return resolveCloseToTrayEnabled(raw as Partial<AppSettings> | undefined);
   } catch {
     return true;
   }
@@ -182,14 +187,18 @@ function restoreMainWindow(): void {
     createWindow();
     return;
   }
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
-  }
-  if (!mainWindow.isVisible()) {
-    mainWindow.show();
-  }
-  mainWindow.moveTop();
-  mainWindow.focus();
+  restoreMainWindowSafe(mainWindow, {
+    onAppFocus: () => {
+      try {
+        app.focus({ steal: true });
+      } catch {
+        // Ignore on platforms where steal option is unsupported
+      }
+    },
+    schedulePostFocus: (fn) => {
+      setImmediate(fn);
+    },
+  });
 }
 
 function shutdownOwnedResources(): void {
@@ -277,19 +286,17 @@ function createWindow() {
   }
 
   mainWindow.on('minimize', () => {
-    const action = decideWindowMinimizeAction({
+    decideWindowMinimizeAction({
       isQuitting,
-      minimizeToTray: isMinimizeToTrayEnabled(),
+      closeToTray: isCloseToTrayEnabled(),
     });
-    if (action === 'hide' && trayService?.isActive()) {
-      mainWindow?.hide();
-    }
+    // Minimize must remain a normal OS taskbar minimize and must never hide to System Tray.
   });
 
   mainWindow.on('close', (event: Electron.Event) => {
     const action = decideWindowCloseAction({
       isQuitting,
-      minimizeToTray: isMinimizeToTrayEnabled(),
+      closeToTray: isCloseToTrayEnabled(),
     });
     if (action === 'hide' && trayService?.isActive()) {
       event.preventDefault();
@@ -1361,7 +1368,7 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('backups:restore', async (_event, backupId: unknown) => {
     if (typeof backupId !== 'string') return { ok: false, error: 'Invalid backup ID' };
-    return restoreProjectBackup({ db, projectBackupsRoot, backupId });
+    return restoreProjectBackup({ db, projectBackupsRoot, dataDir, backupId });
   });
   ipcMain.handle('backups:delete', async (_event, backupId: unknown) => {
     if (typeof backupId !== 'string') return { deleted: false, error: 'Invalid backup ID' };
@@ -1497,9 +1504,10 @@ function registerIpcHandlers() {
     return true;
   });
   ipcMain.handle('fonts:getUserLibrary', async (_event, projectId: unknown) => {
-    if (typeof projectId !== 'string') return [];
-    const list = db.getUserFonts(projectId);
-    const projectTexts = projectId !== 'global' ? extractTranslatedProjectTexts(db.getEntries(projectId)) : [];
+    const requestedPid = typeof projectId === 'string' && projectId.trim() ? projectId.trim() : GLOBAL_USER_FONTS_PROJECT_ID;
+    const list = db.getUserFonts(GLOBAL_USER_FONTS_PROJECT_ID);
+    const projectTexts =
+      requestedPid !== GLOBAL_USER_FONTS_PROJECT_ID ? extractTranslatedProjectTexts(db.getEntries(requestedPid)) : [];
     if (projectTexts.length === 0) return list;
     return list.map((item) => {
       try {
@@ -1515,12 +1523,14 @@ function registerIpcHandlers() {
       return item;
     });
   });
+  ipcMain.handle('fonts:getGlobalUsage', async () => getGlobalFontUsage({ db }));
   ipcMain.handle('fonts:importUserFiles', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') {
       return { imported: [], skippedDuplicates: [], rejected: [{ fileName: 'input', reason: 'Invalid parameters.' }] };
     }
     const p = params as { projectId?: string; filePaths?: string[]; projectTexts?: string[] };
-    const projectId = typeof p.projectId === 'string' && p.projectId ? p.projectId : 'global';
+    const requestedPid =
+      typeof p.projectId === 'string' && p.projectId.trim() ? p.projectId.trim() : GLOBAL_USER_FONTS_PROJECT_ID;
     let paths = Array.isArray(p.filePaths) ? p.filePaths.filter((x): x is string => typeof x === 'string') : [];
     if (paths.length === 0) {
       const res = await dialog.showOpenDialog({
@@ -1532,10 +1542,12 @@ function registerIpcHandlers() {
     }
     const texts = Array.isArray(p.projectTexts)
       ? p.projectTexts
-      : extractTranslatedProjectTexts(db.getEntries(projectId));
+      : requestedPid !== GLOBAL_USER_FONTS_PROJECT_ID
+        ? extractTranslatedProjectTexts(db.getEntries(requestedPid))
+        : [];
     return importUserFontFilesFromDisk({
       dataDir,
-      projectId,
+      projectId: GLOBAL_USER_FONTS_PROJECT_ID,
       filePaths: paths,
       projectTexts: texts,
       db,
@@ -1549,14 +1561,17 @@ function registerIpcHandlers() {
     if (typeof p.fileName !== 'string' || typeof p.bytesBase64 !== 'string') {
       return { ok: false, error: 'fileName and bytesBase64 are required.' };
     }
-    const projectId = typeof p.projectId === 'string' && p.projectId ? p.projectId : 'global';
+    const requestedPid =
+      typeof p.projectId === 'string' && p.projectId.trim() ? p.projectId.trim() : GLOBAL_USER_FONTS_PROJECT_ID;
     const bytes = Buffer.from(p.bytesBase64, 'base64');
     const texts = Array.isArray(p.projectTexts)
       ? p.projectTexts
-      : extractTranslatedProjectTexts(db.getEntries(projectId));
+      : requestedPid !== GLOBAL_USER_FONTS_PROJECT_ID
+        ? extractTranslatedProjectTexts(db.getEntries(requestedPid))
+        : [];
     const res = importUserFontBuffers({
       dataDir,
-      projectId,
+      projectId: GLOBAL_USER_FONTS_PROJECT_ID,
       files: [{ fileName: p.fileName, bytes }],
       projectTexts: texts,
       db,
@@ -1592,12 +1607,12 @@ function registerIpcHandlers() {
   ipcMain.handle('fonts:deleteUserFont', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return { deleted: false, clearedAssignments: 0 };
     const p = params as { fontId?: string; projectId?: string };
-    if (typeof p.fontId !== 'string' || typeof p.projectId !== 'string') {
+    if (typeof p.fontId !== 'string') {
       return { deleted: false, clearedAssignments: 0 };
     }
     return deleteUserFontSafely({
       dataDir,
-      projectId: p.projectId,
+      projectId: typeof p.projectId === 'string' && p.projectId ? p.projectId : GLOBAL_USER_FONTS_PROJECT_ID,
       fontId: p.fontId,
       db,
     });
@@ -1962,6 +1977,7 @@ if (!hasSingleInstanceLock) {
     const dataDir = path.join(app.getPath('userData'), 'QartuGame');
     db = new QartuDatabase(dataDir);
     await db.init();
+    migrateProjectUserFontsToGlobal({ dataDir, db });
     confirmPortableUpdateStartup(dataDir, process.env, app.getVersion());
 
     updaterService = new QartuUpdaterService({
@@ -2006,16 +2022,12 @@ if (!hasSingleInstanceLock) {
       },
       onCheckUpdates: () => {
         restoreMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('tray:navigate', 'updates');
-        }
+        sendTrayNavigationWhenReady(mainWindow, 'updates');
         void updaterService?.checkForUpdates({ manual: true, isStartup: false });
       },
       onOpenSettings: () => {
         restoreMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('tray:navigate', 'settings');
-        }
+        sendTrayNavigationWhenReady(mainWindow, 'settings');
       },
       onExit: () => {
         requestFullExit();
@@ -2039,7 +2051,7 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && (isQuitting || !isMinimizeToTrayEnabled() || !trayService?.isActive())) {
+  if (process.platform !== 'darwin' && (isQuitting || !isCloseToTrayEnabled() || !trayService?.isActive())) {
     app.quit();
   }
 });

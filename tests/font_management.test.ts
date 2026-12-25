@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,8 +17,11 @@ import {
 import { QartuDatabase } from '../electron/services/database.ts';
 import {
   deleteUserFontSafely,
+  getGlobalFontUsage,
+  GLOBAL_USER_FONTS_PROJECT_ID,
   importUserFontBuffers,
   importUserFontFilesFromDisk,
+  migrateProjectUserFontsToGlobal,
   readSafeFontPreviewBytes,
   rebuildAssignedFontsForBuild,
   scanAndExtractProjectFonts,
@@ -1002,6 +1006,206 @@ test('9. 33-font inventory persistence and partial rescan safety test', async ()
 
   db.close();
 });
+
+test('10. Global My Fonts migration deduplicates legacy project fonts, survives project deletion, tracks cross-project usage, and restores missing global fonts from backup', async () => {
+  const root = makeTempDir('qg-global-fonts-');
+  const dataDir = path.join(root, 'data');
+  const backupsRoot = path.join(dataDir, 'project_backups');
+  const db = new QartuDatabase(dataDir);
+  await db.init();
+
+  const projA: GameProject = { ...makeProject(path.join(root, 'GameA')), id: 'proj_A', name: 'Game Alpha' };
+  const projB: GameProject = { ...makeProject(path.join(root, 'GameB')), id: 'proj_B', name: 'Game Beta' };
+  db.saveProject(projA);
+  db.saveProject(projB);
+
+  const sharedBytes = buildSyntheticTtf({ familyName: 'SharedGeo', includeGeorgian: true, includeMtavruli: true });
+  const uniqueBytes = buildSyntheticTtf({ familyName: 'UniqueGeo', includeGeorgian: true, includeMtavruli: false });
+  const sharedSha = crypto.createHash('sha256').update(sharedBytes).digest('hex').toLowerCase();
+  const uniqueSha = crypto.createHash('sha256').update(uniqueBytes).digest('hex').toLowerCase();
+
+  const legacyDirA = path.join(dataDir, 'user-fonts', 'proj_A');
+  const legacyDirB = path.join(dataDir, 'user-fonts', 'proj_B');
+  fs.mkdirSync(legacyDirA, { recursive: true });
+  fs.mkdirSync(legacyDirB, { recursive: true });
+
+  const legacyPathSharedA = path.join(legacyDirA, 'SharedGeo_A.ttf');
+  const legacyPathUniqueA = path.join(legacyDirA, 'UniqueGeo_A.ttf');
+  const legacyPathSharedB = path.join(legacyDirB, 'SharedGeo_B.ttf');
+  fs.writeFileSync(legacyPathSharedA, sharedBytes);
+  fs.writeFileSync(legacyPathUniqueA, uniqueBytes);
+  fs.writeFileSync(legacyPathSharedB, sharedBytes);
+
+  db.saveUserFont({
+    id: 'uf_shared_a',
+    projectId: 'proj_A',
+    name: 'SharedGeo',
+    fileName: 'SharedGeo_A.ttf',
+    storedPath: legacyPathSharedA,
+    format: 'ttf',
+    sha256: sharedSha,
+    sizeBytes: sharedBytes.byteLength,
+    license: 'OFL',
+    redistributable: true,
+    addedAt: new Date().toISOString(),
+    inspection: inspectFontBinary(sharedBytes),
+  });
+  db.saveUserFont({
+    id: 'uf_unique_a',
+    projectId: 'proj_A',
+    name: 'UniqueGeo',
+    fileName: 'UniqueGeo_A.ttf',
+    storedPath: legacyPathUniqueA,
+    format: 'ttf',
+    sha256: uniqueSha,
+    sizeBytes: uniqueBytes.byteLength,
+    license: 'OFL',
+    redistributable: true,
+    addedAt: new Date().toISOString(),
+    inspection: inspectFontBinary(uniqueBytes),
+  });
+  db.saveUserFont({
+    id: 'uf_shared_b',
+    projectId: 'proj_B',
+    name: 'SharedGeo Copy',
+    fileName: 'SharedGeo_B.ttf',
+    storedPath: legacyPathSharedB,
+    format: 'ttf',
+    sha256: sharedSha,
+    sizeBytes: sharedBytes.byteLength,
+    license: 'OFL',
+    redistributable: true,
+    addedAt: new Date().toISOString(),
+    inspection: inspectFontBinary(sharedBytes),
+  });
+
+  db.saveFonts('proj_A', [
+    {
+      id: 'gf_a1',
+      projectId: 'proj_A',
+      name: 'HUD_A.ttf',
+      internalPath: 'GameA/Content/Fonts/HUD.ttf',
+      format: 'ttf',
+      sizeBytes: 100,
+      usedInGame: true,
+      hasGeorgianGlyphs: false,
+      georgianCoveragePct: 0,
+      missingCharsSample: [],
+      status: 'assigned',
+      replacementFontId: 'uf_shared_a',
+    },
+  ]);
+  db.setFontAssignment('proj_A', 'gf_a1', 'uf_shared_a');
+
+  db.saveFonts('proj_B', [
+    {
+      id: 'gf_b1',
+      projectId: 'proj_B',
+      name: 'Subtitle_B.ttf',
+      internalPath: 'GameB/Content/Fonts/Subtitle.ttf',
+      format: 'ttf',
+      sizeBytes: 100,
+      usedInGame: true,
+      hasGeorgianGlyphs: false,
+      georgianCoveragePct: 0,
+      missingCharsSample: [],
+      status: 'assigned',
+      replacementFontId: 'uf_shared_b',
+    },
+  ]);
+  db.setFontAssignment('proj_B', 'gf_b1', 'uf_shared_b');
+
+  // 1. Run idempotent migration to global library
+  const mig1 = migrateProjectUserFontsToGlobal({ dataDir, db });
+  assert.equal(mig1.migratedCount, 2);
+  assert.equal(mig1.deduplicatedCount, 1);
+  assert.ok(mig1.remappedAssignments >= 1);
+
+  const globalDir = path.join(dataDir, 'user-fonts', GLOBAL_USER_FONTS_PROJECT_ID);
+  const globalFonts = db.getUserFonts();
+  assert.equal(globalFonts.length, 2);
+  assert.ok(globalFonts.every((u) => u.projectId === GLOBAL_USER_FONTS_PROJECT_ID));
+  assert.ok(globalFonts.every((u) => u.storedPath && u.storedPath.startsWith(globalDir + path.sep) && fs.existsSync(u.storedPath)));
+
+  const survivingShared = globalFonts.find((u) => u.sha256 === sharedSha);
+  assert.ok(survivingShared);
+
+  // Both projects' assignments must be unified onto the single surviving global ID
+  assert.equal(db.getFontAssignments('proj_A').gf_a1, survivingShared.id);
+  assert.equal(db.getFontAssignments('proj_B').gf_b1, survivingShared.id);
+  assert.equal(db.getFonts('proj_A')[0].replacementFontId, survivingShared.id);
+  assert.equal(db.getFonts('proj_B')[0].replacementFontId, survivingShared.id);
+
+  // Re-running migration must be a complete no-op
+  const mig2 = migrateProjectUserFontsToGlobal({ dataDir, db });
+  assert.equal(mig2.migratedCount, 0);
+  assert.equal(mig2.deduplicatedCount, 0);
+  assert.equal(mig2.remappedAssignments, 0);
+
+  // 2. Cross-project usage tracks both Game Alpha and Game Beta
+  const usage = getGlobalFontUsage({ db });
+  assert.equal(usage[survivingShared.id]?.totalAssignments, 2);
+  assert.equal(usage[survivingShared.id]?.projects.length, 2);
+
+  // 3. Deleting Game Alpha must NEVER delete global My Fonts
+  db.deleteProject('proj_A');
+  assert.equal(db.getUserFonts().length, 2);
+  const usageAfterDelete = getGlobalFontUsage({ db });
+  assert.equal(usageAfterDelete[survivingShared.id]?.totalAssignments, 1);
+  assert.equal(usageAfterDelete[survivingShared.id]?.projects[0]?.projectId, 'proj_B');
+
+  // 4. Backup snapshots global fonts and restores missing binaries while deduplicating existing ones
+  const bkp = createProjectBackup({
+    db,
+    projectBackupsRoot: backupsRoot,
+    projectId: 'proj_B',
+    trigger: 'manual',
+    notes: 'global font backup test',
+  });
+  assert.equal(bkp.created, true);
+
+  if (survivingShared.storedPath && fs.existsSync(survivingShared.storedPath)) {
+    fs.unlinkSync(survivingShared.storedPath);
+  }
+  db.deleteUserFont(survivingShared.id);
+  assert.equal(db.getUserFonts().length, 1);
+
+  const restored = restoreProjectBackup({
+    db,
+    projectBackupsRoot: backupsRoot,
+    dataDir,
+    backupId: bkp.backup.id,
+  });
+  assert.equal(restored.ok, true);
+  assert.equal(restored.restoredGlobalFonts, 1);
+  assert.equal(db.getUserFonts().length, 2);
+  const restoredShared = db.getUserFonts().find((u) => u.sha256 === sharedSha)!;
+  assert.ok(restoredShared.storedPath && fs.existsSync(restoredShared.storedPath));
+
+  // Second restore when global font already exists must deduplicate cleanly (0 extra files/records)
+  const restoredAgain = restoreProjectBackup({
+    db,
+    projectBackupsRoot: backupsRoot,
+    dataDir,
+    backupId: bkp.backup.id,
+  });
+  assert.equal(restoredAgain.ok, true);
+  assert.equal(restoredAgain.restoredGlobalFonts, 0);
+  assert.equal(db.getUserFonts().length, 2);
+
+  // 5. Global safe deletion clears assignments across ALL remaining projects cleanly
+  const safeDel = deleteUserFontSafely({
+    dataDir,
+    fontId: restoredShared.id,
+    db,
+  });
+  assert.equal(safeDel.deleted, true);
+  assert.equal(safeDel.clearedAssignments, 1);
+  assert.equal(db.getFonts('proj_B')[0].replacementFontId, undefined);
+
+  db.close();
+});
+
 
 
 

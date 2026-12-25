@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
 import type {
   CharacterProfile,
   GameFontAsset,
@@ -10,10 +11,18 @@ import type {
   RecoveryPoint,
   TranslationCheckpoint,
   TranslationEntry,
+  UserFontItem,
   WorkflowStage,
 } from '../../src/shared/types.js';
 import type { QartuDatabase } from './database.js';
+import { getUserFontsStorageDir, GLOBAL_USER_FONTS_PROJECT_ID } from './fontService.js';
 import { assertPathInside } from './pathGuard.js';
+
+export interface BackupGlobalUserFontEntry {
+  item: UserFontItem;
+  snapshotRelPath?: string;
+  snapshotSha256?: string;
+}
 
 export interface ProjectBackupPayload {
   schemaVersion: 1;
@@ -25,6 +34,7 @@ export interface ProjectBackupPayload {
   glossary: GlossaryTerm[];
   characters: CharacterProfile[];
   fonts: GameFontAsset[];
+  globalUserFonts?: BackupGlobalUserFontEntry[];
 }
 
 export interface RecoveryPayload {
@@ -35,6 +45,23 @@ export interface RecoveryPayload {
 
 function computeCanonicalHash(data: unknown): string {
   return crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
+}
+
+function removeBackupArtifacts(filePath?: string): void {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // Ignore file removal error
+  }
+  try {
+    const baseDir = filePath.replace(/\.qgbak\.json$/i, '.fonts');
+    if (baseDir !== filePath && fs.existsSync(baseDir)) {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
+  } catch {
+    // Ignore font snapshot folder cleanup error
+  }
 }
 
 export function createProjectBackup(params: {
@@ -55,6 +82,7 @@ export function createProjectBackup(params: {
   const glossary = params.db.getGlossary(params.projectId);
   const characters = params.db.getCharacters(params.projectId);
   const fonts = params.db.getFonts(params.projectId);
+  const globalFonts = params.db.getUserFonts();
 
   const translatedCount = entries.filter((e) => e.translatedText.trim().length > 0).length;
   const contentHash = computeCanonicalHash({
@@ -63,6 +91,9 @@ export function createProjectBackup(params: {
     glossary,
     characters,
     fonts: fonts.map((f) => [f.id, f.replacementFontId, f.status]),
+    ...(globalFonts.length > 0
+      ? { globalUserFontShas: globalFonts.map((u) => [u.id, u.sha256, u.name]).sort((a, b) => a[0].localeCompare(b[0])) }
+      : {}),
   });
 
   const existing = params.db.getProjectBackups(params.projectId);
@@ -75,6 +106,37 @@ export function createProjectBackup(params: {
   const projectDir = path.join(params.projectBackupsRoot, params.projectId);
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = assertPathInside(projectDir, path.join(projectDir, `${backupId}.qgbak.json`));
+  const backupFontsDir = assertPathInside(projectDir, path.join(projectDir, `${backupId}.fonts`));
+
+  const globalUserFonts: BackupGlobalUserFontEntry[] = [];
+  if (globalFonts.length > 0) {
+    fs.mkdirSync(backupFontsDir, { recursive: true });
+    for (const uf of globalFonts) {
+      let snapshotRelPath: string | undefined;
+      let snapshotSha256: string | undefined;
+      if (uf.storedPath && fs.existsSync(uf.storedPath)) {
+        try {
+          const bytes = fs.readFileSync(uf.storedPath);
+          const actualSha = crypto.createHash('sha256').update(bytes).digest('hex').toLowerCase();
+          const ext = path.extname(uf.storedPath).toLowerCase() === '.otf' ? '.otf' : '.ttf';
+          const safeId = uf.id.replace(/[^a-zA-Z0-9._-]+/g, '_');
+          const snapName = `${safeId}_${actualSha.slice(0, 8)}${ext}`;
+          const snapPath = assertPathInside(backupFontsDir, path.join(backupFontsDir, snapName));
+          fs.writeFileSync(snapPath, bytes);
+          snapshotRelPath = path.posix.join(`${backupId}.fonts`, snapName);
+          snapshotSha256 = actualSha;
+        } catch {
+          snapshotRelPath = undefined;
+          snapshotSha256 = undefined;
+        }
+      }
+      globalUserFonts.push({
+        item: { ...uf, projectId: GLOBAL_USER_FONTS_PROJECT_ID },
+        snapshotRelPath,
+        snapshotSha256,
+      });
+    }
+  }
 
   const createdAt = new Date().toISOString();
   const payload: ProjectBackupPayload = {
@@ -87,6 +149,7 @@ export function createProjectBackup(params: {
     glossary,
     characters,
     fonts,
+    ...(globalUserFonts.length > 0 ? { globalUserFonts } : {}),
   };
 
   const rawJson = JSON.stringify(payload, null, 2);
@@ -123,13 +186,7 @@ export function createProjectBackup(params: {
       if (remainingValidCount < 1) {
         continue;
       }
-      if (stale.filePath && fs.existsSync(stale.filePath)) {
-        try {
-          fs.unlinkSync(stale.filePath);
-        } catch {
-          // Ignore file removal error
-        }
-      }
+      removeBackupArtifacts(stale.filePath);
       params.db.deleteProjectBackup(stale.id);
     }
   }
@@ -154,16 +211,43 @@ export function validateProjectBackup(params: {
     if (!parsed.project || !Array.isArray(parsed.entries)) {
       return { valid: false, error: 'Backup archive is malformed (missing project or entries).' };
     }
-    const verifyHash = computeCanonicalHash({
+    const baseObj = {
       projectName: parsed.project.name,
       entries: parsed.entries.map((e) => [e.id, e.translatedText, e.status, e.notes]),
       glossary: parsed.glossary ?? [],
       characters: parsed.characters ?? [],
       fonts: (parsed.fonts ?? []).map((f) => [f.id, f.replacementFontId, f.status]),
-    });
-    if (record.contentHash && verifyHash !== record.contentHash) {
+    };
+    const legacyHash = computeCanonicalHash(baseObj);
+    const withFontsHash = parsed.globalUserFonts
+      ? computeCanonicalHash({
+          ...baseObj,
+          globalUserFontShas: parsed.globalUserFonts
+            .map((g) => [g.item.id, g.item.sha256, g.item.name])
+            .sort((a, b) => a[0].localeCompare(b[0])),
+        })
+      : legacyHash;
+    if (record.contentHash && withFontsHash !== record.contentHash && legacyHash !== record.contentHash) {
       return { valid: false, error: 'Backup integrity hash mismatch (file may be corrupted or modified).' };
     }
+
+    if (Array.isArray(parsed.globalUserFonts)) {
+      const backupDir = path.dirname(record.filePath);
+      for (const snap of parsed.globalUserFonts) {
+        if (!snap.snapshotRelPath) continue;
+        const absSnap = assertPathInside(backupDir, path.join(backupDir, snap.snapshotRelPath));
+        if (!fs.existsSync(absSnap)) {
+          return { valid: false, error: `Missing backed up global font binary: ${snap.item.fileName}` };
+        }
+        if (snap.snapshotSha256) {
+          const actual = crypto.createHash('sha256').update(fs.readFileSync(absSnap)).digest('hex').toLowerCase();
+          if (actual !== snap.snapshotSha256.toLowerCase()) {
+            return { valid: false, error: `Corrupt global font snapshot: ${snap.item.fileName}` };
+          }
+        }
+      }
+    }
+
     return { valid: true, entryCount: parsed.entries.length, payload: parsed as ProjectBackupPayload };
   } catch (err) {
     return {
@@ -176,6 +260,7 @@ export function validateProjectBackup(params: {
 export function restoreProjectBackup(params: {
   db: QartuDatabase;
   projectBackupsRoot: string;
+  dataDir?: string;
   backupId: string;
 }): {
   ok: boolean;
@@ -184,6 +269,7 @@ export function restoreProjectBackup(params: {
   glossary?: GlossaryTerm[];
   characters?: CharacterProfile[];
   fonts?: GameFontAsset[];
+  restoredGlobalFonts?: number;
   safetyBackup?: ProjectBackupRecord | null;
   error?: string;
 } {
@@ -208,12 +294,94 @@ export function restoreProjectBackup(params: {
     safetyBackup = null;
   }
 
+  // Restore any missing global My Fonts binaries safely (never overwrite or duplicate existing global fonts)
+  let restoredGlobalFonts = 0;
+  const globalFontIdRemap = new Map<string, string>();
+  const resolvedDataDir = params.dataDir || path.dirname(params.projectBackupsRoot);
+  const backupRecord = params.db.getProjectBackups().find((b) => b.id === params.backupId);
+  const backupDir = backupRecord?.filePath ? path.dirname(backupRecord.filePath) : null;
+
+  if (Array.isArray(payload.globalUserFonts) && payload.globalUserFonts.length > 0 && resolvedDataDir) {
+    const globalDir = getUserFontsStorageDir(resolvedDataDir, GLOBAL_USER_FONTS_PROJECT_ID);
+    const existingGlobal = params.db.getUserFonts();
+    const bySha = new Map<string, UserFontItem>();
+    const byId = new Map<string, UserFontItem>();
+    for (const gf of existingGlobal) {
+      byId.set(gf.id, gf);
+      if (gf.sha256) bySha.set(gf.sha256.toLowerCase(), gf);
+    }
+
+    for (const snap of payload.globalUserFonts) {
+      const snapSha = (snap.snapshotSha256 || snap.item.sha256 || '').toLowerCase();
+      const existingMatch = (snapSha && bySha.get(snapSha)) || byId.get(snap.item.id);
+
+      if (existingMatch && existingMatch.storedPath && fs.existsSync(existingMatch.storedPath)) {
+        if (existingMatch.id !== snap.item.id) {
+          globalFontIdRemap.set(snap.item.id, existingMatch.id);
+        }
+        continue;
+      }
+
+      if (!backupDir || !snap.snapshotRelPath) continue;
+      try {
+        const snapAbs = assertPathInside(backupDir, path.join(backupDir, snap.snapshotRelPath));
+        if (!fs.existsSync(snapAbs)) continue;
+        const bytes = fs.readFileSync(snapAbs);
+        const inspection = inspectFontBinary(bytes);
+        if (!inspection.valid) continue;
+
+        const actualSha = crypto.createHash('sha256').update(bytes).digest('hex').toLowerCase();
+        const shaDuplicate = bySha.get(actualSha);
+        if (shaDuplicate && shaDuplicate.storedPath && fs.existsSync(shaDuplicate.storedPath)) {
+          if (shaDuplicate.id !== snap.item.id) {
+            globalFontIdRemap.set(snap.item.id, shaDuplicate.id);
+          }
+          continue;
+        }
+
+        const ext = path.extname(snap.item.fileName || snapAbs).toLowerCase() === '.otf' ? '.otf' : '.ttf';
+        const safeBase = (snap.item.fileName || 'font').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/\.(ttf|otf)$/i, '') || 'font';
+        const destName = `${safeBase}_${actualSha.slice(0, 8)}${ext}`;
+        const destPath = assertPathInside(globalDir, path.join(globalDir, destName));
+        const tmpDest = `${destPath}.tmp`;
+        fs.writeFileSync(tmpDest, bytes);
+        fs.renameSync(tmpDest, destPath);
+
+        const targetId = byId.has(snap.item.id) ? `ufont_${actualSha.slice(0, 12)}_${Date.now().toString(36)}` : snap.item.id;
+        if (targetId !== snap.item.id) {
+          globalFontIdRemap.set(snap.item.id, targetId);
+        }
+
+        const restoredRecord: UserFontItem = {
+          ...snap.item,
+          id: targetId,
+          projectId: GLOBAL_USER_FONTS_PROJECT_ID,
+          storedPath: destPath,
+          sha256: actualSha,
+          sizeBytes: bytes.byteLength,
+          inspection: inspection,
+        };
+        params.db.saveUserFont(restoredRecord);
+        bySha.set(actualSha, restoredRecord);
+        byId.set(targetId, restoredRecord);
+        restoredGlobalFonts += 1;
+      } catch {
+        // Skip invalid snapshot cleanly without corrupting global library
+      }
+    }
+  }
+
+  const normalizedFonts = (payload.fonts ?? []).map((gf) => {
+    const mapped = gf.replacementFontId ? globalFontIdRemap.get(gf.replacementFontId) : undefined;
+    return mapped ? { ...gf, replacementFontId: mapped } : gf;
+  });
+
   params.db.saveProject(payload.project);
   params.db.saveEntries(payload.project.id, payload.entries);
   params.db.saveGlossary(payload.project.id, payload.glossary ?? []);
   params.db.saveCharacters(payload.project.id, payload.characters ?? []);
-  params.db.saveFonts(payload.project.id, payload.fonts ?? []);
-  for (const gf of payload.fonts ?? []) {
+  params.db.saveFonts(payload.project.id, normalizedFonts);
+  for (const gf of normalizedFonts) {
     params.db.setFontAssignment(payload.project.id, gf.id, gf.replacementFontId ?? null);
   }
 
@@ -223,7 +391,8 @@ export function restoreProjectBackup(params: {
     entries: payload.entries,
     glossary: payload.glossary ?? [],
     characters: payload.characters ?? [],
-    fonts: payload.fonts ?? [],
+    fonts: normalizedFonts,
+    restoredGlobalFonts,
     safetyBackup,
   };
 }
@@ -244,13 +413,7 @@ export function deleteProjectBackupSafe(params: {
       error: 'Cannot delete the only verified backup for this project. Create a newer backup first.',
     };
   }
-  if (target.filePath && fs.existsSync(target.filePath)) {
-    try {
-      fs.unlinkSync(target.filePath);
-    } catch {
-      // ignore
-    }
-  }
+  removeBackupArtifacts(target.filePath);
   params.db.deleteProjectBackup(target.id);
   return { deleted: true };
 }

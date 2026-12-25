@@ -178,15 +178,66 @@ export async function runUeHelper(params: {
       }
       break;
     case 'extract-archive-font-assets':
-    case 'extract-archive-assets':
+    case 'extract-archive-assets': {
       if (!params.outputPath || !params.extraArgs?.length) {
         return { ok: false, stdout: '', stderr: '', error: 'Missing output directory or virtual asset paths.' };
       }
-      args = [params.mode, input, path.resolve(params.outputPath), ...params.extraArgs];
-      if (params.aesKey?.trim()) {
-        args.push('--aes', params.aesKey.trim());
+      const extraArgs = params.extraArgs;
+      const totalLen = extraArgs.reduce((sum, a) => sum + a.length + 1, 0);
+      if (extraArgs.length <= 50 && totalLen <= 6000) {
+        args = [params.mode, input, path.resolve(params.outputPath), ...extraArgs];
+        if (params.aesKey?.trim()) {
+          args.push('--aes', params.aesKey.trim());
+        }
+        break;
       }
-      break;
+
+      // Batch extraArgs into chunks of <= 50 items and <= 6000 chars to avoid Windows CLI length limits
+      const batches: string[][] = [];
+      let curBatch: string[] = [];
+      let curLen = 0;
+      for (const a of extraArgs) {
+        if (curBatch.length >= 50 || (curBatch.length > 0 && curLen + a.length + 1 > 6000)) {
+          batches.push(curBatch);
+          curBatch = [];
+          curLen = 0;
+        }
+        curBatch.push(a);
+        curLen += a.length + 1;
+      }
+      if (curBatch.length > 0) batches.push(curBatch);
+
+      const allFiles: string[] = [];
+      let combinedStdout = '';
+      let combinedStderr = '';
+
+      for (const batch of batches) {
+        const batchArgs = [params.mode, input, path.resolve(params.outputPath), ...batch];
+        if (params.aesKey?.trim()) {
+          batchArgs.push('--aes', params.aesKey.trim());
+        }
+        const bRes = await runCli(exePath, batchArgs, path.dirname(input));
+        combinedStdout += bRes.stdout + '\n';
+        combinedStderr += bRes.stderr + '\n';
+        if (!bRes.ok) {
+          return { ok: false, stdout: combinedStdout, stderr: combinedStderr, error: bRes.error };
+        }
+        try {
+          const parsed = JSON.parse(bRes.stdout.trim()) as { files?: string[] };
+          if (Array.isArray(parsed.files)) {
+            allFiles.push(...parsed.files);
+          }
+        } catch {
+          // ignore parsing error if output had non-json logs
+        }
+      }
+
+      return {
+        ok: true,
+        stdout: JSON.stringify({ ok: true, files: allFiles, total: allFiles.length }),
+        stderr: combinedStderr,
+      };
+    }
     case 'rebuild-font':
       if (!params.extraJsonPath || !params.outputPath) {
         return { ok: false, stdout: '', stderr: '', error: 'Missing replacement font path or output path.' };

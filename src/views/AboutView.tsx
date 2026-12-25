@@ -328,18 +328,36 @@ export function AboutView({
 
           <div className="flex flex-wrap items-center gap-2">
             {stage === 'error' && (
-              <Button
-                variant="secondary"
-                size="xs"
-                leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
-                onClick={() => onOpenReleasePage?.(latestRelease?.releaseUrl || QARTUGAME_RELEASES_HTML_URL)}
-              >
-                {isKa ? 'GitHub-ზე შემოწმება' : 'Open Releases'}
-              </Button>
+              <>
+                {availableRelease && updaterState?.supportsAutoInstall && (
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                    onClick={onDownloadUpdate}
+                  >
+                    {isKa ? 'თავიდან ჩამოტვირთვა' : 'Retry Download'}
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                  onClick={() => onOpenReleasePage?.(latestRelease?.releaseUrl || QARTUGAME_RELEASES_HTML_URL)}
+                >
+                  {isKa ? 'GitHub-ზე შემოწმება' : 'Open Releases'}
+                </Button>
+              </>
             )}
             {stage === 'available' && updaterState?.supportsAutoInstall && (
               <>
-                <Button variant="primary" size="xs" leftIcon={<Download className="h-3.5 w-3.5" />} onClick={onDownloadUpdate}>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  leftIcon={<Download className="h-3.5 w-3.5" />}
+                  disabled={Boolean(updaterState?.checkInProgress)}
+                  onClick={onDownloadUpdate}
+                >
                   {isKa ? 'განახლების ჩამოტვირთვა' : 'Download Update'}
                 </Button>
                 <Button variant="secondary" size="xs" onClick={onDeferUpdate}>

@@ -1059,18 +1059,20 @@ export function SettingsView({
                   <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-4 py-3 text-xs text-[var(--qg-text-secondary)] sm:col-span-2">
                     <input
                       type="checkbox"
-                      checked={settings.minimizeToTray !== false}
-                      onChange={(e) => onUpdateSettings({ minimizeToTray: e.target.checked })}
+                      checked={(settings.closeToTray ?? settings.minimizeToTray) !== false}
+                      onChange={(e) =>
+                        onUpdateSettings({ closeToTray: e.target.checked, minimizeToTray: e.target.checked })
+                      }
                       className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--qg-accent)]"
                     />
                     <span className="space-y-0.5">
                       <span className="block font-medium text-[var(--qg-text)]">
-                        {isKa ? 'სისტემურ თრეიში ჩაკეცვა' : 'Minimize to System Tray'}
+                        {isKa ? 'დახურვისას სისტემურ თრეიში დამალვა' : 'Close to System Tray'}
                       </span>
                       <span className="block text-[11px] text-[var(--qg-text-muted)]">
                         {isKa
-                          ? 'ჩართვისას ჩაკეცვისა და X ღილაკით დახურვის დროს QartuGame დაიმალება Windows System Tray-ში და გააგრძელებს ფონურ მუშაობას. სრულად გამოსვლა ხდება თრეის მენიუდან („გასვლა“).'
-                          : 'When enabled, minimizing or clicking the close (X) button hides QartuGame to the Windows System Tray so background tasks keep running. Use Exit in the tray menu to quit fully.'}
+                          ? 'ჩართვისას X ღილაკით დახურვისას QartuGame დაიმალება Windows System Tray-ში და გააგრძელებს ფონურ მუშაობას (ჩაკეცვა ჩვეულებრივ ტოვებს ფანჯარას Taskbar-ში). სრულად გამოსვლა ხდება თრეის მენიუდან („გასვლა“).'
+                          : 'When enabled, clicking the close (X) button hides QartuGame to the Windows System Tray so background tasks keep running (Minimize keeps the window in the Taskbar normally). Use Exit in the tray menu to quit fully.'}
                       </span>
                     </span>
                   </label>

@@ -103,10 +103,12 @@ function classifyReferenceCategory(refPath: string): FontReferenceCategory {
   return 'unknown';
 }
 
-export function getUserFontsStorageDir(dataDir: string, projectId: string): string {
+export const GLOBAL_USER_FONTS_PROJECT_ID = 'global';
+
+export function getUserFontsStorageDir(dataDir: string, projectId: string = GLOBAL_USER_FONTS_PROJECT_ID): string {
   const root = path.resolve(dataDir, 'user-fonts');
   fs.mkdirSync(root, { recursive: true });
-  const projDir = assertPathInside(root, path.join(root, sanitizeFileBase(projectId || 'global')));
+  const projDir = assertPathInside(root, path.join(root, sanitizeFileBase(projectId || GLOBAL_USER_FONTS_PROJECT_ID)));
   fs.mkdirSync(projDir, { recursive: true });
   return projDir;
 }
@@ -121,7 +123,7 @@ export function getExtractedFontCacheDir(dataDir: string, projectId: string): st
 
 export function importUserFontBuffers(params: {
   dataDir: string;
-  projectId: string;
+  projectId?: string;
   files: Array<{ fileName: string; bytes: Buffer | Uint8Array }>;
   projectTexts?: string[];
   db: QartuDatabase;
@@ -130,8 +132,8 @@ export function importUserFontBuffers(params: {
   skippedDuplicates: string[];
   rejected: Array<{ fileName: string; reason: string }>;
 } {
-  const targetDir = getUserFontsStorageDir(params.dataDir, params.projectId);
-  const existing = params.db.getUserFonts(params.projectId);
+  const globalDir = getUserFontsStorageDir(params.dataDir, GLOBAL_USER_FONTS_PROJECT_ID);
+  const existing = params.db.getUserFonts();
   const existingHashes = new Set(existing.map((f) => f.sha256.toLowerCase()));
 
   const imported: UserFontItem[] = [];
@@ -174,7 +176,7 @@ export function importUserFontBuffers(params: {
 
     const safeBase = sanitizeFileBase(path.basename(item.fileName, ext));
     const storedName = `${safeBase}_${hash.slice(0, 8)}${ext}`;
-    const storedPath = assertPathInside(targetDir, path.join(targetDir, storedName));
+    const storedPath = assertPathInside(globalDir, path.join(globalDir, storedName));
     fs.writeFileSync(storedPath, buf);
 
     const fontId = `ufont_${hash.slice(0, 12)}_${Date.now().toString(36)}`;
@@ -187,7 +189,7 @@ export function importUserFontBuffers(params: {
 
     const record: UserFontItem = {
       id: fontId,
-      projectId: params.projectId,
+      projectId: GLOBAL_USER_FONTS_PROJECT_ID,
       name: displayName,
       fileName: path.basename(item.fileName),
       storedPath,
@@ -209,7 +211,7 @@ export function importUserFontBuffers(params: {
 
 export function importUserFontFilesFromDisk(params: {
   dataDir: string;
-  projectId: string;
+  projectId?: string;
   filePaths: string[];
   projectTexts?: string[];
   db: QartuDatabase;
@@ -253,38 +255,324 @@ export function importUserFontFilesFromDisk(params: {
   };
 }
 
+export function getGlobalFontUsage(params: {
+  db: QartuDatabase;
+}): Record<string, { totalAssignments: number; projects: Array<{ projectId: string; projectName: string; count: number }> }> {
+  const usage: Record<
+    string,
+    { totalAssignments: number; projects: Array<{ projectId: string; projectName: string; count: number }> }
+  > = {};
+
+  for (const project of params.db.getProjects()) {
+    const projectFonts = params.db.getFonts(project.id);
+    const assignMap = params.db.getFontAssignments(project.id);
+    const perFontCount = new Map<string, number>();
+    const countedGameFontIds = new Set<string>();
+
+    for (const gf of projectFonts) {
+      countedGameFontIds.add(gf.id);
+      const repId = gf.replacementFontId || assignMap[gf.id];
+      if (!repId) continue;
+      perFontCount.set(repId, (perFontCount.get(repId) ?? 0) + 1);
+    }
+
+    for (const [gfId, repId] of Object.entries(assignMap)) {
+      if (countedGameFontIds.has(gfId) || !repId) continue;
+      perFontCount.set(repId, (perFontCount.get(repId) ?? 0) + 1);
+    }
+
+    for (const [userFontId, count] of perFontCount.entries()) {
+      if (!usage[userFontId]) {
+        usage[userFontId] = { totalAssignments: 0, projects: [] };
+      }
+      usage[userFontId].totalAssignments += count;
+      usage[userFontId].projects.push({
+        projectId: project.id,
+        projectName: project.name,
+        count,
+      });
+    }
+  }
+
+  return usage;
+}
+
+export function migrateProjectUserFontsToGlobal(params: {
+  dataDir: string;
+  db: QartuDatabase;
+}): {
+  migratedCount: number;
+  deduplicatedCount: number;
+  remappedAssignments: number;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const allRows = params.db.getUserFonts();
+  const userFontsRoot = path.resolve(params.dataDir, 'user-fonts');
+  const globalDir = getUserFontsStorageDir(params.dataDir, GLOBAL_USER_FONTS_PROJECT_ID);
+
+  let legacySubdirs: fs.Dirent[] = [];
+  try {
+    if (fs.existsSync(userFontsRoot)) {
+      legacySubdirs = fs
+        .readdirSync(userFontsRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name !== GLOBAL_USER_FONTS_PROJECT_ID);
+    }
+  } catch {
+    legacySubdirs = [];
+  }
+
+  const rowsNeedingMigration = allRows.filter((row) => {
+    if (row.projectId !== GLOBAL_USER_FONTS_PROJECT_ID) return true;
+    if (!row.storedPath) return false;
+    const resolved = path.resolve(row.storedPath);
+    return !resolved.startsWith(globalDir + path.sep);
+  });
+
+  if (rowsNeedingMigration.length === 0 && legacySubdirs.length === 0) {
+    return { migratedCount: 0, deduplicatedCount: 0, remappedAssignments: 0, warnings };
+  }
+
+  try {
+    params.db.createDatabaseBackup();
+  } catch (err) {
+    warnings.push(
+      `Pre-migration DB backup failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const globalBySha = new Map<string, UserFontItem>();
+  for (const row of allRows) {
+    if (row.projectId !== GLOBAL_USER_FONTS_PROJECT_ID) continue;
+    const resolved = row.storedPath ? path.resolve(row.storedPath) : '';
+    if (!resolved || !resolved.startsWith(globalDir + path.sep) || !fs.existsSync(resolved)) {
+      continue;
+    }
+    const sha = (row.sha256 || sha256Hex(fs.readFileSync(resolved))).toLowerCase();
+    if (!globalBySha.has(sha)) {
+      globalBySha.set(sha, row);
+    }
+  }
+
+  const idRemap = new Map<string, string>();
+  let migratedCount = 0;
+  let deduplicatedCount = 0;
+
+  for (const item of rowsNeedingMigration) {
+    const srcPath = item.storedPath ? path.resolve(item.storedPath) : '';
+    const hasSrcFile = Boolean(srcPath && fs.existsSync(srcPath) && fs.statSync(srcPath).isFile());
+
+    if (!hasSrcFile) {
+      const sha = item.sha256?.toLowerCase();
+      const existingGlobal = sha ? globalBySha.get(sha) : undefined;
+      if (existingGlobal) {
+        idRemap.set(item.id, existingGlobal.id);
+        params.db.deleteUserFont(item.id);
+        deduplicatedCount += 1;
+      } else {
+        params.db.saveUserFont({
+          ...item,
+          projectId: GLOBAL_USER_FONTS_PROJECT_ID,
+        });
+        migratedCount += 1;
+        warnings.push(`Migrated global metadata for "${item.name}" without source binary on disk.`);
+      }
+      continue;
+    }
+
+    const srcBytes = fs.readFileSync(srcPath);
+    const actualSha = sha256Hex(srcBytes).toLowerCase();
+    const existingGlobal = globalBySha.get(actualSha);
+
+    if (existingGlobal && existingGlobal.id !== item.id && existingGlobal.storedPath && fs.existsSync(existingGlobal.storedPath)) {
+      const canonicalSha = sha256Hex(fs.readFileSync(existingGlobal.storedPath)).toLowerCase();
+      if (canonicalSha === actualSha) {
+        idRemap.set(item.id, existingGlobal.id);
+        params.db.deleteUserFont(item.id);
+        try {
+          const safeSrc = assertPathInside(userFontsRoot, srcPath);
+          if (safeSrc !== path.resolve(existingGlobal.storedPath) && fs.existsSync(safeSrc)) {
+            fs.unlinkSync(safeSrc);
+          }
+        } catch {
+          // Leave external files untouched
+        }
+        deduplicatedCount += 1;
+        continue;
+      }
+    }
+
+    const ext = path.extname(item.fileName || srcPath).toLowerCase() === '.otf' ? '.otf' : '.ttf';
+    const safeBase = sanitizeFileBase(path.basename(item.fileName || srcPath, ext));
+    const destName = `${safeBase}_${actualSha.slice(0, 8)}${ext}`;
+    const destPath = assertPathInside(globalDir, path.join(globalDir, destName));
+
+    if (path.resolve(srcPath) !== destPath) {
+      const tmpDest = `${destPath}.tmp`;
+      fs.writeFileSync(tmpDest, srcBytes);
+      fs.renameSync(tmpDest, destPath);
+    }
+
+    const writtenSha = sha256Hex(fs.readFileSync(destPath)).toLowerCase();
+    if (writtenSha !== actualSha) {
+      warnings.push(`SHA-256 verification failed while migrating "${item.name}"; kept original file.`);
+      continue;
+    }
+
+    const migratedRecord: UserFontItem = {
+      ...item,
+      projectId: GLOBAL_USER_FONTS_PROJECT_ID,
+      storedPath: destPath,
+      sha256: actualSha,
+      sizeBytes: srcBytes.byteLength,
+    };
+    params.db.saveUserFont(migratedRecord);
+    if (!globalBySha.has(actualSha)) {
+      globalBySha.set(actualSha, migratedRecord);
+    }
+    migratedCount += 1;
+
+    try {
+      const safeSrc = assertPathInside(userFontsRoot, srcPath);
+      if (safeSrc !== destPath && fs.existsSync(safeSrc)) {
+        fs.unlinkSync(safeSrc);
+      }
+    } catch {
+      // Never touch files outside user-fonts root
+    }
+  }
+
+  // Import/deduplicate any orphaned .ttf/.otf binaries left inside legacy project subdirectories
+  for (const subdir of legacySubdirs) {
+    const dirPath = path.join(userFontsRoot, subdir.name);
+    let entries: string[] = [];
+    try {
+      entries = fs.readdirSync(dirPath);
+    } catch {
+      continue;
+    }
+    for (const fileName of entries) {
+      const fullPath = path.join(dirPath, fileName);
+      const ext = path.extname(fileName).toLowerCase();
+      if (ext !== '.ttf' && ext !== '.otf') continue;
+      try {
+        if (!fs.statSync(fullPath).isFile()) continue;
+        const buf = fs.readFileSync(fullPath);
+        const sha = sha256Hex(buf).toLowerCase();
+        if (globalBySha.has(sha)) {
+          fs.unlinkSync(fullPath);
+          deduplicatedCount += 1;
+          continue;
+        }
+        const imported = importUserFontBuffers({
+          dataDir: params.dataDir,
+          files: [{ fileName, bytes: buf }],
+          db: params.db,
+        });
+        if (imported.imported[0]) {
+          globalBySha.set(sha, imported.imported[0]);
+          fs.unlinkSync(fullPath);
+          migratedCount += 1;
+        } else if (imported.skippedDuplicates.length > 0) {
+          fs.unlinkSync(fullPath);
+          deduplicatedCount += 1;
+        }
+      } catch {
+        // Skip unreadable files
+      }
+    }
+    try {
+      if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) {
+        fs.rmdirSync(dirPath);
+      }
+    } catch {
+      // Ignore cleanup errors on non-empty directories
+    }
+  }
+
+  let remappedAssignments = 0;
+  if (idRemap.size > 0) {
+    for (const project of params.db.getProjects()) {
+      const projectFonts = params.db.getFonts(project.id);
+      let projectFontsChanged = false;
+      const updatedFonts = projectFonts.map((gf) => {
+        const mapped = gf.replacementFontId ? idRemap.get(gf.replacementFontId) : undefined;
+        if (!mapped || mapped === gf.replacementFontId) return gf;
+        projectFontsChanged = true;
+        remappedAssignments += 1;
+        params.db.setFontAssignment(project.id, gf.id, mapped);
+        return { ...gf, replacementFontId: mapped };
+      });
+      if (projectFontsChanged) {
+        params.db.saveFonts(project.id, updatedFonts);
+      }
+
+      const assignMap = params.db.getFontAssignments(project.id);
+      for (const [gfId, repId] of Object.entries(assignMap)) {
+        const mapped = idRemap.get(repId);
+        if (mapped && mapped !== repId) {
+          params.db.setFontAssignment(project.id, gfId, mapped);
+          remappedAssignments += 1;
+        }
+      }
+    }
+  }
+
+  return { migratedCount, deduplicatedCount, remappedAssignments, warnings };
+}
+
 export function deleteUserFontSafely(params: {
   dataDir: string;
-  projectId: string;
+  projectId?: string;
   fontId: string;
   db: QartuDatabase;
 }): { deleted: boolean; clearedAssignments: number } {
-  const list = params.db.getUserFonts(params.projectId);
+  const list = params.db.getUserFonts();
   const target = list.find((u) => u.id === params.fontId);
   if (!target) return { deleted: false, clearedAssignments: 0 };
 
-  // Clear any assignments referencing this font
-  const fonts = params.db.getFonts(params.projectId);
   let clearedAssignments = 0;
-  const updatedFonts = fonts.map((f) => {
-    if (f.replacementFontId !== params.fontId) return f;
-    clearedAssignments += 1;
-    params.db.setFontAssignment(params.projectId, f.id, null);
-    const next: GameFontAsset = {
-      ...f,
-      replacementFontId: undefined,
-      rebuildValidated: false,
-      rebuiltOutputPath: undefined,
-    };
-    const wf = computeFontWorkflowStatus(next, undefined);
-    return {
-      ...next,
-      status: wf === 'unsupported_structure' ? ('unsupported' as const) : ('needs_replacement' as const),
-      workflowStatus: wf,
-    };
-  });
-  if (clearedAssignments > 0) {
-    params.db.saveFonts(params.projectId, updatedFonts);
+  const projectIdsToScan = new Set<string>(params.db.getProjects().map((p) => p.id));
+  if (params.projectId && params.projectId !== GLOBAL_USER_FONTS_PROJECT_ID) {
+    projectIdsToScan.add(params.projectId);
+  }
+
+  for (const pid of projectIdsToScan) {
+    const fonts = params.db.getFonts(pid);
+    const clearedIdsInProject = new Set<string>();
+    let changed = false;
+    const updatedFonts = fonts.map((f) => {
+      if (f.replacementFontId !== params.fontId) return f;
+      changed = true;
+      clearedAssignments += 1;
+      clearedIdsInProject.add(f.id);
+      params.db.setFontAssignment(pid, f.id, null);
+      const next: GameFontAsset = {
+        ...f,
+        replacementFontId: undefined,
+        rebuildValidated: false,
+        rebuiltOutputPath: undefined,
+      };
+      const wf = computeFontWorkflowStatus(next, undefined);
+      return {
+        ...next,
+        status: wf === 'unsupported_structure' ? ('unsupported' as const) : ('needs_replacement' as const),
+        workflowStatus: wf,
+      };
+    });
+    if (changed) {
+      params.db.saveFonts(pid, updatedFonts);
+    }
+
+    const assignMap = params.db.getFontAssignments(pid);
+    for (const [gfId, repId] of Object.entries(assignMap)) {
+      if (repId === params.fontId) {
+        params.db.setFontAssignment(pid, gfId, null);
+        if (!clearedIdsInProject.has(gfId)) {
+          clearedAssignments += 1;
+        }
+      }
+    }
   }
 
   // Delete managed copy only if inside dataDir/user-fonts (never touch user original outside app storage)

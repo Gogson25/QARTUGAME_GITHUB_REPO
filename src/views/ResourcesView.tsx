@@ -47,6 +47,7 @@ interface ResourcesViewProps {
   onRenameUserFont: (fontId: string, newName: string) => Promise<void> | void;
   onUpdateUserFontLicense?: (fontId: string, license: string, redistributable: boolean) => Promise<void> | void;
   onDeleteUserFont: (fontId: string) => Promise<void> | void;
+  globalFontUsage?: Record<string, { totalAssignments: number; projects: Array<{ projectId: string; projectName: string; count: number }> }>;
   onUpdateAudio: (id: string, patch: Partial<AudioAsset>) => void;
   onReplaceSubtitles: (next: SubtitleCue[]) => void;
 }
@@ -124,6 +125,7 @@ export function ResourcesView(props: ResourcesViewProps) {
             project={activeProject}
             fonts={fonts}
             userFonts={props.userFonts}
+            globalFontUsage={props.globalFontUsage}
             entries={entries}
             onSaveFontAssignments={props.onSaveFontAssignments}
             onScanGameFonts={props.onScanGameFonts}

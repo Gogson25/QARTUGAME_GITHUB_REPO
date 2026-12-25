@@ -1812,6 +1812,7 @@ export interface AppSettings {
   tmSettings?: TmSettings;
   theme?: ThemeSettings;
   updateSettings?: UpdateSettings;
+  closeToTray?: boolean;
   minimizeToTray?: boolean;
 }
 
@@ -2069,7 +2070,8 @@ export interface ElectronQartuAPI {
   dbSaveTmUsageEvent?: (event: TmUsageEvent) => Promise<boolean>;
   dbGetFonts: (projectId: string) => Promise<GameFontAsset[]>;
   dbSaveFonts: (projectId: string, fonts: GameFontAsset[]) => Promise<boolean>;
-  fontsGetUserLibrary?: (projectId: string) => Promise<UserFontItem[]>;
+  fontsGetUserLibrary?: (projectId?: string) => Promise<UserFontItem[]>;
+  fontsGetGlobalUsage?: () => Promise<Record<string, { totalAssignments: number; projects: Array<{ projectId: string; projectName: string; count: number }> }>>;
   fontsImportUserFiles?: (params: {
     projectId: string;
     filePaths?: string[];
