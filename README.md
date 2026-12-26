@@ -1,7 +1,7 @@
 # QartuGame
 
-**Created by Gogson25 — გოგა ოთარაშვილის მიერ**  
-**Founder & Developer: Gogson25 (გოგა ოთარაშვილი)**
+**Created by Gogson25 მიერ**  
+**Founder & Developer: Gogson25 **
 
 **QartuGame** is a free, local-first Windows desktop localization studio for translating Unreal Engine 4 and Unreal Engine 5 PC games into **Georgian (`ქართული`)**.
 
