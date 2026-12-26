@@ -1702,11 +1702,19 @@ function registerIpcHandlers() {
   ipcMain.handle('fonts:readPreviewBytes', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return null;
     const p = params as { storedPath?: string; projectId?: string };
-    if (typeof p.storedPath !== 'string') return null;
+    if (typeof p.storedPath !== 'string' || !p.storedPath.trim()) return null;
+    const projectId = typeof p.projectId === 'string' && p.projectId.trim() ? p.projectId : undefined;
+    const project = projectId ? db.getProjects().find((pr) => pr.id === projectId) ?? null : null;
+    const projectFonts = projectId ? db.getFonts(projectId) : [];
+    const allowedExtraPaths = projectFonts
+      .map((f) => f.extractedPreviewPath)
+      .filter((ep): ep is string => typeof ep === 'string' && ep.length > 0);
     return readSafeFontPreviewBytes({
       dataDir,
       storedPath: p.storedPath,
-      projectId: p.projectId,
+      projectId,
+      allowedExtraPaths,
+      gameDir: project?.gameDir,
     });
   });
   ipcMain.handle('db:getAudioAssets', async (_event, projectId: unknown) =>

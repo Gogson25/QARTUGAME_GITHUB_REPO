@@ -10,6 +10,7 @@ import {
   buildPortableReplacementScript,
   confirmPortableUpdateStartup,
   detectAppEdition,
+  extractElectronAutoUpdater,
   QartuUpdaterService,
 } from '../electron/services/updaterService.js';
 import type { UpdaterState } from '../src/shared/types.js';
@@ -934,3 +935,40 @@ test('executeDownloadUpdateAction and executeInstallAndRestartAction emit error 
   assert.equal(state.error, 'NSIS elevation cancelled');
   assert.equal(state.errorCode, 'INSTALL_FAILED');
 });
+
+test('extractElectronAutoUpdater resolves autoUpdater from both ESM named and Node CJS default interop exports', () => {
+  const fakeUpdater = {
+    autoDownload: false,
+    autoInstallOnAppQuit: false,
+    allowDowngrade: false,
+    allowPrerelease: false,
+    setFeedURL: () => {},
+    on: () => {},
+    checkForUpdates: async () => null,
+    downloadUpdate: async () => [],
+    quitAndInstall: () => {},
+  };
+
+  // ESM named export
+  assert.equal(extractElectronAutoUpdater({ autoUpdater: fakeUpdater }), fakeUpdater);
+  // Node ESM interop shape for electron-updater ("type": "module" + CJS Object.defineProperty getter)
+  assert.equal(extractElectronAutoUpdater({ default: { autoUpdater: fakeUpdater } }), fakeUpdater);
+  // Lazy getter on default (matches electron-updater/out/main.js exactly)
+  let getterHits = 0;
+  const cjsDefaultWithGetter = {
+    default: Object.defineProperty({}, 'autoUpdater', {
+      enumerable: true,
+      get() {
+        getterHits += 1;
+        return fakeUpdater;
+      },
+    }),
+  };
+  assert.equal(extractElectronAutoUpdater(cjsDefaultWithGetter), fakeUpdater);
+  assert.equal(getterHits, 1);
+
+  assert.equal(extractElectronAutoUpdater(null), null);
+  assert.equal(extractElectronAutoUpdater({}), null);
+  assert.equal(extractElectronAutoUpdater({ default: {} }), null);
+});
+

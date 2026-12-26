@@ -17,7 +17,7 @@ import type {
 } from '../../src/shared/types.js';
 import { extractArchive, listArchiveEntries } from './archiveService.js';
 import { extractAssetsFromDisk } from './assetExtractor.js';
-import { findSfntOffsetNode, inspectDiscoveredFontDtoToAsset } from './fontService.js';
+import { extractSfntSliceNode, inspectDiscoveredFontDtoToAsset, makeFontAssetId } from './fontService.js';
 import { inspectGameDirectory } from './gameDetector.js';
 import { extractStringsWithUeHelper, runUeHelper } from './locToolService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
@@ -33,10 +33,16 @@ import {
 import type { ResourceFingerprint } from '../../src/shared/types.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
-  /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|\/5_ui\/|\/2_gameplay\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
+  /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
 
 const DIALOGUE_TABLE_RE =
-  /(datatable|stringtable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|dt_|st_|\/2_gameplay\/)/i;
+  /(datatable|stringtable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|dt_|st_)/i;
+
+const FONT_COMPANION_ASSET_RE =
+  /(\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle)/i;
+
+const ADVANCED_UI_FOLDER_RE = /(\/5_ui\/|\/ui\/|_ui\/|\/2_gameplay\/)/i;
+const SKIP_HEAVY_NON_TEXT_UASSET_RE = /(?:^|\/)(?:t_|m_|mi_|sm_|sk_|a_|am_|s_|sfx_|cue_|vfx_|ns_|p_|ps_)/i;
 
 export interface ArchiveTargetSelectionResult {
   selected: string[];
@@ -54,6 +60,7 @@ export function selectArchiveLocalizationTargetsDetailed(
   profile: ExtractionProfile = 'localization_and_fonts',
 ): ArchiveTargetSelectionResult {
   const prioritized: Array<{ path: string; score: number }> = [];
+  const ufontBases = new Set<string>();
   const matchedUassetBases = new Set<string>();
 
   if (profile !== 'localization_only') {
@@ -61,8 +68,18 @@ export function selectArchiveLocalizationTargetsDetailed(
       const cleanPath = entry.path.replace(/\\/g, '/');
       const lower = cleanPath.toLowerCase();
       const ext = entry.extension.toLowerCase();
-      if (ext === '.uasset' && (LOCALIZATION_ASSET_NAME_RE.test(lower) || lower.includes('/5_ui/') || lower.includes('/ui/') || lower.includes('_ui/'))) {
-        matchedUassetBases.add(lower.slice(0, -7));
+      if (ext === '.ufont') {
+        ufontBases.add(lower.slice(0, -6));
+      } else if (ext === '.uasset') {
+        const base = lower.slice(0, -7);
+        const matchesLocOrFont = LOCALIZATION_ASSET_NAME_RE.test(lower);
+        const matchesAdvancedFolder =
+          profile === 'full_advanced' &&
+          ADVANCED_UI_FOLDER_RE.test(lower) &&
+          !SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower);
+        if (matchesLocOrFont || matchesAdvancedFolder) {
+          matchedUassetBases.add(base);
+        }
       }
     }
   }
@@ -100,12 +117,22 @@ export function selectArchiveLocalizationTargetsDetailed(
       }
       if (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') {
         const baseNoExt = lower.slice(0, lower.length - ext.length);
-        const matchesLocOrFont = LOCALIZATION_ASSET_NAME_RE.test(lower) || matchedUassetBases.has(baseNoExt);
+        const isFontCompanion = ufontBases.has(baseNoExt);
+        if (ext === '.ubulk' || ext === '.uptnl') {
+          if (isFontCompanion || FONT_COMPANION_ASSET_RE.test(lower)) {
+            prioritized.push({ path: cleanPath, score: isFontCompanion ? 92 : 70 });
+          }
+          continue;
+        }
+        const matchesLocOrFont =
+          isFontCompanion ||
+          LOCALIZATION_ASSET_NAME_RE.test(lower) ||
+          matchedUassetBases.has(baseNoExt);
         if (matchesLocOrFont) {
           const isDialogueOrTable = DIALOGUE_TABLE_RE.test(lower);
           prioritized.push({
             path: cleanPath,
-            score: isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 60,
+            score: isFontCompanion ? 92 : isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 60,
           });
         }
       }
@@ -250,7 +277,12 @@ export async function autoAnalyzeAndExtractGame(params: {
   });
   warnings.push(...looseExtract.warnings);
   allEntriesRaw.push(...looseExtract.entries);
-  fonts.push(...looseExtract.fonts);
+  fonts.push(
+    ...looseExtract.fonts.map((f) => ({
+      ...f,
+      id: makeFontAssetId(params.projectId, f.internalPath),
+    })),
+  );
   subtitles.push(...looseExtract.subtitles);
   resourceReports.push(...looseExtract.resourceReports);
 
@@ -441,7 +473,12 @@ export async function autoAnalyzeAndExtractGame(params: {
         targetLanguage: targetLang,
       });
       allEntriesRaw.push(...parsedArch.entries);
-      fonts.push(...parsedArch.fonts);
+      fonts.push(
+        ...parsedArch.fonts.map((f) => ({
+          ...f,
+          id: makeFontAssetId(params.projectId, f.internalPath),
+        })),
+      );
       subtitles.push(...parsedArch.subtitles);
       warnings.push(...parsedArch.warnings);
       resourceReports.push(...parsedArch.resourceReports);
@@ -452,27 +489,30 @@ export async function autoAnalyzeAndExtractGame(params: {
       for (const urel of ufontRels) {
         const absUfont = path.join(archOutDir, urel);
         const outTtf = path.join(archOutDir, urel.replace(/\.ufont$/i, '.extracted.ttf'));
-        const fontRes = await runUeHelper({
-          toolsDir: params.toolsDir,
-          mode: 'extract-font',
-          inputPath: absUfont,
-          outputPath: outTtf,
-        });
-        let previewExtracted = fontRes.ok && fs.existsSync(outTtf);
+        let previewExtracted = false;
         let fallbackNote: string | undefined;
+        let fontResError: string | undefined;
+
+        try {
+          const rawUfont = fs.readFileSync(absUfont);
+          const sfntSlice = extractSfntSliceNode(rawUfont);
+          if (sfntSlice) {
+            fs.writeFileSync(outTtf, sfntSlice);
+            previewExtracted = true;
+          }
+        } catch {
+          // Fall back to QartuUeHelper extract-font below
+        }
 
         if (!previewExtracted) {
-          try {
-            const rawUfont = fs.readFileSync(absUfont);
-            const sfntOffset = findSfntOffsetNode(rawUfont);
-            if (sfntOffset >= 0) {
-              fs.writeFileSync(outTtf, rawUfont.subarray(sfntOffset));
-              previewExtracted = true;
-              fallbackNote = 'Extracted SFNT preview directly from .ufont container (Node fallback).';
-            }
-          } catch {
-            // keep previewExtracted false and still register as replaceable .ufont container
-          }
+          const fontRes = await runUeHelper({
+            toolsDir: params.toolsDir,
+            mode: 'extract-font',
+            inputPath: absUfont,
+            outputPath: outTtf,
+          });
+          previewExtracted = fontRes.ok && fs.existsSync(outTtf);
+          fontResError = fontRes.error;
         }
 
         if (previewExtracted) {
@@ -483,15 +523,17 @@ export async function autoAnalyzeAndExtractGame(params: {
             { archivePath: arch.relativePath, targetLanguage: targetLang },
           );
           for (const pf of parsedFont.fonts) {
+            const normUrel = urel.replace(/\\/g, '/').replace(/^\/+/, '');
             fonts.push({
               ...pf,
-              name: path.basename(urel),
-              assetName: path.basename(urel, path.extname(urel)),
-              internalPath: urel,
+              id: makeFontAssetId(params.projectId, normUrel),
+              name: path.basename(normUrel),
+              assetName: path.basename(normUrel, path.extname(normUrel)),
+              internalPath: normUrel,
               format: 'ufont',
               unrealClass: 'FontFace',
               storageKind: 'ufont_container',
-              assetCategory: urel.toLowerCase().startsWith('engine/') || urel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
+              assetCategory: normUrel.toLowerCase().startsWith('engine/') || normUrel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
               archivePath: arch.relativePath,
               extractedPreviewPath: outTtf,
               extractionState: 'complete',
@@ -507,16 +549,17 @@ export async function autoAnalyzeAndExtractGame(params: {
           } catch {
             uSize = 0;
           }
+          const normUrel = urel.replace(/\\/g, '/').replace(/^\/+/, '');
           fonts.push({
-            id: `${params.projectId}_ufnt_${fonts.length + 1}`,
+            id: makeFontAssetId(params.projectId, normUrel),
             projectId: params.projectId,
-            name: path.basename(urel),
-            assetName: path.basename(urel, path.extname(urel)),
-            internalPath: urel,
+            name: path.basename(normUrel),
+            assetName: path.basename(normUrel, path.extname(normUrel)),
+            internalPath: normUrel,
             format: 'ufont',
             unrealClass: 'FontFace',
             storageKind: 'ufont_container',
-            assetCategory: urel.toLowerCase().startsWith('engine/') || urel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
+            assetCategory: normUrel.toLowerCase().startsWith('engine/') || normUrel.toLowerCase().includes('/engine/') ? 'engine' : 'game',
             archivePath: arch.relativePath,
             sizeBytes: uSize,
             usedInGame: true,
@@ -526,20 +569,22 @@ export async function autoAnalyzeAndExtractGame(params: {
             status: 'needs_replacement',
             extractionState: 'partial',
             compatibilityStatus: 'manual_inspection',
-            adapterNote: fontRes.error || 'Embedded SFNT preview could not be parsed automatically, but the .ufont container can still be replaced directly during build.',
+            adapterNote: fontResError || 'Embedded SFNT preview could not be parsed automatically, but the .ufont container can still be replaced directly during build.',
           });
         }
       }
     }
     // Extract structured DataTable / StringTable strings (e.g. DT_AudioLines subtitles & dialogue tables)
     if (profile !== 'localization_only') {
-      const ueJson = path.join(archOutDir, '_qartu_uasset_strings.json');
-      const ueRes = await extractStringsWithUeHelper({
-        toolsDir: params.toolsDir,
-        inputPath: archOutDir,
-        outputJsonPath: ueJson,
-        includeNormalExports: profile === 'full_advanced',
-      });
+      const extractedUassets = collectFilesRecursively(archOutDir, new Set(['.uasset']));
+      if (extractedUassets.length > 0) {
+        const ueJson = path.join(archOutDir, '_qartu_uasset_strings.json');
+        const ueRes = await extractStringsWithUeHelper({
+          toolsDir: params.toolsDir,
+          inputPath: archOutDir,
+          outputJsonPath: ueJson,
+          includeNormalExports: profile === 'full_advanced',
+        });
       if (ueRes.ok && ueRes.entries.length > 0) {
         ueHelperUsed = true;
         rawCandidatesCount += ueRes.entries.length;
@@ -608,6 +653,7 @@ export async function autoAnalyzeAndExtractGame(params: {
           });
         }
       }
+      }
     }
   }
 
@@ -616,21 +662,49 @@ export async function autoAnalyzeAndExtractGame(params: {
     const fontScanCache = path.join(projectExtractRoot, '_font_scan_cache');
     fs.mkdirSync(fontScanCache, { recursive: true });
     const archiveFontScanJson = path.join(fontScanCache, 'archive-fonts.json');
-    const seenFontPaths = new Set(fonts.map((f) => f.internalPath.replace(/\\/g, '/').toLowerCase()));
+    const fontIndexByNormPath = new Map<string, number>();
+    for (let idx = 0; idx < fonts.length; idx += 1) {
+      const norm = fonts[idx].internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      if (norm && !fontIndexByNormPath.has(norm)) {
+        fontIndexByNormPath.set(norm, idx);
+      }
+    }
 
     const registerDiscoveredFontDtos = (dtos: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>, archiveLabel?: string) => {
       for (const dto of dtos) {
         const norm = (dto.path || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-        if (!norm || seenFontPaths.has(norm)) continue;
-        seenFontPaths.add(norm);
-        fonts.push(
-          inspectDiscoveredFontDtoToAsset({
-            projectId: params.projectId,
-            dto,
-            archivePath: archiveLabel,
-            scannedAt: new Date().toISOString(),
-          }),
-        );
+        if (!norm) continue;
+        const existingIdx = fontIndexByNormPath.get(norm);
+        const mapped = inspectDiscoveredFontDtoToAsset({
+          projectId: params.projectId,
+          dto,
+          archivePath: archiveLabel,
+          existing: existingIdx !== undefined ? fonts[existingIdx] : undefined,
+          scannedAt: new Date().toISOString(),
+        });
+        if (existingIdx !== undefined) {
+          const prev = fonts[existingIdx];
+          fonts[existingIdx] = {
+            ...prev,
+            id: makeFontAssetId(params.projectId, prev.internalPath),
+            unrealClass: mapped.unrealClass || prev.unrealClass,
+            storageKind: mapped.storageKind || prev.storageKind,
+            companions: Array.from(new Set([...(prev.companions ?? []), ...(mapped.companions ?? [])])),
+            referencedByAssets: Array.from(new Set([...(prev.referencedByAssets ?? []), ...(mapped.referencedByAssets ?? [])])),
+            referencedCategories: Array.from(new Set([...(prev.referencedCategories ?? []), ...(mapped.referencedCategories ?? [])])),
+            compositeSubFaces: mapped.compositeSubFaces?.length ? mapped.compositeSubFaces : prev.compositeSubFaces,
+            extractedPreviewPath: prev.extractedPreviewPath || mapped.extractedPreviewPath,
+            familyName: prev.familyName || mapped.familyName,
+            subfamilyName: prev.subfamilyName || mapped.subfamilyName,
+            inspection: prev.inspection?.valid ? prev.inspection : mapped.inspection,
+            hasGeorgianGlyphs: prev.inspection?.valid ? prev.hasGeorgianGlyphs : mapped.hasGeorgianGlyphs,
+            georgianCoveragePct: prev.inspection?.valid ? prev.georgianCoveragePct : mapped.georgianCoveragePct,
+            sizeBytes: prev.sizeBytes > 0 ? prev.sizeBytes : mapped.sizeBytes,
+          };
+        } else {
+          fontIndexByNormPath.set(norm, fonts.length);
+          fonts.push(mapped);
+        }
       }
     };
 

@@ -190,4 +190,16 @@ const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
 </svg>
 `;
 fs.writeFileSync(svgOutPath, iconSvg, 'utf-8');
-console.log(`Generated ${outPath} (${ico.length} bytes, sizes: ${SIZES.join(', ')}px) and ${svgOutPath}`);
+
+// Also place accessible assets in public directory for direct download/viewing
+const publicDir = path.resolve('public');
+fs.mkdirSync(publicDir, { recursive: true });
+fs.writeFileSync(path.join(publicDir, 'icon.ico'), ico);
+fs.writeFileSync(path.join(publicDir, 'logo.svg'), iconSvg, 'utf-8');
+
+const png256 = encodePng(256, renderIconRgba(256));
+const png512 = encodePng(512, renderIconRgba(512));
+fs.writeFileSync(path.join(publicDir, 'logo-256.png'), png256);
+fs.writeFileSync(path.join(publicDir, 'logo.png'), png512);
+
+console.log(`Generated ${outPath} (${ico.length} bytes, sizes: ${SIZES.join(', ')}px) and public logo assets (PNG, SVG, ICO).`);

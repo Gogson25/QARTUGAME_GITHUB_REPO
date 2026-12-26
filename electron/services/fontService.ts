@@ -5,12 +5,19 @@ import {
   computeFontCompatibility,
   computeFontWorkflowStatus,
   determineProjectRootPrefix,
+  selectStyleMatchedUserFont,
 } from '../../src/shared/localizationDiagnostics.js';
 import {
   diagnoseFontInventory,
   normalizeAssetPackagePath,
   resolveCompositeSubFaces,
 } from '../../src/shared/fontDiagnostics.js';
+import {
+  classifyPakResourceCategory,
+  detectDuplicateFontBinaries,
+  isFiveUiFontPath,
+  SLATE_TO_ENGINE_FONTFACE_MAP,
+} from '../../src/shared/pakParity.js';
 import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
 import type {
   FontBuildManifestEntry,
@@ -81,7 +88,7 @@ export function isFallbackArchiveFontCandidatePath(itemPath: string, hasCompanio
     if (/^(wbp_|bp_|t_|m_|mi_|mat_|tex_|sfx_|img_|bg_|w_|btn_|icon_|ui_widget|widget_)/i.test(base)) {
       return false;
     }
-    return /(^|[/_-])(font|roboto|noto|arial|segoe|sans|serif|mono|typeface|fira|inter|barlow|cinzel|oswald|montserrat|ptsans|lato|ubuntu|bungee|tahoma|verdana|dejavu|subtitle|title|heading|header|dialogue|caption|hud_font|ui_font|mainfont|defaultfont)/i.test(
+    return /(^|[/_-])(font|roboto|noto|arial|segoe|sans|serif|mono|typeface|fira|inter|barlow|cinzel|oswald|montserrat|ptsans|lato|ubuntu|bungee|tahoma|verdana|dejavu|bahnschrift|qahiri|wadik|helvetica|times|ofont|droid|calibri|impact|georgia|trebuchet|palatino|garamond|futura|avenir|source|rubik|nunito|poppins|raleway|open|bpg|sylfaen|alk|acad|subtitle|title|heading|header|dialogue|caption|hud_font|ui_font|mainfont|defaultfont)/i.test(
       base,
     );
   }
@@ -590,28 +597,95 @@ export function deleteUserFontSafely(params: {
   return { deleted: true, clearedAssignments };
 }
 
+function isPathInsideRoot(targetResolved: string, rootResolved: string): boolean {
+  const normTarget = process.platform === 'win32' ? targetResolved.toLowerCase() : targetResolved;
+  const normRoot = process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
+  return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
+}
+
+function hasDirectSfntHeader(buf: Buffer): boolean {
+  if (buf.length < 16) return false;
+  const isTtf = buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00;
+  const isOtf = buf[0] === 0x4f && buf[1] === 0x54 && buf[2] === 0x54 && buf[3] === 0x4f;
+  return isTtf || isOtf;
+}
+
+export function extractSfntSliceNode(raw: Buffer): Buffer | null {
+  const sfntOffset = findSfntOffsetNode(raw);
+  if (sfntOffset < 0 || sfntOffset + 12 > raw.length) return null;
+  const numTables = (raw[sfntOffset + 4] << 8) | raw[sfntOffset + 5];
+  if (numTables < 4 || numTables > 128 || sfntOffset + 12 + numTables * 16 > raw.length) {
+    return null;
+  }
+  let maxEnd = sfntOffset + 12 + numTables * 16;
+  let hasCmap = false;
+  for (let i = 0; i < numTables; i += 1) {
+    const rec = sfntOffset + 12 + i * 16;
+    const tag = raw.subarray(rec, rec + 4).toString('ascii');
+    if (tag === 'cmap') hasCmap = true;
+    const offset = raw.readUInt32BE(rec + 8);
+    const len = raw.readUInt32BE(rec + 12);
+    const tableEnd = sfntOffset + offset + len;
+    if (tableEnd > maxEnd && tableEnd <= raw.length) {
+      maxEnd = tableEnd;
+    }
+  }
+  if (!hasCmap || maxEnd - sfntOffset < 128) return null;
+  return raw.subarray(sfntOffset, maxEnd);
+}
+
 export function readSafeFontPreviewBytes(params: {
   dataDir: string;
   storedPath: string;
   projectId?: string;
+  allowedExtraPaths?: string[];
+  gameDir?: string;
 }): Uint8Array | null {
   if (!params.storedPath) return null;
+  const resolved = path.resolve(params.storedPath);
+  const ext = path.extname(resolved).toLowerCase();
+  const isFontExt = ext === '.ttf' || ext === '.otf' || ext === '.ufont';
+
   const userRoot = path.resolve(params.dataDir, 'user-fonts');
   const cacheRoot = path.resolve(params.dataDir, 'font-cache');
-  const resolved = path.resolve(params.storedPath);
-  const allowed =
-    resolved.startsWith(userRoot + path.sep) ||
-    resolved.startsWith(cacheRoot + path.sep);
+  const workspaceRoot = path.resolve(params.dataDir, 'workspaces');
+
+  let allowed =
+    isPathInsideRoot(resolved, userRoot) ||
+    isPathInsideRoot(resolved, cacheRoot) ||
+    (isFontExt && isPathInsideRoot(resolved, workspaceRoot));
+
+  if (!allowed && isFontExt && params.gameDir) {
+    allowed = isPathInsideRoot(resolved, path.resolve(params.gameDir));
+  }
+
+  if (!allowed && isFontExt && params.allowedExtraPaths?.length) {
+    const normResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    allowed = params.allowedExtraPaths.some((candidate) => {
+      if (!candidate) return false;
+      const normCand = process.platform === 'win32' ? path.resolve(candidate).toLowerCase() : path.resolve(candidate);
+      return normCand === normResolved;
+    });
+  }
+
   if (!allowed || !fs.existsSync(resolved)) return null;
   try {
-    return new Uint8Array(fs.readFileSync(resolved));
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    const raw = fs.readFileSync(resolved);
+    if (ext === '.ufont' || !hasDirectSfntHeader(raw)) {
+      const sliced = extractSfntSliceNode(raw);
+      return sliced ? new Uint8Array(sliced) : null;
+    }
+    return new Uint8Array(raw);
   } catch {
     return null;
   }
 }
 
-function makeFontAssetId(projectId: string, internalPath: string): string {
-  const hash = crypto.createHash('sha1').update(`${projectId}::${internalPath.toLowerCase()}`).digest('hex').slice(0, 12);
+export function makeFontAssetId(projectId: string, internalPath: string): string {
+  const norm = internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const hash = crypto.createHash('sha1').update(`${projectId}::${norm}`).digest('hex').slice(0, 12);
   return `gfont_${hash}`;
 }
 
@@ -978,6 +1052,8 @@ export async function rebuildAssignedFontsForBuild(params: {
   db: QartuDatabase;
   project?: GameProject | null;
   projectRootPrefix?: string;
+  projectTexts?: string[];
+  syncEngineFontFaces?: boolean;
 }): Promise<{
   replacements: FontBuildManifestEntry[];
   warnings: string[];
@@ -987,16 +1063,27 @@ export async function rebuildAssignedFontsForBuild(params: {
   const replacements: FontBuildManifestEntry[] = [];
   const warnings: string[] = [];
   const stagedRelativeFiles: string[] = [];
-
-  const assignedFonts = params.fonts.filter((f) => Boolean(f.replacementFontId));
-  if (assignedFonts.length === 0) {
-    return { replacements, warnings, stagedRelativeFiles };
-  }
+  const projectTexts = params.projectTexts ?? [];
+  const syncEngineFontFaces = params.syncEngineFontFaces !== false;
 
   const projectRoot =
     params.projectRootPrefix || determineProjectRootPrefix(params.project, params.fonts);
   const compositeChildrenById = resolveCompositeSubFaces(params.fonts);
   const fontById = new Map(params.fonts.map((f) => [f.id, f]));
+  const fontByLowerPath = new Map(
+    params.fonts.map((f) => [f.internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase(), f]),
+  );
+
+  const toSourceCategory = (internalPath: string, assetCategory?: string): FontBuildManifestEntry['sourceCategory'] => {
+    const cat = classifyPakResourceCategory(internalPath);
+    if (cat === '5_ui_font' || cat === 'engine_fontface' || cat === 'slate_font' || cat === 'legacy_slate_font') {
+      return cat;
+    }
+    return assetCategory === 'engine' ? 'engine_font' : 'game_font';
+  };
+
+  const assignedFonts = params.fonts.filter((f) => Boolean(f.replacementFontId) && !f.isStale);
+
   const buildStatusPatch = new Map<
     string,
     {
@@ -1009,7 +1096,11 @@ export async function rebuildAssignedFontsForBuild(params: {
   >();
 
   // Expand effective build jobs: direct assigned fonts + any unassigned sub-faces referenced by an assigned CompositeFont
-  const jobMap = new Map<string, { font: GameFontAsset; replacementFontId: string; viaCompositeName?: string }>();
+  // + matching EngineFonts/Faces/*.ufont / Slate/Old/Tiles/*.ttf companions when their Slate font is assigned.
+  const jobMap = new Map<
+    string,
+    { font: GameFontAsset; replacementFontId: string; viaCompositeName?: string; viaCompanionPath?: string }
+  >();
   const assignedComposites: GameFontAsset[] = [];
 
   for (const gf of assignedFonts) {
@@ -1032,6 +1123,29 @@ export async function rebuildAssignedFontsForBuild(params: {
       }
     } else {
       jobMap.set(gf.id, { font: gf, replacementFontId: gf.replacementFontId! });
+    }
+  }
+
+  // Auto-sync Engine FontFace / legacy Slate tile companions when the corresponding Slate TTF is assigned
+  // (never overrides explicit custom assignments or noReplacementNeeded flags).
+  if (syncEngineFontFaces && userFonts.length > 0) {
+    for (const { slatePath, engineFacePath } of SLATE_TO_ENGINE_FONTFACE_MAP) {
+      const slateFont = fontByLowerPath.get(slatePath.toLowerCase());
+      const engineFaceFont = fontByLowerPath.get(engineFacePath.toLowerCase());
+      if (!slateFont?.replacementFontId || !engineFaceFont || engineFaceFont.isStale) continue;
+      if (engineFaceFont.replacementFontId || engineFaceFont.noReplacementNeeded || jobMap.has(engineFaceFont.id)) {
+        continue;
+      }
+      if (engineFaceFont.hasGeorgianGlyphs && engineFaceFont.inspection?.mtavruliComplete) {
+        continue;
+      }
+      const matched = selectStyleMatchedUserFont(engineFaceFont, slateFont.replacementFontId, userFonts);
+      const targetRepId = matched?.id ?? slateFont.replacementFontId;
+      jobMap.set(engineFaceFont.id, {
+        font: engineFaceFont,
+        replacementFontId: targetRepId,
+        viaCompanionPath: slateFont.internalPath,
+      });
     }
   }
 
@@ -1099,11 +1213,13 @@ export async function rebuildAssignedFontsForBuild(params: {
   const validatedByFontId = new Map<string, boolean>();
 
   try {
-    for (const { font: gFont, replacementFontId: repId, viaCompositeName } of jobMap.values()) {
+    for (const { font: gFont, replacementFontId: repId, viaCompositeName, viaCompanionPath } of jobMap.values()) {
       const userFont = userFonts.find((u) => u.id === repId);
       const compat = computeFontCompatibility(gFont);
       const cleanRel = gFont.internalPath.replace(/\\/g, '/').replace(/^\/+/, '');
       const stagedRel = toStagedRel(cleanRel);
+      const sourceCategory = toSourceCategory(cleanRel, gFont.assetCategory);
+      const depPaths = [viaCompositeName, viaCompanionPath].filter((x): x is string => Boolean(x));
 
       if (compat === 'unsupported' || gFont.isOfflineAtlas) {
         const msg = `${gFont.name}: Offline/unsupported Unreal bitmap font cannot be rebuilt.`;
@@ -1126,6 +1242,11 @@ export async function rebuildAssignedFontsForBuild(params: {
           replacementFormat: userFont?.format ?? 'curated',
           outputRelativePath: gFont.internalPath,
           rebuiltMethod: 'skipped_unsupported',
+          dependencyPaths: depPaths.length > 0 ? depPaths : undefined,
+          sourceCategory,
+          pipelineState: 'skipped',
+          omissionReason: msg,
+          stageLost: 'rebuild',
           status: 'skipped',
           validated: false,
           warning: msg,
@@ -1155,6 +1276,11 @@ export async function rebuildAssignedFontsForBuild(params: {
           replacementFormat: userFont?.format ?? 'curated',
           outputRelativePath: gFont.internalPath,
           rebuiltMethod: 'skipped_unsupported',
+          dependencyPaths: depPaths.length > 0 ? depPaths : undefined,
+          sourceCategory,
+          pipelineState: 'failed',
+          omissionReason: msg,
+          stageLost: 'rebuild',
           status: 'failed',
           validated: false,
           warning: msg,
@@ -1164,7 +1290,7 @@ export async function rebuildAssignedFontsForBuild(params: {
       }
 
       const repBytes = fs.readFileSync(userFont.storedPath);
-      const repCheck = inspectFontBinary(repBytes);
+      const repCheck = inspectFontBinary(repBytes, projectTexts);
       if (!repCheck.valid) {
         const msg = `${gFont.name}: Replacement font binary failed SFNT validation (${repCheck.error ?? 'corrupt'}).`;
         warnings.push(msg);
@@ -1186,6 +1312,11 @@ export async function rebuildAssignedFontsForBuild(params: {
           replacementFormat: userFont.format,
           outputRelativePath: gFont.internalPath,
           rebuiltMethod: 'skipped_unsupported',
+          dependencyPaths: depPaths.length > 0 ? depPaths : undefined,
+          sourceCategory,
+          pipelineState: 'failed',
+          omissionReason: msg,
+          stageLost: 'rebuild',
           status: 'failed',
           validated: false,
           warning: msg,
@@ -1203,13 +1334,23 @@ export async function rebuildAssignedFontsForBuild(params: {
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
         fs.writeFileSync(outPath, repBytes);
 
-        const verify = inspectFontBinary(fs.readFileSync(outPath));
+        const outBytes = fs.readFileSync(outPath);
+        const verify = inspectFontBinary(outBytes, projectTexts);
         const validated = verify.valid;
         const method: FontBuildManifestEntry['rebuiltMethod'] = isUfont ? 'ufont_sfnt_replace' : 'sfnt_direct';
         if (validated) stagedRelativeFiles.push(stagedRel);
         else warnings.push(`${gFont.name}: Re-read validation failed after staging ${stagedRel}.`);
 
-        const outputSha256 = sha256Hex(fs.readFileSync(outPath));
+        const noteParts: string[] = [];
+        if (viaCompositeName) noteParts.push(`Rebuilt via CompositeFont "${viaCompositeName}".`);
+        if (viaCompanionPath) noteParts.push(`Auto-synced from Slate companion "${viaCompanionPath}".`);
+        if (verify.projectMissingMtavruli && verify.projectMissingMtavruli.length > 0) {
+          const mtavMsg = `${gFont.name}: Rebuilt font "${userFont.name}" is missing ${verify.projectMissingMtavruli.length} Mtavruli code point(s) used in project texts (${verify.projectMissingMtavruli.slice(0, 6).join(', ')}).`;
+          noteParts.push(mtavMsg);
+          warnings.push(mtavMsg);
+        }
+
+        const outputSha256 = sha256Hex(outBytes);
         buildStatusPatch.set(gFont.id, {
           lastBuildStatus: validated ? 'validated' : 'failed',
           lastBuildError: validated ? undefined : 'Post-write SFNT validation failed.',
@@ -1229,11 +1370,26 @@ export async function rebuildAssignedFontsForBuild(params: {
           replacementFormat: userFont.format,
           outputRelativePath: stagedRel,
           rebuiltMethod: method,
-          dependencyPaths: viaCompositeName ? [viaCompositeName] : undefined,
+          dependencyPaths: depPaths.length > 0 ? depPaths : undefined,
           outputSha256,
+          sizeBytes: outBytes.length,
+          familyName: verify.valid ? verify.familyName : undefined,
+          subfamilyName: verify.valid ? verify.subfamilyName : undefined,
+          weightClass: verify.metrics?.weightClass,
+          isBold: verify.metrics?.isBold,
+          isItalic: verify.metrics?.isItalic,
+          mkhedruliCount: verify.mkhedruliCount,
+          asomtavruliCount: verify.asomtavruliCount,
+          mtavruliCount: verify.mtavruliCount,
+          nuskhuriCount: verify.nuskhuriCount,
+          projectMissingMtavruli: verify.projectMissingMtavruli,
+          sourceCategory,
+          pipelineState: validated ? 'validated' : 'failed',
+          omissionReason: validated ? undefined : 'Post-write SFNT validation failed.',
+          stageLost: validated ? undefined : 'rebuild',
           status: validated ? 'validated' : 'failed',
           validated,
-          warning: viaCompositeName ? `Rebuilt via CompositeFont "${viaCompositeName}".` : undefined,
+          warning: noteParts.length > 0 ? noteParts.join(' ') : undefined,
         });
         validatedByFontId.set(gFont.id, validated);
         continue;
@@ -1261,6 +1417,8 @@ export async function rebuildAssignedFontsForBuild(params: {
       let validated = false;
       let outputRel = hasKnownUfontCompanion ? ufontRel : stagedRel;
       let outputSha256: string | undefined;
+      let outputSizeBytes: number | undefined;
+      let outputInspection = repCheck;
       let entryWarning: string | undefined;
 
       if (origDiskPath) {
@@ -1292,7 +1450,14 @@ export async function rebuildAssignedFontsForBuild(params: {
             if (parsed.outputPath && fs.existsSync(parsed.outputPath)) {
               outputRel = path.relative(params.stageDir, parsed.outputPath).replace(/\\/g, '/');
               stagedRelativeFiles.push(outputRel);
-              outputSha256 = sha256Hex(fs.readFileSync(parsed.outputPath));
+              const outBytes = fs.readFileSync(parsed.outputPath);
+              outputSha256 = sha256Hex(outBytes);
+              outputSizeBytes = outBytes.length;
+              const sfntOff = parsed.outputPath.toLowerCase().endsWith('.ufont') ? 0 : findSfntOffsetNode(outBytes);
+              if (sfntOff >= 0) {
+                const candidateInsp = inspectFontBinary(outBytes.subarray(sfntOff), projectTexts);
+                if (candidateInsp.valid) outputInspection = candidateInsp;
+              }
               const companionUexp = parsed.outputPath.replace(/\.uasset$/i, '.uexp');
               if (fs.existsSync(companionUexp)) {
                 stagedRelativeFiles.push(path.relative(params.stageDir, companionUexp).replace(/\\/g, '/'));
@@ -1318,11 +1483,14 @@ export async function rebuildAssignedFontsForBuild(params: {
 
       if (!validated && hasKnownUfontCompanion) {
         fs.writeFileSync(outUfontPath, repBytes);
-        const verify = inspectFontBinary(fs.readFileSync(outUfontPath));
+        const outBytes = fs.readFileSync(outUfontPath);
+        const verify = inspectFontBinary(outBytes, projectTexts);
         validated = verify.valid;
         helperMethod = 'ufont_sfnt_replace';
         outputRel = ufontRel;
-        outputSha256 = sha256Hex(repBytes);
+        outputSha256 = sha256Hex(outBytes);
+        outputSizeBytes = outBytes.length;
+        outputInspection = verify;
         if (validated) {
           stagedRelativeFiles.push(ufontRel);
           if (!entryWarning && !origDiskPath) {
@@ -1339,6 +1507,16 @@ export async function rebuildAssignedFontsForBuild(params: {
         entryWarning = msg;
         warnings.push(msg);
       }
+
+      const noteParts: string[] = [];
+      if (viaCompositeName) noteParts.push(`Rebuilt via CompositeFont "${viaCompositeName}".`);
+      if (viaCompanionPath) noteParts.push(`Auto-synced from Slate companion "${viaCompanionPath}".`);
+      if (validated && outputInspection.projectMissingMtavruli && outputInspection.projectMissingMtavruli.length > 0) {
+        const mtavMsg = `${gFont.name}: Rebuilt font "${userFont.name}" is missing ${outputInspection.projectMissingMtavruli.length} Mtavruli code point(s) used in project texts (${outputInspection.projectMissingMtavruli.slice(0, 6).join(', ')}).`;
+        noteParts.push(mtavMsg);
+        warnings.push(mtavMsg);
+      }
+      if (entryWarning) noteParts.push(entryWarning);
 
       const rowStatus: FontBuildManifestEntry['status'] = validated
         ? 'validated'
@@ -1366,11 +1544,26 @@ export async function rebuildAssignedFontsForBuild(params: {
         replacementFormat: userFont.format,
         outputRelativePath: outputRel,
         rebuiltMethod: helperMethod,
-        dependencyPaths: viaCompositeName ? [viaCompositeName] : undefined,
+        dependencyPaths: depPaths.length > 0 ? depPaths : undefined,
         outputSha256,
+        sizeBytes: outputSizeBytes,
+        familyName: outputInspection.valid ? outputInspection.familyName : undefined,
+        subfamilyName: outputInspection.valid ? outputInspection.subfamilyName : undefined,
+        weightClass: outputInspection.metrics?.weightClass,
+        isBold: outputInspection.metrics?.isBold,
+        isItalic: outputInspection.metrics?.isItalic,
+        mkhedruliCount: outputInspection.mkhedruliCount,
+        asomtavruliCount: outputInspection.asomtavruliCount,
+        mtavruliCount: outputInspection.mtavruliCount,
+        nuskhuriCount: outputInspection.nuskhuriCount,
+        projectMissingMtavruli: outputInspection.projectMissingMtavruli,
+        sourceCategory,
+        pipelineState: validated ? 'validated' : rowStatus === 'skipped' ? 'skipped' : 'failed',
+        omissionReason: validated ? undefined : entryWarning,
+        stageLost: validated ? undefined : 'rebuild',
         status: rowStatus,
         validated,
-        warning: entryWarning,
+        warning: noteParts.length > 0 ? noteParts.join(' ') : undefined,
       });
       validatedByFontId.set(gFont.id, validated);
     }
@@ -1429,10 +1622,99 @@ export async function rebuildAssignedFontsForBuild(params: {
         outputRelativePath: anyValidated ? toStagedRel(rebuiltChildren[0].internalPath) : toStagedRel(comp.internalPath),
         rebuiltMethod: method,
         dependencyPaths: depPaths.length > 0 ? depPaths : subFaceNames,
+        sourceCategory: toSourceCategory(comp.internalPath, comp.assetCategory),
+        pipelineState: allResolvedAndValidated ? 'validated' : anyValidated ? 'rebuilt' : 'skipped',
+        omissionReason: allResolvedAndValidated ? undefined : warning,
+        stageLost: allResolvedAndValidated ? undefined : 'rebuild',
         status,
         validated: allResolvedAndValidated,
         warning,
       });
+    }
+
+    // Track EVERY remaining non-stale discovered font so none can ever silently disappear from build reports
+    const accountedIds = new Set(replacements.map((r) => r.gameFontId));
+    for (const gf of params.fonts) {
+      if (gf.isStale || accountedIds.has(gf.id)) continue;
+      const compat = computeFontCompatibility(gf);
+      const sourceCategory = toSourceCategory(gf.internalPath, gf.assetCategory);
+      const hasFullGeo = Boolean(gf.hasGeorgianGlyphs && gf.inspection?.mtavruliComplete !== false);
+
+      let rebuiltMethod: FontBuildManifestEntry['rebuiltMethod'] = 'unassigned';
+      let pipelineState: FontBuildManifestEntry['pipelineState'] = 'skipped';
+      let stageLost: FontBuildManifestEntry['stageLost'] = 'assignment';
+      let omissionReason = 'No Georgian replacement font assigned.';
+
+      if (hasFullGeo) {
+        rebuiltMethod = 'preserved_original';
+        pipelineState = 'already_georgian';
+        stageLost = undefined;
+        omissionReason = 'Base font already has full Georgian Mkhedruli and Mtavruli coverage.';
+      } else if (gf.noReplacementNeeded) {
+        rebuiltMethod = 'preserved_original';
+        pipelineState = 'no_replacement_needed';
+        stageLost = undefined;
+        omissionReason = 'Marked as no replacement needed by user.';
+      } else if (gf.isOfflineAtlas || compat === 'unsupported') {
+        rebuiltMethod = 'skipped_unsupported';
+        pipelineState = 'skipped';
+        stageLost = 'rebuild';
+        omissionReason = 'Offline bitmap atlas or unsupported Unreal font structure.';
+      } else if (isFiveUiFontPath(gf.internalPath)) {
+        omissionReason = 'Game UI font under 5_UI has no Georgian replacement assigned — Settings/UI screens may show question marks.';
+      } else if (sourceCategory === 'engine_fontface') {
+        omissionReason = 'Engine FontFace has no Georgian replacement or companion sync assigned.';
+      }
+
+      replacements.push({
+        gameFontId: gf.id,
+        gameFontName: gf.name,
+        originalInternalPath: gf.internalPath,
+        originalFormat: gf.format,
+        unrealClass: gf.unrealClass,
+        storageKind: gf.storageKind,
+        replacementFontId: '',
+        replacementFontName: '',
+        replacementFormat: 'curated',
+        outputRelativePath: toStagedRel(gf.internalPath),
+        rebuiltMethod,
+        mkhedruliCount: gf.inspection?.mkhedruliCount,
+        asomtavruliCount: gf.inspection?.asomtavruliCount,
+        mtavruliCount: gf.inspection?.mtavruliCount,
+        nuskhuriCount: gf.inspection?.nuskhuriCount,
+        projectMissingMtavruli: gf.inspection?.projectMissingMtavruli,
+        sourceCategory,
+        pipelineState,
+        omissionReason,
+        stageLost,
+        status: 'skipped',
+        validated: false,
+        warning: stageLost ? omissionReason : undefined,
+      });
+    }
+
+    // Detect single-binary collapse across distinct styles/weights
+    const duplicateGroups = detectDuplicateFontBinaries(replacements);
+    for (const grp of duplicateGroups) {
+      if (grp.isCollapse) {
+        warnings.push(
+          `Single-binary font collapse detected: ${grp.paths.length} font outputs spanning ${grp.distinctStyleCount} distinct styles share identical SHA-256 ${grp.sha256.slice(0, 12)}…`,
+        );
+      }
+    }
+
+    // Explicitly warn if discovered 5_UI fonts are missing from validated outputs without verified justification
+    const unaddressed5Ui = replacements.filter(
+      (r) =>
+        isFiveUiFontPath(r.originalInternalPath) &&
+        !r.validated &&
+        r.pipelineState !== 'already_georgian' &&
+        r.pipelineState !== 'no_replacement_needed',
+    );
+    if (unaddressed5Ui.length > 0) {
+      warnings.push(
+        `${unaddressed5Ui.length} discovered 5_UI font(s) were not packaged into this build (${unaddressed5Ui.slice(0, 4).map((r) => r.gameFontName).join(', ')}${unaddressed5Ui.length > 4 ? '…' : ''}).`,
+      );
     }
   } finally {
     try {

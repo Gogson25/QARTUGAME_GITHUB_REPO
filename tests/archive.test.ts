@@ -11,6 +11,7 @@ import {
   toArchiveEntry,
   validateArchiveEntryPath,
 } from '../electron/services/archiveService.js';
+import { selectArchiveLocalizationTargetsDetailed } from '../electron/services/autoExtractPipeline.js';
 import { inspectGameDirectory } from '../electron/services/gameDetector.js';
 import { classifyExtension, UnrealEngineAdapter } from '../electron/services/unrealAdapter.js';
 
@@ -218,4 +219,51 @@ test('extractArchive handles missing tools and invalid targets gracefully withou
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('selectArchiveLocalizationTargetsDetailed captures 5_UI .ufont companions and DT_AudioLines while skipping unrelated heavy assets', () => {
+  const mk = (p: string) => ({
+    path: p,
+    name: path.posix.basename(p),
+    directory: path.posix.dirname(p),
+    sizeBytes: 1000,
+    compressed: false,
+    extension: path.posix.extname(p),
+  });
+  const res = selectArchiveLocalizationTargetsDetailed(
+    [
+      mk('IHaveNoChange/Content/Localization/Game/en/Game.locres'),
+      mk('IHaveNoChange/Content/2_Gameplay/VoiceLinesSystem/DT_AudioLines.uasset'),
+      mk('IHaveNoChange/Content/2_Gameplay/VoiceLinesSystem/DT_AudioLines.uexp'),
+      mk('IHaveNoChange/Content/2_Gameplay/Player/BP_PlayerCharacter.uasset'),
+      mk('IHaveNoChange/Content/2_Gameplay/Player/SK_Hero.uasset'),
+      mk('IHaveNoChange/Content/5_UI/Wadik.ufont'),
+      mk('IHaveNoChange/Content/5_UI/Wadik.uasset'),
+      mk('IHaveNoChange/Content/5_UI/Textures/T_MenuBG.uasset'),
+      mk('IHaveNoChange/Content/5_UI/Textures/T_MenuBG.ubulk'),
+      mk('IHaveNoChange/Content/5_UI/Widgets/WBP_MainMenu.uasset'),
+    ],
+    2500,
+    'localization_and_fonts',
+  );
+
+  assert.ok(res.selected.includes('IHaveNoChange/Content/Localization/Game/en/Game.locres'));
+  assert.ok(res.selected.includes('IHaveNoChange/Content/2_Gameplay/VoiceLinesSystem/DT_AudioLines.uasset'));
+  assert.ok(res.selected.includes('IHaveNoChange/Content/2_Gameplay/VoiceLinesSystem/DT_AudioLines.uexp'));
+  assert.ok(res.selected.includes('IHaveNoChange/Content/5_UI/Wadik.ufont'));
+  assert.ok(res.selected.includes('IHaveNoChange/Content/5_UI/Wadik.uasset'));
+
+  assert.ok(!res.selected.includes('IHaveNoChange/Content/5_UI/Textures/T_MenuBG.uasset'));
+  assert.ok(!res.selected.includes('IHaveNoChange/Content/5_UI/Textures/T_MenuBG.ubulk'));
+  assert.ok(!res.selected.includes('IHaveNoChange/Content/2_Gameplay/Player/BP_PlayerCharacter.uasset'));
+  assert.ok(!res.selected.includes('IHaveNoChange/Content/2_Gameplay/Player/SK_Hero.uasset'));
+  assert.ok(!res.selected.includes('IHaveNoChange/Content/5_UI/Widgets/WBP_MainMenu.uasset'));
+
+  // With 24,000 char budget, 350 paths (~96 chars each) pack into ~2 batches instead of 5 batches at 70-item limit
+  const syntheticPaths = Array.from({ length: 350 }, (_, i) =>
+    `GameName/Content/Dialogue/VoiceLines/Chapter01/Section02/VO_Line_AudioEntry_${String(i).padStart(4, '0')}.uasset`
+  );
+  const fastChunks = chunkSelectedPathsForCli(syntheticPaths, 24000, 500);
+  assert.ok(fastChunks.length <= 2, `Expected <= 2 fast CLI batches, got ${fastChunks.length}`);
+  assert.deepEqual(fastChunks.flat(), syntheticPaths);
 });

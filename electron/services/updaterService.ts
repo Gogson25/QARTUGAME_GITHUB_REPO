@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
+import { createRequire } from 'module';
 import type {
   AppSettings,
   UpdateChannel,
@@ -68,6 +69,23 @@ interface ElectronAutoUpdaterLike {
   checkForUpdates: () => Promise<{ updateInfo?: { version?: string; releaseNotes?: unknown; releaseDate?: string } } | null>;
   downloadUpdate: () => Promise<string[]>;
   quitAndInstall: (isSilent?: boolean, isForceRunAfter?: boolean) => void;
+}
+
+/**
+ * Extracts `autoUpdater` from either an ESM namespace (`{ autoUpdater }`) or a Node/Electron
+ * CJS interop namespace (`{ default: { autoUpdater } }`). `electron-updater` exposes `autoUpdater`
+ * via `Object.defineProperty(exports, 'autoUpdater', { get })`, which Node's ESM CJS lexer does not
+ * hoist as a named export when `"type": "module"` is set in `package.json`.
+ */
+export function extractElectronAutoUpdater(mod: unknown): ElectronAutoUpdaterLike | null {
+  if (!mod || typeof mod !== 'object') return null;
+  const record = mod as {
+    autoUpdater?: ElectronAutoUpdaterLike | null;
+    default?: { autoUpdater?: ElectronAutoUpdaterLike | null } | null;
+  };
+  const candidate = record.autoUpdater ?? record.default?.autoUpdater ?? null;
+  if (!candidate || typeof candidate !== 'object') return null;
+  return candidate;
 }
 
 export function detectAppEdition(isPackaged: boolean, env: NodeJS.ProcessEnv = process.env): UpdateEdition {
@@ -300,6 +318,7 @@ export class QartuUpdaterService {
   private installInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
   private downloadAbortController: AbortController | null = null;
   private updatesDir: string;
+  private lastUpdaterLoadError: string | null = null;
   private portableVerifiedSha256: string | null = null;
   private portableVerifiedSizeBytes: number | null = null;
 
@@ -430,17 +449,34 @@ export class QartuUpdaterService {
       if (this.state.edition !== 'nsis' || (this.deps.platform ?? process.platform) !== 'win32') {
         return null;
       }
+      this.lastUpdaterLoadError = null;
       try {
         let loaded: ElectronAutoUpdaterLike | null = null;
         if (this.deps.loadElectronUpdater) {
           loaded = await this.deps.loadElectronUpdater();
         } else {
           const modName = 'electron-updater';
-          const mod = (await import(/* @vite-ignore */ modName)) as { autoUpdater?: ElectronAutoUpdaterLike };
-          loaded = mod.autoUpdater ?? null;
+          let importErr: string | null = null;
+          try {
+            const mod = await import(/* @vite-ignore */ modName);
+            loaded = extractElectronAutoUpdater(mod);
+          } catch (err) {
+            importErr = err instanceof Error ? err.message : String(err);
+          }
+          if (!loaded) {
+            try {
+              const req = createRequire(import.meta.url);
+              loaded = extractElectronAutoUpdater(req(modName));
+            } catch (reqErr) {
+              const reqMsg = reqErr instanceof Error ? reqErr.message : String(reqErr);
+              this.lastUpdaterLoadError = importErr ? `${importErr}; require fallback: ${reqMsg}` : reqMsg;
+            }
+          }
         }
         if (!loaded) {
-          this.logEvent('warn', 'Native electron-updater returned null; retrying on next download attempt.');
+          const detail = this.lastUpdaterLoadError ?? 'autoUpdater export was missing or null';
+          this.lastUpdaterLoadError = detail;
+          this.logEvent('warn', 'Native electron-updater returned null; retrying on next download attempt.', detail);
           return null;
         }
 
@@ -535,6 +571,7 @@ export class QartuUpdaterService {
         this.autoUpdater = null;
         this.updaterInitialized = false;
         const msg = err instanceof Error ? err.message : String(err);
+        this.lastUpdaterLoadError = msg;
         this.logEvent('warn', 'Native electron-updater unavailable; using HTTPS GitHub Release checker.', msg);
         return null;
       }
@@ -892,7 +929,8 @@ export class QartuUpdaterService {
 
     const updater = await this.ensureElectronUpdater();
     if (!updater) {
-      return this.failDownload('UPDATER_ERROR', 'Native auto-updater is unavailable in this environment.');
+      const detail = this.lastUpdaterLoadError ? ` (${this.lastUpdaterLoadError})` : '';
+      return this.failDownload('UPDATER_ERROR', `Native auto-updater is unavailable in this environment.${detail}`);
     }
 
     try {
@@ -1151,7 +1189,8 @@ export class QartuUpdaterService {
 
     const updater = await this.ensureElectronUpdater();
     if (!updater) {
-      const message = 'Native auto-updater is unavailable.';
+      const detail = this.lastUpdaterLoadError ? ` (${this.lastUpdaterLoadError})` : '';
+      const message = `Native auto-updater is unavailable.${detail}`;
       this.logEvent('error', 'Install failed', message);
       this.emit({ stage: 'error', error: message, errorCode: 'INSTALL_FAILED', statusCode: 'INSTALL_FAILED' });
       return { ok: false, error: message };

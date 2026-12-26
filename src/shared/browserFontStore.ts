@@ -124,6 +124,18 @@ export async function registerFontFaceFromBytes(
     loadedFontFamilies.add(familyKey);
     return true;
   } catch {
+    if (descriptors) {
+      try {
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const fallbackFace = new FontFace(familyKey, buf);
+        await fallbackFace.load();
+        document.fonts.add(fallbackFace);
+        loadedFontFamilies.add(familyKey);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     return false;
   }
 }

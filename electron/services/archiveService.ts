@@ -890,9 +890,18 @@ export async function extractArchive(params: {
 
   cancelledJobIds.delete(jobId);
 
-  // Prepare batch argument lists. When selective unpacking in RePak, split safeSelected into
-  // chunks of max 70 items / 7000 chars to strictly stay below Windows 32,767 cmdline limit (preventing ENAMETOOLONG).
-  const batches: { args: string[]; itemsCount: number }[] = [];
+  // Prepare batch argument lists. When selective unpacking in RePak, size each batch dynamically below
+  // Windows CreateProcessW's 32,767 char limit so we minimize process launches while never triggering ENAMETOOLONG.
+  const buildRepakBatchArgs = (chunk: string[]): string[] => {
+    const batchArgs = validKey ? ['--aes-key', validKey, 'unpack'] : ['unpack'];
+    for (const p of chunk) {
+      batchArgs.push('-i', p);
+    }
+    batchArgs.push('-o', safeOutputDir, targetPath);
+    return batchArgs;
+  };
+
+  const batches: { args: string[]; itemsCount: number; chunk?: string[] }[] = [];
   if (isIoStore) {
     batches.push({
       args: validKey
@@ -908,14 +917,16 @@ export async function extractArchive(params: {
       itemsCount: 0,
     });
   } else {
-    const chunks = chunkSelectedPathsForCli(safeSelected, 7000, 70);
+    const baseCmdLen =
+      exePath.length +
+      targetPath.length +
+      safeOutputDir.length +
+      (validKey ? validKey.length + 14 : 0) +
+      64;
+    const maxCliPayload = Math.max(4000, 24000 - baseCmdLen);
+    const chunks = chunkSelectedPathsForCli(safeSelected, maxCliPayload, 500);
     for (const chunk of chunks) {
-      const batchArgs = validKey ? ['--aes-key', validKey, 'unpack'] : ['unpack'];
-      for (const p of chunk) {
-        batchArgs.push('-i', p);
-      }
-      batchArgs.push('-o', safeOutputDir, targetPath);
-      batches.push({ args: batchArgs, itemsCount: chunk.length });
+      batches.push({ args: buildRepakBatchArgs(chunk), itemsCount: chunk.length, chunk });
     }
   }
 
@@ -950,7 +961,8 @@ export async function extractArchive(params: {
       };
     }
 
-    const { args: batchArgs, itemsCount } = batches[bIndex];
+    const currentBatch = batches[bIndex];
+    const { args: batchArgs, itemsCount } = currentBatch;
     const isMultiBatch = batches.length > 1;
 
     if (isMultiBatch) {
@@ -1026,6 +1038,20 @@ export async function extractArchive(params: {
 
     if (!batchResult.ok) {
       const err = batchResult.error ?? `${toolId} unpack failed on batch ${bIndex + 1}.`;
+      // Adaptive ENAMETOOLONG safety: automatically bisect batch if CLI length exceeded OS ceiling
+      if (/ENAMETOOLONG/i.test(err) && currentBatch.chunk && currentBatch.chunk.length > 1) {
+        const mid = Math.ceil(currentBatch.chunk.length / 2);
+        const left = currentBatch.chunk.slice(0, mid);
+        const right = currentBatch.chunk.slice(mid);
+        batches.splice(
+          bIndex + 1,
+          0,
+          { args: buildRepakBatchArgs(left), itemsCount: left.length, chunk: left },
+          { args: buildRepakBatchArgs(right), itemsCount: right.length, chunk: right },
+        );
+        continue;
+      }
+
       onProgress?.({ jobId, operation: 'extract', message: err, done: true, error: err });
       return {
         ok: false,

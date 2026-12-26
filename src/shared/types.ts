@@ -634,6 +634,93 @@ export interface FontBuildTotals {
   failed: number;
 }
 
+export type FontPipelineState =
+  | 'discovered'
+  | 'extracted'
+  | 'already_georgian'
+  | 'no_replacement_needed'
+  | 'assigned'
+  | 'rebuilt'
+  | 'validated'
+  | 'staged'
+  | 'packaged'
+  | 'skipped'
+  | 'failed';
+
+export interface DuplicateBinaryGroup {
+  sha256: string;
+  sizeBytes?: number;
+  familyName?: string;
+  subfamilyName?: string;
+  paths: string[];
+  distinctStyleCount: number;
+  isCollapse: boolean;
+}
+
+export interface EngineFontDependencyLink {
+  slatePath: string;
+  engineFacePath: string;
+  slatePresent: boolean;
+  engineFacePresent: boolean;
+  slateAssigned: boolean;
+  engineFaceAssigned: boolean;
+  synced: boolean;
+}
+
+export type PakParityResourceStatus =
+  | 'present_validated'
+  | 'base_game_valid'
+  | 'intentionally_omitted'
+  | 'missing_required';
+
+export interface PakParityResourceEntry {
+  internalPath: string;
+  category: '5_ui_font' | 'engine_fontface' | 'slate_font' | 'legacy_slate_font' | 'datatable' | 'locres' | 'other';
+  presentInPak: boolean;
+  sizeBytes?: number;
+  sha256?: string;
+  familyName?: string;
+  subfamilyName?: string;
+  mkhedruliCount?: number;
+  mtavruliCount?: number;
+  asomtavruliCount?: number;
+  nuskhuriCount?: number;
+  projectMissingMtavruli?: string[];
+  assigned?: boolean;
+  replacementFontName?: string;
+  pipelineState?: FontPipelineState;
+  parityStatus: PakParityResourceStatus;
+  reason: string;
+  stageLost?: 'scan' | 'extraction' | 'assignment' | 'rebuild' | 'staging' | 'packaging' | null;
+}
+
+export interface PakParityReport {
+  generatedAt: string;
+  referenceProfile?: string;
+  totalPakEntries: number;
+  fontEntriesCount: number;
+  fiveUiDiscoveredCount: number;
+  fiveUiAssignedCount: number;
+  fiveUiPackagedCount: number;
+  fiveUiExpectedCount: number;
+  fiveUiParityPassed: boolean;
+  engineFontFacesDiscoveredCount: number;
+  engineFontFacesPackagedCount: number;
+  engineStyleCollapseDetected: boolean;
+  duplicateBinaryGroups: DuplicateBinaryGroup[];
+  engineFontFaceLinks: EngineFontDependencyLink[];
+  locresCount: number;
+  dataTableCount: number;
+  projectMissingMtavruli: string[];
+  missingExpectedPaths: string[];
+  unexpectedPaths: string[];
+  referenceAudit: PakParityResourceEntry[];
+  allResources: PakParityResourceEntry[];
+  fontParityPassed: boolean;
+  failureReasons: string[];
+  warnings: string[];
+}
+
 export interface FontBuildManifestEntry {
   gameFontId: string;
   gameFontName: string;
@@ -651,9 +738,26 @@ export interface FontBuildManifestEntry {
     | 'uasset_fontface_rebuild'
     | 'uasset_inline_sfnt_replace'
     | 'composite_subface_rebuild'
-    | 'skipped_unsupported';
+    | 'skipped_unsupported'
+    | 'unassigned'
+    | 'preserved_original';
   dependencyPaths?: string[];
   outputSha256?: string;
+  sizeBytes?: number;
+  familyName?: string;
+  subfamilyName?: string;
+  weightClass?: number;
+  isBold?: boolean;
+  isItalic?: boolean;
+  mkhedruliCount?: number;
+  asomtavruliCount?: number;
+  mtavruliCount?: number;
+  nuskhuriCount?: number;
+  projectMissingMtavruli?: string[];
+  sourceCategory?: '5_ui_font' | 'engine_fontface' | 'slate_font' | 'legacy_slate_font' | 'game_font' | 'engine_font';
+  pipelineState?: FontPipelineState;
+  omissionReason?: string;
+  stageLost?: 'scan' | 'extraction' | 'assignment' | 'rebuild' | 'staging' | 'packaging';
   status?: 'rebuilt' | 'validated' | 'skipped' | 'failed';
   validated: boolean;
   warning?: string;
@@ -792,9 +896,12 @@ export interface PakIndexVerificationReport {
   locresPaths: string[];
   fontPaths: string[];
   dataTablePaths?: string[];
+  allPaths?: string[];
   duplicatePaths: string[];
+  duplicateBinaryGroups?: DuplicateBinaryGroup[];
   unexpectedRoots: string[];
   missingExpectedPaths: string[];
+  pakParity?: PakParityReport;
   error?: string;
 }
 
@@ -863,6 +970,12 @@ export interface FontRenderingReport {
   inGameVerified?: boolean;
   fontVerificationStages?: FontVerificationStage[];
   buildTotals?: FontBuildTotals;
+  duplicateBinaryGroups?: DuplicateBinaryGroup[];
+  missingEngineFontFaces?: string[];
+  unreplaced5UiCount?: number;
+  fiveUiTotalCount?: number;
+  missingMtavruliCodePoints?: string[];
+  pakParityStatus?: 'pass' | 'fail' | 'warning';
   warningsKa: string[];
   warningsEn: string[];
 }

@@ -44,6 +44,10 @@ import {
   partitionEntriesByBuildTarget,
   resolveActiveSourceCulture,
 } from '../../src/shared/localizationDiagnostics.js';
+import {
+  buildPakParityReport,
+  detectDuplicateFontBinaries,
+} from '../../src/shared/pakParity.js';
 import { inspectPakFooter } from './aesKeyService.js';
 import { assertPathInside } from './pathGuard.js';
 import { extractArchive, listArchiveEntries, packArchive } from './archiveService.js';
@@ -661,9 +665,11 @@ async function verifyPackedArchiveIndex(params: {
     const rootSet = new Set<string>();
     const allNormalized = new Set<string>();
 
+    const allPathsList: string[] = [];
     for (const entry of listed.entries) {
       const norm = normalize(entry.path);
       const lower = norm.toLowerCase();
+      allPathsList.push(norm);
       if (seen.has(lower)) {
         duplicatePaths.push(norm);
       } else {
@@ -698,6 +704,7 @@ async function verifyPackedArchiveIndex(params: {
       locresPaths,
       fontPaths,
       dataTablePaths,
+      allPaths: allPathsList,
       duplicatePaths,
       unexpectedRoots,
       missingExpectedPaths,
@@ -1753,9 +1760,13 @@ export async function createTestBuildToDisk(params: {
     });
     warnings.push(...stagedUassets.warnings);
 
+    const testProjectTexts = plan.compiledEntries
+      .map((e) => (e.translatedText || '').trim())
+      .filter((t) => t.length > 0 && !isInvisibleOnlyText(t));
+
     let fontReplacements: FontBuildManifestEntry[] = [];
     let stagedFontFiles: string[] = [];
-    if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
+    if (fonts.length > 0 && params.db && params.dataDir) {
       const rebuilt = await rebuildAssignedFontsForBuild({
         dataDir: params.dataDir,
         toolsDir: params.toolsDir,
@@ -1766,6 +1777,8 @@ export async function createTestBuildToDisk(params: {
         db: params.db,
         project: params.project,
         projectRootPrefix: stagedLoc.projectRoot,
+        projectTexts: testProjectTexts,
+        syncEngineFontFaces: true,
       });
       fontReplacements = rebuilt.replacements;
       stagedFontFiles = rebuilt.stagedRelativeFiles;
@@ -1838,6 +1851,23 @@ export async function createTestBuildToDisk(params: {
       jobId: `verify_test_${buildId}`,
       spawnEnv: params.spawnEnv,
     });
+    const pakParity = buildPakParityReport({
+      projectRoot: stagedLoc.projectRoot,
+      pakPaths: pakVerification.allPaths ?? expectedStagedFiles,
+      fonts,
+      fontReplacements,
+      expectedStagedPaths: expectedStagedFiles,
+      projectTexts: testProjectTexts,
+    });
+    pakVerification.duplicateBinaryGroups = detectDuplicateFontBinaries(fontReplacements);
+    pakVerification.pakParity = pakParity;
+    try {
+      fs.writeFileSync(path.join(outDir, 'pak-parity-report.json'), JSON.stringify(pakParity, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal if report file cannot be persisted
+    }
+    warnings.push(...pakParity.warnings);
+    warnings.push(...pakParity.failureReasons);
     if (pakVerification.duplicatePaths.length > 0) {
       warnings.push(`PAK index contains ${pakVerification.duplicatePaths.length} duplicate path(s).`);
     }
@@ -1939,6 +1969,8 @@ export async function createTestBuildToDisk(params: {
       errorSkippedCount: plan.errorSkippedCount,
       stagedFiles: expectedStagedFiles,
       fontReplacements,
+      pakParity,
+      pakParityPassed: pakParity.fontParityPassed,
       dataTableVerification: {
         translatedUassetCount,
         updatedCount: stagedUassets.updatedCount,
@@ -2255,9 +2287,13 @@ export async function buildPakPatchToDisk(params: {
     spawnEnv: params.spawnEnv,
   });
   warnings.push(...stagedUassets.warnings);
+  const buildProjectTexts = effectiveBuildEntries
+    .map((e) => (e.translatedText || '').trim())
+    .filter((t) => t.length > 0 && !isInvisibleOnlyText(t));
+
   let fontReplacements: FontBuildManifestEntry[] = [];
   let stagedFontFiles: string[] = [];
-  if (fonts.some((f) => Boolean(f.replacementFontId)) && params.db && params.dataDir) {
+  if (fonts.length > 0 && params.db && params.dataDir) {
     const rebuilt = await rebuildAssignedFontsForBuild({
       dataDir: params.dataDir,
       toolsDir: params.toolsDir,
@@ -2268,6 +2304,8 @@ export async function buildPakPatchToDisk(params: {
       db: params.db,
       project: params.project,
       projectRootPrefix: stagedLoc.projectRoot,
+      projectTexts: buildProjectTexts,
+      syncEngineFontFaces: true,
     });
     fontReplacements = rebuilt.replacements;
     stagedFontFiles = rebuilt.stagedRelativeFiles;
@@ -2339,6 +2377,23 @@ export async function buildPakPatchToDisk(params: {
     jobId: `verify_build_${buildId}`,
     spawnEnv: params.spawnEnv,
   });
+  const pakParity = buildPakParityReport({
+    projectRoot: stagedLoc.projectRoot,
+    pakPaths: pakVerification.allPaths ?? expectedStagedFiles,
+    fonts,
+    fontReplacements,
+    expectedStagedPaths: expectedStagedFiles,
+    projectTexts: buildProjectTexts,
+  });
+  pakVerification.duplicateBinaryGroups = detectDuplicateFontBinaries(fontReplacements);
+  pakVerification.pakParity = pakParity;
+  try {
+    fs.writeFileSync(path.join(outDir, 'pak-parity-report.json'), JSON.stringify(pakParity, null, 2), 'utf-8');
+  } catch {
+    // Non-fatal if report file cannot be persisted
+  }
+  warnings.push(...pakParity.warnings);
+  warnings.push(...pakParity.failureReasons);
   if (pakVerification.duplicatePaths.length > 0) {
     warnings.push(`PAK index contains ${pakVerification.duplicatePaths.length} duplicate path(s).`);
   }
@@ -2433,6 +2488,8 @@ export async function buildPakPatchToDisk(params: {
     pakVersion: pakVerification.pakVersion || basePakVersion,
     stagedFiles: expectedStagedFiles,
     fontReplacements,
+    pakParity,
+    pakParityPassed: pakParity.fontParityPassed,
     dataTableVerification: {
       translatedUassetCount,
       updatedCount: stagedUassets.updatedCount,

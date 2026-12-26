@@ -141,16 +141,23 @@ internal static class Program
         return WriteJson(new { ok = false, error = message }, 1);
     }
 
+    private static EngineVersion? LastSucceededUAssetVersion;
+
     private static (UAsset? Asset, EngineVersion? Version, string? Error) TryLoadUAsset(string uassetPath)
     {
         string? lastError = null;
-        foreach (var ver in CandidateUAssetVersions)
+        var orderedVersions = LastSucceededUAssetVersion.HasValue
+            ? new[] { LastSucceededUAssetVersion.Value }.Concat(CandidateUAssetVersions.Where(v => v != LastSucceededUAssetVersion.Value))
+            : CandidateUAssetVersions.AsEnumerable();
+
+        foreach (var ver in orderedVersions)
         {
             try
             {
                 var asset = new UAsset(uassetPath, ver);
                 if (asset.Exports.Count > 0)
                 {
+                    LastSucceededUAssetVersion = ver;
                     return (asset, ver, null);
                 }
             }
@@ -884,8 +891,30 @@ internal static class Program
         return companions;
     }
 
+    private static bool IsNonUiBinaryAssetName(string lowerPath)
+    {
+        string file = Path.GetFileNameWithoutExtension(lowerPath);
+        return file.StartsWith("t_")
+            || file.StartsWith("m_")
+            || file.StartsWith("mi_")
+            || file.StartsWith("sm_")
+            || file.StartsWith("sk_")
+            || file.StartsWith("a_")
+            || file.StartsWith("am_")
+            || file.StartsWith("s_")
+            || file.StartsWith("sfx_")
+            || file.StartsWith("cue_")
+            || file.StartsWith("vfx_")
+            || file.StartsWith("ns_")
+            || lowerPath.Contains("/textures/")
+            || lowerPath.Contains("/materials/")
+            || lowerPath.Contains("/meshes/")
+            || lowerPath.Contains("/animations/");
+    }
+
     private static bool IsUiWidgetCandidatePath(string lowerPath)
     {
+        if (IsNonUiBinaryAssetName(lowerPath)) return false;
         return lowerPath.Contains("/ui/")
             || lowerPath.Contains("_ui/")
             || lowerPath.Contains("5_ui/")
@@ -899,8 +928,6 @@ internal static class Program
             || lowerPath.Contains("subtitleassetuserdata")
             || lowerPath.Contains("caption")
             || lowerPath.Contains("dialogue")
-            || lowerPath.Contains("dialoguewave")
-            || lowerPath.Contains("soundwave")
             || lowerPath.Contains("setting")
             || lowerPath.Contains("option")
             || lowerPath.Contains("pause")
@@ -909,12 +936,9 @@ internal static class Program
             || lowerPath.Contains("popup")
             || lowerPath.Contains("loading")
             || lowerPath.Contains("commonui")
-            || lowerPath.Contains("style")
+            || lowerPath.Contains("textstyle")
             || lowerPath.Contains("notif")
-            || lowerPath.Contains("credit")
-            || lowerPath.Contains("control")
-            || lowerPath.Contains("audio")
-            || lowerPath.Contains("graphics");
+            || lowerPath.Contains("credit");
     }
 
     private static bool ContainsAssetTokenBoundary(string haystack, string token)
@@ -1468,21 +1492,20 @@ internal static class Program
                     string lower = vPath.ToLowerInvariant();
                     bool isDirectFontFile = lower.EndsWith(".ttf") || lower.EndsWith(".otf") || lower.EndsWith(".ufont");
                     string noUassetExtLower = lower.EndsWith(".uasset") ? lower[..^7] : lower;
-                    bool isFontUassetHint = lower.EndsWith(".uasset")
-                        && (ufontBasePaths.Contains(noUassetExtLower)
-                            || lower.Contains("/fonts/")
-                            || lower.Contains("/font/")
-                            || lower.Contains("/5_ui/")
-                            || lower.Contains("/ui/")
-                            || lower.Contains("_ui/")
-                            || lower.Contains("fontface")
-                            || lower.Contains("_font")
-                            || lower.Contains("typeface")
-                            || lower.Contains("compositefont")
-                            || lower.Contains("slate")
-                            || lower.Contains("commonui")
-                            || lower.Contains("textstyle")
-                            || lower.Contains("fontstyle"));
+                    string fileNoExt = Path.GetFileNameWithoutExtension(lower);
+                    bool isExplicitFontHint = ufontBasePaths.Contains(noUassetExtLower)
+                        || lower.Contains("/fonts/")
+                        || lower.Contains("/font/")
+                        || lower.Contains("fontface")
+                        || lower.Contains("_font")
+                        || lower.Contains("font_")
+                        || lower.Contains("typeface")
+                        || lower.Contains("compositefont")
+                        || lower.Contains("textstyle")
+                        || lower.Contains("fontstyle")
+                        || lower.Contains("slate/fonts");
+                    bool isFiveUiFontContainer = lower.Contains("/5_ui/") && !IsNonUiBinaryAssetName(lower) && !fileNoExt.StartsWith("wbp_") && !fileNoExt.StartsWith("bp_");
+                    bool isFontUassetHint = lower.EndsWith(".uasset") && (isExplicitFontHint || isFiveUiFontContainer);
 
                     if (!isDirectFontFile && !isFontUassetHint) continue;
 
@@ -1645,7 +1668,7 @@ internal static class Program
                     int uiScanned = 0;
                     foreach (var kv in provider.Files)
                     {
-                        if (uiScanned >= 6000) break;
+                        if (uiScanned >= 2000) break;
                         string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
                         string lower = vPath.ToLowerInvariant();
                         if (!lower.EndsWith(".uasset")) continue;
@@ -1653,7 +1676,7 @@ internal static class Program
                         uiScanned++;
 
                         byte[]? bytes = kv.Value.SafeRead();
-                        if (bytes is null || bytes.Length == 0 || bytes.Length > 3 * 1024 * 1024) continue;
+                        if (bytes is null || bytes.Length == 0 || bytes.Length > 1536 * 1024) continue;
                         string ascii = Encoding.Latin1.GetString(bytes);
 
                         foreach (var cand in fontCandidates)

@@ -62,6 +62,13 @@ export interface FontInspectionResult {
   mkhedruliComplete: boolean;
   mtavruliComplete: boolean;
   nuskhuriComplete?: boolean;
+  asomtavruliComplete?: boolean;
+  mkhedruliCount?: number;
+  asomtavruliCount?: number;
+  mtavruliCount?: number;
+  nuskhuriCount?: number;
+  missingMtavruliCodePoints?: string[];
+  projectMissingMtavruli?: string[];
   latinComplete?: boolean;
   punctuationComplete?: boolean;
   digitsComplete?: boolean;
@@ -76,10 +83,17 @@ export interface FontInspectionResult {
   metrics?: FontMetricsInfo;
 }
 
-const GEORGIAN_BASIC_MKHEDRULI = Array.from({ length: 33 }, (_, i) => 0x10d0 + i); // ა–ჰ
-const GEORGIAN_BASIC_ASOMTAVRULI = Array.from({ length: 38 }, (_, i) => 0x10a0 + i);
-const GEORGIAN_EXTENDED_MTAVRULI = Array.from({ length: 48 }, (_, i) => 0x1c90 + i);
-const GEORGIAN_SUPPLEMENT_NUSKHURI = Array.from({ length: 38 }, (_, i) => 0x2d00 + i);
+const GEORGIAN_BASIC_MKHEDRULI = Array.from({ length: 33 }, (_, i) => 0x10d0 + i); // ა–ჰ (33)
+const GEORGIAN_BASIC_ASOMTAVRULI = Array.from({ length: 38 }, (_, i) => 0x10a0 + i); // Ⴀ–Ⴥ (38)
+// Standard Unicode 11+ Georgian Extended (Mtavruli): U+1C90..U+1CBA (43) + U+1CBD..U+1CBF (3) = 46 assigned code points
+// U+1CBB and U+1CBC are reserved/unassigned in Unicode and must NOT be counted as missing.
+const GEORGIAN_EXTENDED_MTAVRULI = [
+  ...Array.from({ length: 43 }, (_, i) => 0x1c90 + i),
+  0x1cbd,
+  0x1cbe,
+  0x1cbf,
+];
+const GEORGIAN_SUPPLEMENT_NUSKHURI = Array.from({ length: 38 }, (_, i) => 0x2d00 + i); // ⴀ–ⴥ (38)
 const GEORGIAN_PUNCTUATION = [0x201e, 0x201c, 0x2013, 0x2014, 0x2026];
 const ASCII_DIGITS = Array.from({ length: 10 }, (_, i) => 0x0030 + i); // 0–9
 const LATIN_LETTERS = [
@@ -624,9 +638,17 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
     cmap,
   );
 
-  const mkhedruliComplete = GEORGIAN_BASIC_MKHEDRULI.every((cp) => cmap.has(cp));
-  const mtavruliComplete = GEORGIAN_EXTENDED_MTAVRULI.every((cp) => cmap.has(cp));
-  const nuskhuriComplete = GEORGIAN_SUPPLEMENT_NUSKHURI.every((cp) => cmap.has(cp));
+  const mkhedruliCount = GEORGIAN_BASIC_MKHEDRULI.filter((cp) => cmap.has(cp)).length;
+  const asomtavruliCount = GEORGIAN_BASIC_ASOMTAVRULI.filter((cp) => cmap.has(cp)).length;
+  const missingMtavruliCps = GEORGIAN_EXTENDED_MTAVRULI.filter((cp) => !cmap.has(cp));
+  const mtavruliCount = GEORGIAN_EXTENDED_MTAVRULI.length - missingMtavruliCps.length;
+  const nuskhuriCount = GEORGIAN_SUPPLEMENT_NUSKHURI.filter((cp) => cmap.has(cp)).length;
+  const missingMtavruliCodePoints = missingMtavruliCps.map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`);
+
+  const mkhedruliComplete = mkhedruliCount === GEORGIAN_BASIC_MKHEDRULI.length;
+  const asomtavruliComplete = asomtavruliCount === GEORGIAN_BASIC_ASOMTAVRULI.length;
+  const mtavruliComplete = missingMtavruliCps.length === 0;
+  const nuskhuriComplete = nuskhuriCount === GEORGIAN_SUPPLEMENT_NUSKHURI.length;
   const missingLatin = LATIN_LETTERS
     .filter((cp) => !cmap.has(cp))
     .map((cp) => String.fromCodePoint(cp));
@@ -643,6 +665,7 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
   // Verify ALL non-whitespace unique characters used across project texts (Georgian, Latin, symbols, punctuation)
   const uniqueProjectChars = new Set<string>();
   const projectMissingSet = new Set<string>();
+  const projectMissingMtavruliSet = new Set<string>();
   for (const text of extraProjectTexts) {
     for (const ch of text) {
       const cp = ch.codePointAt(0);
@@ -651,6 +674,9 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
       uniqueProjectChars.add(ch);
       if (!cmap.has(cp)) {
         projectMissingSet.add(ch);
+        if (cp >= 0x1c90 && cp <= 0x1cbf) {
+          projectMissingMtavruliSet.add(`U+${cp.toString(16).toUpperCase().padStart(4, '0')}`);
+        }
       }
     }
   }
@@ -682,6 +708,13 @@ export function inspectFontBinary(buffer: ArrayBuffer | Uint8Array, extraProject
     mkhedruliComplete,
     mtavruliComplete,
     nuskhuriComplete,
+    asomtavruliComplete,
+    mkhedruliCount,
+    asomtavruliCount,
+    mtavruliCount,
+    nuskhuriCount,
+    missingMtavruliCodePoints,
+    projectMissingMtavruli: Array.from(projectMissingMtavruliSet).sort(),
     latinComplete,
     punctuationComplete,
     digitsComplete,

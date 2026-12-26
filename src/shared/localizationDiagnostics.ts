@@ -14,6 +14,11 @@ import type {
   UserFontItem,
 } from './types.js';
 import { detectLocalizationCulture } from './parsers/locEntryValidator.js';
+import {
+  analyzeEngineFontFaceLinks,
+  detectDuplicateFontBinaries,
+  isFiveUiFontPath,
+} from './pakParity.js';
 
 export const DEFAULT_UNREAL_MODS_DIR = 'C:\\Games\\I Have No Change\\IHaveNoChange\\Content\\Paks\\~mods';
 
@@ -261,7 +266,7 @@ function inferWeightFromLabel(label: string): number {
   if (/black|heavy/.test(lower)) return 900;
   if (/extrabold|ultrabold/.test(lower)) return 800;
   if (/semibold|demibold/.test(lower)) return 600;
-  if (/(^|[^a-z])bold([^a-z]|$)|bolditalic/.test(lower)) return 700;
+  if (/bold/.test(lower)) return 700;
   if (/medium/.test(lower)) return 500;
   if (/extralight|ultralight/.test(lower)) return 200;
   if (/light/.test(lower)) return 300;
@@ -272,7 +277,10 @@ function inferWeightFromLabel(label: string): number {
 function normalizeFontFamilyBase(raw: string): string {
   return raw
     .replace(/\.(ttf|otf|ufont|uasset)$/i, '')
+    .replace(/^ofont[_-]?ru[_-]?/i, '')
     .replace(/[_-]?(extra|ultra|semi|demi)?(black|heavy|bold|medium|regular|book|light|thin|italic|oblique|condensed|narrow|mono|sans|serif)\b/gi, ' ')
+    .replace(/\b(pt\s*sans|ptsans)\b/gi, 'ptsans')
+    .replace(/\b(times\s*new\s*roman)\b/gi, 'times')
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -480,6 +488,85 @@ export function applyBulkFontIntegration(
     appliedCount,
     skippedUnsupported,
     skippedReasons,
+    distinctReplacementIdsUsed: assignedReplacementIds.size,
+    singleBinaryCollapseWarning,
+  };
+}
+
+/**
+ * Assigns a Georgian font (with automatic style/weight variant matching inside the same family)
+ * to a targeted group of game fonts (e.g. all 5_UI fonts or all EngineFonts/Faces/*.ufont).
+ * By default preserves existing custom user assignments and noReplacementNeeded flags.
+ */
+export function applyGroupFontIntegration(
+  gameFonts: GameFontAsset[],
+  groupFilter: ((font: GameFontAsset) => boolean) | string[],
+  replacementFontId: string,
+  userFonts: UserFontItem[],
+  options?: { overrideExisting?: boolean },
+): {
+  updated: GameFontAsset[];
+  appliedCount: number;
+  preservedCustomCount: number;
+  skippedUnsupported: string[];
+  distinctReplacementIdsUsed: number;
+  singleBinaryCollapseWarning: boolean;
+} {
+  const pathSet = Array.isArray(groupFilter)
+    ? new Set(groupFilter.map((p) => p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase()))
+    : null;
+  const matches = (font: GameFontAsset) =>
+    pathSet
+      ? pathSet.has(font.internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase())
+      : (groupFilter as (f: GameFontAsset) => boolean)(font);
+
+  const overrideExisting = Boolean(options?.overrideExisting);
+  let appliedCount = 0;
+  let preservedCustomCount = 0;
+  const skippedUnsupported: string[] = [];
+  const assignedReplacementIds = new Set<string>();
+  const assignedStyleKeys = new Set<string>();
+
+  const updated = gameFonts.map((font) => {
+    if (font.isStale || !matches(font)) return font;
+    if (!overrideExisting && (font.replacementFontId || font.noReplacementNeeded)) {
+      preservedCustomCount += 1;
+      return font;
+    }
+    const compat = computeFontCompatibility(font);
+    if (compat !== 'full' && compat !== 'partial') {
+      skippedUnsupported.push(font.name);
+      return font;
+    }
+    const matchedReplacementId =
+      userFonts.length > 1
+        ? selectStyleMatchedUserFont(font, replacementFontId, userFonts)?.id ?? replacementFontId
+        : replacementFontId;
+
+    appliedCount += 1;
+    assignedReplacementIds.add(matchedReplacementId);
+    const sig = inferGameFontStyleSignature(font);
+    assignedStyleKeys.add(`${sig.weight}:${sig.isItalic ? 'i' : 'n'}:${sig.isCondensed ? 'c' : 'r'}`);
+    return {
+      ...font,
+      replacementFontId: matchedReplacementId,
+      noReplacementNeeded: false,
+      status: 'assigned' as const,
+      workflowStatus: 'replacement_assigned' as const,
+      rebuildValidated: false,
+      lastBuildStatus: 'none' as const,
+      lastBuildError: undefined,
+    };
+  });
+
+  const singleBinaryCollapseWarning =
+    appliedCount >= 3 && assignedStyleKeys.size >= 2 && assignedReplacementIds.size === 1;
+
+  return {
+    updated,
+    appliedCount,
+    preservedCustomCount,
+    skippedUnsupported,
     distinctReplacementIdsUsed: assignedReplacementIds.size,
     singleBinaryCollapseWarning,
   };
@@ -1461,6 +1548,56 @@ export function diagnoseFontRendering(params: {
     },
   ];
 
+  // Parity metrics for 5_UI inventory, Engine FontFaces, duplicate binaries & Mtavruli
+  const fiveUiFonts = fonts.filter((f) => isFiveUiFontPath(f.internalPath) && !f.isStale);
+  const fiveUiTotalCount = fiveUiFonts.length;
+  const unreplaced5UiCount = fiveUiFonts.filter(
+    (f) => !f.replacementFontId && !f.noReplacementNeeded && !(f.hasGeorgianGlyphs && f.georgianCoveragePct >= 95),
+  ).length;
+  const duplicateBinaryGroups = params.replacements ? detectDuplicateFontBinaries(params.replacements) : [];
+  const engineFaceLinks = analyzeEngineFontFaceLinks(fonts, params.replacements);
+  const missingEngineFontFaces = engineFaceLinks
+    .filter((l) => l.slateAssigned && !l.engineFaceAssigned)
+    .map((l) => l.engineFacePath);
+  const missingMtavruliCodePoints = Array.from(
+    new Set(
+      (params.replacements ?? [])
+        .filter((r) => r.validated)
+        .flatMap((r) => r.projectMissingMtavruli ?? []),
+    ),
+  ).sort();
+  const hasCollapseGroup = duplicateBinaryGroups.some((g) => g.isCollapse);
+  const pakParityStatus: FontRenderingReport['pakParityStatus'] = params.pakVerification?.pakParity
+    ? params.pakVerification.pakParity.fontParityPassed
+      ? 'pass'
+      : 'fail'
+    : undefined;
+
+  if (unreplaced5UiCount > 0) {
+    warningsKa.push(
+      `5_UI ფონტების ${unreplaced5UiCount}/${fiveUiTotalCount} ფაილი ჩაუნაცვლებელია — თამაშის Settings/UI ეკრანებზე შეიძლება კითხვის ნიშნები (?) გამოჩნდეს.`,
+    );
+    warningsEn.push(
+      `${unreplaced5UiCount}/${fiveUiTotalCount} game 5_UI font(s) remain unreplaced — Settings/UI screens may display question marks (?).`,
+    );
+  }
+  if (missingEngineFontFaces.length > 0) {
+    warningsKa.push(
+      `${missingEngineFontFaces.length} EngineFonts/Faces/*.ufont ფონტი არ არის სინქრონიზებული Slate TTF ჩანაცვლებებთან.`,
+    );
+    warningsEn.push(
+      `${missingEngineFontFaces.length} EngineFonts/Faces/*.ufont companion(s) are not synced with replaced Slate TTF fonts.`,
+    );
+  }
+  if (missingMtavruliCodePoints.length > 0) {
+    warningsKa.push(
+      `ჩანაცვლებულ ფონტებს აკლია პროექტში გამოყენებული მთავრული სიმბოლო(ები): ${missingMtavruliCodePoints.slice(0, 8).join(', ')}.`,
+    );
+    warningsEn.push(
+      `Rebuilt fonts are missing Mtavruli code point(s) used in project texts: ${missingMtavruliCodePoints.slice(0, 8).join(', ')}.`,
+    );
+  }
+
   let status: FontRenderingReport['status'] = 'full';
   if (totalGameFonts === 0) {
     status = 'missing_glyphs';
@@ -1470,6 +1607,11 @@ export function diagnoseFontRendering(params: {
     status = 'unsupported_structure';
   } else if (
     unreplacedFonts.length > 0 ||
+    unreplaced5UiCount > 0 ||
+    missingEngineFontFaces.length > 0 ||
+    hasCollapseGroup ||
+    missingMtavruliCodePoints.length > 0 ||
+    pakParityStatus === 'fail' ||
     (fontCoveragePct !== null && fontCoveragePct < 90) ||
     failedRebuilds.length > 0 ||
     offlineAtlasCount > 0 ||
@@ -1487,11 +1629,19 @@ export function diagnoseFontRendering(params: {
     discovered: fonts.length,
     alreadyGeorgian: fonts.filter((f) => f.hasGeorgianGlyphs && f.georgianCoveragePct >= 95).length,
     assigned: replacedFonts.length,
-    rebuilt: (params.replacements ?? []).filter((r) => r.rebuiltMethod !== 'skipped_unsupported' && r.status !== 'failed').length,
+    rebuilt: (params.replacements ?? []).filter(
+      (r) =>
+        r.rebuiltMethod !== 'skipped_unsupported' &&
+        r.rebuiltMethod !== 'unassigned' &&
+        r.rebuiltMethod !== 'preserved_original' &&
+        r.status !== 'failed',
+    ).length,
     validated: validatedRebuiltCount,
     manualInspection: fonts.filter((f) => computeFontCompatibility(f) === 'manual_inspection').length,
     noReplacementNeeded: fonts.filter((f) => Boolean(f.noReplacementNeeded)).length,
-    skipped: (params.replacements ?? []).filter((r) => r.rebuiltMethod === 'skipped_unsupported' || r.status === 'skipped').length,
+    skipped: (params.replacements ?? []).filter(
+      (r) => r.rebuiltMethod === 'skipped_unsupported' || r.rebuiltMethod === 'unassigned' || r.status === 'skipped',
+    ).length,
     failed: (params.replacements ?? []).filter((r) => r.status === 'failed').length,
   };
 
@@ -1510,6 +1660,12 @@ export function diagnoseFontRendering(params: {
     unreplacedFontNames,
     uncoveredScreens,
     compositeUnmappedWarnings,
+    duplicateBinaryGroups,
+    missingEngineFontFaces,
+    unreplaced5UiCount,
+    fiveUiTotalCount,
+    missingMtavruliCodePoints,
+    pakParityStatus,
     inGameVerified: Boolean(params.inGameVerified),
     fontVerificationStages,
     buildTotals,
