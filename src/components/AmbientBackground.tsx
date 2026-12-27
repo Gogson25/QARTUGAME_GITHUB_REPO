@@ -277,6 +277,33 @@ function buildParticles(
     return items;
   }
 
+  if (effect === 'celebration_shimmer') {
+    const count = countFor(48, 20, previewMode ? 32 : 84);
+    for (let i = 0; i < count; i++) {
+      const depth = 0.5 + rand() * 0.7;
+      items.push({
+        x: rand() * w,
+        y: rand() * h,
+        vx: (-4 + rand() * 8) * depth,
+        vy: -(8 + rand() * 14) * depth,
+        size: (1.0 + rand() * 1.45) * sizeMult,
+        baseAlpha: 0.34 + rand() * 0.44,
+        phase: rand() * Math.PI * 2,
+        twinkleSpeed: 1.3 + rand() * 1.7,
+        twinkleSpeed2: 0.55 + rand() * 0.9,
+        depth,
+        sparkle: rand() > 0.55,
+        hueShift: rand(),
+        rot: 0,
+        rotSpeed: 0,
+        swayAmp: 6 + rand() * 10,
+        layer,
+        effect,
+      });
+    }
+    return items;
+  }
+
   return items;
 }
 
@@ -567,6 +594,41 @@ export function AmbientBackground({ theme, previewMode = false, className = '' }
           ctx.ellipse(0, 0, p.size, p.size * 0.45, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
+        } else if (p.effect === 'celebration_shimmer') {
+          const isGold = p.hueShift < 0.62;
+          const isPearl = p.hueShift >= 0.85;
+          const r = isPearl ? 248 : isGold ? 242 : tintRgb.r;
+          const g = isPearl ? 244 : isGold ? 210 : tintRgb.g;
+          const b = isPearl ? 236 : isGold ? 132 : tintRgb.b;
+          const pulse = userStopped
+            ? 0.75
+            : 0.18 + 0.82 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * p.twinkleSpeed + p.phase), 2);
+          const sa = Math.min(1, alpha * pulse);
+          if (glowStrength > 0.05) {
+            const haloR = p.size * (3.0 + glowStrength * 2.4);
+            const grad = ctx.createRadialGradient(dx, dy, 0, dx, dy, haloR);
+            grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(sa * 0.42 * glowStrength).toFixed(3)})`);
+            grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(dx, dy, haloR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${sa.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(dx, dy, p.size, 0, Math.PI * 2);
+          ctx.fill();
+          if (p.sparkle && pulse > 0.58) {
+            const arm = p.size * (2.0 + 1.8 * ((pulse - 0.58) / 0.42));
+            ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(sa * 0.7).toFixed(3)})`;
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.moveTo(dx - arm, dy);
+            ctx.lineTo(dx + arm, dy);
+            ctx.moveTo(dx, dy - arm);
+            ctx.lineTo(dx, dy + arm);
+            ctx.stroke();
+          }
         }
       }
     };

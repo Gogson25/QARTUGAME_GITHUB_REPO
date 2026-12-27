@@ -91,7 +91,24 @@ import { ImportWizardModal, type ImportCompletePayload } from './components/Impo
 import { TestBuildModal } from './components/TestBuildModal';
 import { WorkflowGuideBar } from './components/WorkflowGuideBar';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { AmbientBackground } from './components/AmbientBackground';
+import { ThemeEnvironment } from './components/themes/ThemeEnvironment';
+import { WelcomeOnboardingModal } from './components/WelcomeOnboardingModal';
+import { GuidedTourOverlay } from './components/GuidedTourOverlay';
+import {
+  advanceOnboardingStep,
+  advanceTourStep,
+  completeOnboardingState,
+  createDefaultOnboardingState,
+  createDefaultTourState,
+  evaluateFirstRunOnboarding,
+  type GuidedTourStep,
+  previousTourStep,
+  sanitizeOnboardingState,
+  sanitizeTourState,
+  skipOnboardingState,
+  skipTourState,
+  startOrRestartTourState,
+} from './shared/onboarding';
 import { DashboardView } from './views/DashboardView';
 import { SetupCenterView } from './views/SetupCenterView';
 import { GamesLibraryView } from './views/GamesLibraryView';
@@ -250,6 +267,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   const setSection = (next: NavSection) => {
     if (next === 'archives') {
@@ -728,17 +747,6 @@ export default function App() {
   useEffect(() => {
     if (isDesktop && window.qartuAPI) {
       const api = window.qartuAPI;
-      void api.dbGetSettings().then((saved) => {
-        if (saved && Object.keys(saved).length > 0) {
-          const resolvedCloseToTray = saved.closeToTray ?? saved.minimizeToTray ?? true;
-          setSettings((prev) => ({
-            ...prev,
-            ...saved,
-            closeToTray: resolvedCloseToTray,
-            minimizeToTray: resolvedCloseToTray,
-          }));
-        }
-      });
       void api.checkToolRegistry().then(setTools);
       void api.getHardwareInfo().then(setHardware);
       void api.dbGetTm().then((rows) => setTmEntries(rows.map(normalizeTmRecord)));
@@ -749,7 +757,46 @@ export default function App() {
       if (api.fontsGetGlobalUsage) {
         void api.fontsGetGlobalUsage().then(setDesktopGlobalFontUsage).catch(() => {});
       }
-      void api.dbGetProjects().then(async (dbProjects) => {
+      // Wait for both settings and projects before deciding first-run onboarding
+      void Promise.all([api.dbGetSettings(), api.dbGetProjects()]).then(async ([saved, dbProjects]) => {
+        const hasPersistedSettings = Boolean(saved && Object.keys(saved).length > 0);
+        const sanitizedOnboarding = sanitizeOnboardingState(saved?.onboarding);
+        const sanitizedTour = sanitizeTourState(saved?.tour);
+        const decision = evaluateFirstRunOnboarding({
+          hasPersistedSettings,
+          existingProjectsCount: dbProjects.length,
+          onboarding: sanitizedOnboarding,
+        });
+
+        let resolvedOnboarding = sanitizedOnboarding;
+        if (decision.markExistingSilent) {
+          resolvedOnboarding = createDefaultOnboardingState({
+            status: 'completed',
+            installDetectedAsExisting: true,
+            completedAt: new Date().toISOString(),
+          });
+          void api.dbSaveSettings({ onboarding: resolvedOnboarding });
+        } else if (decision.shouldShow && !resolvedOnboarding) {
+          resolvedOnboarding = createDefaultOnboardingState({ status: 'in_progress' });
+          void api.dbSaveSettings({ onboarding: resolvedOnboarding });
+        }
+
+        if (hasPersistedSettings || resolvedOnboarding || sanitizedTour) {
+          const resolvedCloseToTray = saved?.closeToTray ?? saved?.minimizeToTray ?? true;
+          setSettings((prev) => ({
+            ...prev,
+            ...(saved ?? {}),
+            closeToTray: resolvedCloseToTray,
+            minimizeToTray: resolvedCloseToTray,
+            ...(resolvedOnboarding ? { onboarding: resolvedOnboarding } : {}),
+            ...(sanitizedTour ? { tour: sanitizedTour } : {}),
+          }));
+        }
+
+        if (decision.shouldShow) {
+          setOnboardingOpen(true);
+        }
+
         // Hydrate any cached covers from SQLite artwork_cache
         const hydratedProjects = await Promise.all(
           dbProjects.map(async (p) => {
@@ -818,7 +865,21 @@ export default function App() {
       const bRec = listBrowserRecoveryPoints();
       setRecoveryPoints(bRec);
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) return;
+      if (!saved) {
+        const freshDecision = evaluateFirstRunOnboarding({
+          hasPersistedSettings: false,
+          existingProjectsCount: 0,
+          onboarding: undefined,
+        });
+        if (freshDecision.shouldShow) {
+          setSettings((prev) => ({
+            ...prev,
+            onboarding: createDefaultOnboardingState({ status: 'in_progress' }),
+          }));
+          setOnboardingOpen(true);
+        }
+        return;
+      }
       const parsed = JSON.parse(saved) as Partial<{
         projects: GameProject[];
         activeProjectId: string;
@@ -837,6 +898,7 @@ export default function App() {
         settings: AppSettings;
         logs: DiagnosticLogEntry[];
       }>;
+      const existingProjectsCount = Array.isArray(parsed.projects) ? parsed.projects.length : 0;
       if (Array.isArray(parsed.projects)) setProjects(parsed.projects);
       let rememberedBrowserId = '';
       try {
@@ -867,6 +929,25 @@ export default function App() {
       if (Array.isArray(parsed.builds)) setBuilds(parsed.builds);
       if (Array.isArray(parsed.restorePoints)) setRestorePoints(parsed.restorePoints);
       if (Array.isArray(parsed.checklist)) setChecklist(parsed.checklist);
+
+      const sanitizedOnboarding = sanitizeOnboardingState(parsed.settings?.onboarding);
+      const sanitizedTour = sanitizeTourState(parsed.settings?.tour);
+      const decision = evaluateFirstRunOnboarding({
+        hasPersistedSettings: Boolean(parsed.settings),
+        existingProjectsCount,
+        onboarding: sanitizedOnboarding,
+      });
+      let resolvedOnboarding = sanitizedOnboarding;
+      if (decision.markExistingSilent) {
+        resolvedOnboarding = createDefaultOnboardingState({
+          status: 'completed',
+          installDetectedAsExisting: true,
+          completedAt: new Date().toISOString(),
+        });
+      } else if (decision.shouldShow && !resolvedOnboarding) {
+        resolvedOnboarding = createDefaultOnboardingState({ status: 'in_progress' });
+      }
+
       if (parsed.settings) {
         const resolvedCloseToTray = parsed.settings.closeToTray ?? parsed.settings.minimizeToTray ?? true;
         setSettings({
@@ -882,8 +963,20 @@ export default function App() {
             maxBackupsPerProject: 10,
             ...(parsed.settings.backupSettings ?? {}),
           },
+          ...(resolvedOnboarding ? { onboarding: resolvedOnboarding } : {}),
+          ...(sanitizedTour ? { tour: sanitizedTour } : {}),
         });
+      } else if (resolvedOnboarding || sanitizedTour) {
+        setSettings((prev) => ({
+          ...prev,
+          ...(resolvedOnboarding ? { onboarding: resolvedOnboarding } : {}),
+          ...(sanitizedTour ? { tour: sanitizedTour } : {}),
+        }));
       }
+      if (decision.shouldShow) {
+        setOnboardingOpen(true);
+      }
+
       if (Array.isArray(parsed.logs)) setLogs(parsed.logs);
       if (bRec.length > 0) {
         setSaveState({ status: 'recovery_available', dirtyCount: 0, lastSavedAt: bRec[0].createdAt });
@@ -968,6 +1061,32 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleStartTour = () => {
+    setCommandPaletteOpen(false);
+    setOnboardingOpen(false);
+    setPreviewTheme(null);
+    updateSettings({ tour: startOrRestartTourState(0) });
+    setTourOpen(true);
+  };
+
+  const handleOpenWelcome = () => {
+    setCommandPaletteOpen(false);
+    setTourOpen(false);
+    const current = settings.onboarding ?? createDefaultOnboardingState();
+    updateSettings({ onboarding: { ...current, status: 'in_progress', currentStep: 0 } });
+    setOnboardingOpen(true);
+  };
+
+  const handleTourNavigateForStep = (step: GuidedTourStep) => {
+    if (!step.navigateTo) return;
+    if (step.navigateTo === 'settings' && step.settingsTab) {
+      setSettingsTab(step.settingsTab);
+      setSectionRaw('settings');
+      return;
+    }
+    setSection(step.navigateTo);
   };
 
   const projectsWithStats = useMemo(
@@ -2265,11 +2384,15 @@ export default function App() {
 
   return (
     <div className="qg-ambient-bg relative flex h-screen w-full overflow-hidden text-[var(--qg-text)]">
-      {/* Unified Ambient Background Layer (zero pointer events, pauses when hidden) */}
-      <AmbientBackground theme={previewTheme ?? settings.theme} />
+      {/* Unified Layered Theme Environment: illustrated world + foreground + continuous particles */}
+      <ThemeEnvironment
+        theme={previewTheme ?? settings.theme}
+        variant={section === 'dashboard' ? 'dashboard' : 'workspace'}
+      />
 
       {/* Compact Atmospheric Left Navigation Sidebar */}
       <aside
+        data-tour="sidebar-nav"
         className={`qg-rail-surface fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden border-r border-[var(--qg-border)] transition-[width,transform] duration-200 ease-out lg:static lg:z-10 lg:translate-x-0 ${
           sidebarCollapsed ? 'lg:w-[60px] w-[238px]' : 'w-[238px]'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
@@ -2335,6 +2458,7 @@ export default function App() {
                 <button
                   key={id}
                   type="button"
+                  data-tour={id === 'add_game' ? 'nav-add-game' : undefined}
                   onClick={() => {
                     if (id === 'add_game') setWizardOpen(true);
                     else setSection(id);
@@ -2451,6 +2575,9 @@ export default function App() {
                       <button
                         key={id}
                         type="button"
+                        data-tour={
+                          id === 'translation' || id === 'fonts' || id === 'build' ? `nav-${id}` : undefined
+                        }
                         onClick={() => {
                           setSection(id as NavSection);
                           setSidebarOpen(false);
@@ -2496,6 +2623,9 @@ export default function App() {
                     <button
                       key={id}
                       type="button"
+                      data-tour={
+                        id === 'translation' || id === 'fonts' || id === 'build' ? `nav-${id}` : undefined
+                      }
                       onClick={() => {
                         setSection(id as NavSection);
                         setSidebarOpen(false);
@@ -2540,6 +2670,7 @@ export default function App() {
                 <button
                   key={id}
                   type="button"
+                  data-tour={id === 'settings' ? 'nav-settings' : undefined}
                   onClick={() => {
                     setSection(id as NavSection);
                     setSidebarOpen(false);
@@ -2572,6 +2703,7 @@ export default function App() {
           <div className={`grid gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 ${sidebarCollapsed ? 'lg:grid-cols-1 grid-cols-4' : 'grid-cols-4'}`}>
             <button
               type="button"
+              data-tour="dock-theme"
               onClick={() => {
                 setSettingsTab('theme');
                 setSectionRaw('settings');
@@ -2603,6 +2735,7 @@ export default function App() {
             </button>
             <button
               type="button"
+              data-tour="dock-help"
               onClick={() => {
                 setSection('about');
                 setSidebarOpen(false);
@@ -2670,6 +2803,7 @@ export default function App() {
           {/* Real Interactive Search / Quick Command Palette Trigger */}
           <button
             type="button"
+            data-tour="global-search"
             onClick={() => setCommandPaletteOpen(true)}
             title={
               lang === 'ka'
@@ -2894,6 +3028,7 @@ export default function App() {
               isDesktop={isDesktop}
               projects={projectsWithStats}
               activeProjectId={activeProject?.id ?? ''}
+              theme={previewTheme ?? settings.theme}
               tmEntries={tmEntries}
               geminiModelId={settings.geminiModelId}
               backups={backups}
@@ -3177,7 +3312,11 @@ export default function App() {
                     onChangeChannel={(ch) => void handleChangeUpdateChannel(ch)}
                     onOpenReleasePage={handleOpenReleasePage}
                   />
-                  <HelpView lang={lang} />
+                  <HelpView
+                    lang={lang}
+                    onStartTour={handleStartTour}
+                    onOpenWelcome={handleOpenWelcome}
+                  />
                 </div>
               )}
               onUpdateSettings={updateSettings}
@@ -3220,6 +3359,7 @@ export default function App() {
 
       <StartupUpdateModal
         open={
+          !onboardingOpen &&
           updaterState.isStartupCheck &&
           !updaterState.deferredByUser &&
           (updaterState.stage === 'available' ||
@@ -3267,6 +3407,68 @@ export default function App() {
         onRunDiagnostics={() => {
           setSection('diagnostics');
           void handleRunDiagnostics(false);
+        }}
+        onStartTour={handleStartTour}
+        onOpenWelcome={handleOpenWelcome}
+      />
+
+      <WelcomeOnboardingModal
+        open={onboardingOpen}
+        lang={lang}
+        isDesktop={isDesktop}
+        theme={settings.theme}
+        geminiModelId={settings.geminiModelId}
+        onboarding={settings.onboarding ?? createDefaultOnboardingState()}
+        onChangeLang={(nextLang) => updateSettings({ interfaceLang: nextLang })}
+        onApplyTheme={(nextTheme) => updateSettings({ theme: nextTheme })}
+        onPreviewThemeChange={setPreviewTheme}
+        onStepChange={(nextStep) => {
+          const base = settings.onboarding ?? createDefaultOnboardingState();
+          updateSettings({ onboarding: advanceOnboardingStep(base, nextStep) });
+        }}
+        onSkip={() => {
+          const base = settings.onboarding ?? createDefaultOnboardingState();
+          updateSettings({ onboarding: skipOnboardingState(base) });
+          setPreviewTheme(null);
+          setOnboardingOpen(false);
+        }}
+        onComplete={(opts) => {
+          const base = settings.onboarding ?? createDefaultOnboardingState();
+          updateSettings({
+            onboarding: completeOnboardingState(base, {
+              geminiSkipped: opts.geminiSkipped,
+              geminiConfiguredAtOnboarding: opts.geminiConfiguredAtOnboarding,
+            }),
+          });
+          setPreviewTheme(null);
+          setOnboardingOpen(false);
+          if (opts.startTour) {
+            handleStartTour();
+          }
+        }}
+      />
+
+      <GuidedTourOverlay
+        open={tourOpen && !onboardingOpen}
+        lang={lang}
+        tour={settings.tour ?? createDefaultTourState()}
+        onNavigateForStep={handleTourNavigateForStep}
+        onNext={() => {
+          const base = settings.tour ?? createDefaultTourState({ status: 'in_progress' });
+          const next = advanceTourStep(base);
+          updateSettings({ tour: next });
+          if (next.status === 'completed') {
+            setTourOpen(false);
+          }
+        }}
+        onPrev={() => {
+          const base = settings.tour ?? createDefaultTourState({ status: 'in_progress' });
+          updateSettings({ tour: previousTourStep(base) });
+        }}
+        onSkip={() => {
+          const base = settings.tour ?? createDefaultTourState({ status: 'in_progress' });
+          updateSettings({ tour: skipTourState(base) });
+          setTourOpen(false);
         }}
       />
     </div>

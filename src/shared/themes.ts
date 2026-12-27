@@ -13,9 +13,11 @@ import type {
 
 export const THEME_SCHEMA_VERSION = 2;
 
+export type ThemePresetCategory = 'seasonal' | 'atmospheric' | 'signature' | 'special_edition' | 'classic';
+
 export interface ThemePalettePreset {
   id: Exclude<ThemePresetId, 'custom'>;
-  category: 'atmospheric' | 'classic';
+  category: ThemePresetCategory;
   nameKa: string;
   nameEn: string;
   descriptionKa: string;
@@ -29,6 +31,11 @@ export interface ThemePalettePreset {
   defaultAmbient: AmbientEffectId;
   defaultSecondaryAmbient: AmbientEffectId;
   ambientTint: string;
+  /** Optional 1-indexed months (1=Jan..12=Dec) when this preset is highlighted as featured seasonal */
+  featuredMonths?: number[];
+  /** Optional short badge label for seasonal / signature presets */
+  badgeKa?: string;
+  badgeEn?: string;
 }
 
 /** Backwards-compatible alias kept for any legacy imports */
@@ -69,6 +76,9 @@ export interface NormalizedThemeSettings extends ThemeSettings {
   ambient: ThemeAmbientSettings;
   advanced: ThemeAdvancedSettings;
   savedThemes: SavedCustomTheme[];
+  favorites: string[];
+  recentPresetIds: string[];
+  previousTheme: ThemeSnapshot | null;
 }
 
 export interface ContrastIssue {
@@ -171,20 +181,22 @@ export const AMBIENT_EFFECT_OPTIONS: Array<{
   { id: 'snowfall', labelKa: 'თოვა', labelEn: 'Snowfall', descKa: 'მსუბუქი და მშვიდი ფიფქების ცვენა', descEn: 'Quiet soft snowflakes falling in depth layers', kind: 'weather' },
   { id: 'gentle_rain', labelKa: 'ნაზი წვიმა', labelEn: 'Gentle Rain', descKa: 'დახრილი თხელი წვიმის შტრიხები', descEn: 'Fine diagonal rain streaks with minimal distraction', kind: 'weather' },
   { id: 'falling_leaves', labelKa: 'შემოდგომის ფოთლები', labelEn: 'Falling Leaves', descKa: 'ნელა მოფარფატე თბილი ფოთლები', descEn: 'Soft warm silhouettes drifting diagonally down', kind: 'weather' },
+  { id: 'celebration_shimmer', labelKa: 'საზეიმო ბრწყინვა', labelEn: 'Celebration Shimmer', descKa: 'ნაზი შამპანურისფერი ციმციმი და ბზინვარება', descEn: 'Restrained champagne-gold micro-sparkles drifting gently', kind: 'particle' },
   { id: 'none', labelKa: 'გამორთული', labelEn: 'None', descKa: 'ეფექტების გარეშე', descEn: 'Pure static backdrop without ambient motion', kind: 'none' },
 ];
 
 /** Maximum 2 compatible ambient layers so the workstation stays calm and legible. */
 const COMPATIBLE_SECONDARIES: Record<AmbientEffectId, AmbientEffectId[]> = {
   none: ['none'],
-  starfield: ['none', 'aurora', 'floating_dust', 'static_constellations'],
+  starfield: ['none', 'aurora', 'floating_dust', 'static_constellations', 'celebration_shimmer'],
   static_constellations: ['none', 'aurora', 'floating_dust'],
-  aurora: ['none', 'starfield', 'floating_dust', 'fireflies', 'snowfall'],
-  floating_dust: ['none', 'starfield', 'aurora', 'static_constellations'],
+  aurora: ['none', 'starfield', 'floating_dust', 'fireflies', 'snowfall', 'celebration_shimmer'],
+  floating_dust: ['none', 'starfield', 'aurora', 'static_constellations', 'celebration_shimmer'],
   fireflies: ['none', 'aurora', 'floating_dust'],
-  snowfall: ['none', 'aurora'],
+  snowfall: ['none', 'aurora', 'starfield'],
   gentle_rain: ['none', 'aurora'],
   falling_leaves: ['none', 'floating_dust'],
+  celebration_shimmer: ['none', 'starfield', 'aurora', 'floating_dust'],
 };
 
 export function getCompatibleSecondaryEffects(primary: AmbientEffectId): AmbientEffectId[] {
@@ -750,6 +762,543 @@ export const THEME_PRESETS: ThemePalette[] = [
     defaultSecondaryAmbient: 'none',
     ambientTint: '#A7D0D3',
   }),
+
+  // ——— Theme Presets 2.0: Seasonal Collection (7) ———
+  makePreset({
+    id: 'christmas_eve',
+    category: 'seasonal',
+    nameKa: 'შობის ღამე',
+    nameEn: 'Christmas Eve',
+    descriptionKa: 'მუქი ნაძვის სიმწვანე, თბილი ბორდო და ოქროსფერი სანთლის შუქი',
+    descriptionEn: 'Deep evergreen pine, warm cranberry undertones, and soft candlelight gold',
+    palette: {
+      canvas: '#0C1411',
+      rail: '#080F0C',
+      workspace: '#101A16',
+      surface: '#14211C',
+      elevated: '#1B2C26',
+      input: '#0A110E',
+      hover: '#22362E',
+      border: '#2A4036',
+      text: '#F2EFE8',
+      textSecondary: '#A8B8AF',
+      textMuted: '#73877C',
+      accent: '#E2B45C',
+      accentHover: '#ECC57A',
+      accentSoft: '#F5DCAA',
+      success: '#34BF8A',
+      warning: '#E6A94E',
+      error: '#DC616C',
+      ai: '#D47B86',
+    },
+    accentDim: '#9E742A',
+    accentContrast: '#1A1205',
+    backgroundStyle: 'radial_ambient',
+    gradientColorA: '#133024',
+    gradientColorB: '#33171F',
+    defaultAmbient: 'snowfall',
+    defaultSecondaryAmbient: 'aurora',
+    ambientTint: '#F2D7A0',
+    featuredMonths: [12],
+    badgeKa: 'ზამთარი',
+    badgeEn: 'Winter',
+  }),
+  makePreset({
+    id: 'new_year_celebration',
+    category: 'seasonal',
+    nameKa: 'ახალი წელი',
+    nameEn: 'New Year Celebration',
+    descriptionKa: 'ღრმა შუაღამის ინდიგო და ელეგანტური შამპანურისფერ-ოქროსფერი ციმციმი',
+    descriptionEn: 'Midnight celebration navy accented with refined champagne gold shimmer',
+    palette: {
+      canvas: '#0C0E18',
+      rail: '#080912',
+      workspace: '#101321',
+      surface: '#15192B',
+      elevated: '#1D2238',
+      input: '#0A0C15',
+      hover: '#262C47',
+      border: '#2E3554',
+      text: '#F3F0EB',
+      textSecondary: '#AEB0C4',
+      textMuted: '#777B96',
+      accent: '#E7C070',
+      accentHover: '#F0CF8C',
+      accentSoft: '#F7E4BA',
+      success: '#35C294',
+      warning: '#E9B158',
+      error: '#E56C7A',
+      ai: '#A88FF5',
+    },
+    accentDim: '#9D7A32',
+    accentContrast: '#191306',
+    backgroundStyle: 'starfield',
+    gradientColorA: '#1D2144',
+    gradientColorB: '#2E2218',
+    defaultAmbient: 'celebration_shimmer',
+    defaultSecondaryAmbient: 'starfield',
+    ambientTint: '#F2D492',
+    featuredMonths: [12, 1],
+    badgeKa: 'დღესასწაული',
+    badgeEn: 'Festive',
+  }),
+  makePreset({
+    id: 'winter_frost',
+    category: 'seasonal',
+    nameKa: 'ზამთრის ყინვა',
+    nameEn: 'Winter Frost',
+    descriptionKa: 'კრისტალური ყინულის ლურჯი და სუფთა თოვლიანი ფიქალის სივრცე',
+    descriptionEn: 'Crisp glacier slate with frost-blue highlights and serene drifting snow',
+    palette: {
+      canvas: '#0D131A',
+      rail: '#090E14',
+      workspace: '#111821',
+      surface: '#151E29',
+      elevated: '#1C2735',
+      input: '#0B1017',
+      hover: '#243242',
+      border: '#2A3A4D',
+      text: '#EDF3F8',
+      textSecondary: '#A2B4C7',
+      textMuted: '#6E8296',
+      accent: '#78C2E6',
+      accentHover: '#94D1EE',
+      accentSoft: '#BDE4F6',
+      success: '#3CC29E',
+      warning: '#E4B568',
+      error: '#E07282',
+      ai: '#9DA9F8',
+    },
+    accentDim: '#4383A3',
+    accentContrast: '#071620',
+    backgroundStyle: 'layered_gradient',
+    gradientColorA: '#162A3E',
+    gradientColorB: '#182438',
+    defaultAmbient: 'snowfall',
+    defaultSecondaryAmbient: 'starfield',
+    ambientTint: '#B6E0F5',
+    featuredMonths: [1, 2, 12],
+    badgeKa: 'ზამთარი',
+    badgeEn: 'Winter',
+  }),
+  makePreset({
+    id: 'autumn_ember',
+    category: 'seasonal',
+    nameKa: 'შემოდგომის ნაკვერჩხალი',
+    nameEn: 'Autumn Ember',
+    descriptionKa: 'მყუდრო მუქი კაკლისფერი ფონი, სპილენძისფერი და თბილი ფოთოლცვენა',
+    descriptionEn: 'Warm roasted espresso darks lit by copper-maple ember accents',
+    palette: {
+      canvas: '#16110E',
+      rail: '#100C0A',
+      workspace: '#1A1411',
+      surface: '#211915',
+      elevated: '#2B211B',
+      input: '#120E0B',
+      hover: '#362A22',
+      border: '#3F3027',
+      text: '#F5EDE5',
+      textSecondary: '#BAA99B',
+      textMuted: '#897768',
+      accent: '#DE854E',
+      accentHover: '#E99D6E',
+      accentSoft: '#F4C2A0',
+      success: '#46B984',
+      warning: '#E8B356',
+      error: '#E06666',
+      ai: '#C689DE',
+    },
+    accentDim: '#9A4F22',
+    accentContrast: '#1D0D04',
+    backgroundStyle: 'radial_ambient',
+    gradientColorA: '#3A1F14',
+    gradientColorB: '#281C15',
+    defaultAmbient: 'falling_leaves',
+    defaultSecondaryAmbient: 'floating_dust',
+    ambientTint: '#E99F6E',
+    featuredMonths: [9, 10, 11],
+    badgeKa: 'შემოდგომა',
+    badgeEn: 'Autumn',
+  }),
+  makePreset({
+    id: 'halloween_night',
+    category: 'seasonal',
+    nameKa: 'ჰელოუინის ღამე',
+    nameEn: 'Halloween Night',
+    descriptionKa: 'იდუმალი მუქი იისფერი ღამე და დახვეწილი გოგრისფერ-ქარვის ნათება',
+    descriptionEn: 'Atmospheric twilight violet paired with tasteful carved-amber glow',
+    palette: {
+      canvas: '#120E17',
+      rail: '#0C0910',
+      workspace: '#16111D',
+      surface: '#1C1625',
+      elevated: '#251D30',
+      input: '#0E0B13',
+      hover: '#2F253D',
+      border: '#392D4A',
+      text: '#F2EDF5',
+      textSecondary: '#B3A6BE',
+      textMuted: '#80718D',
+      accent: '#EE8B3B',
+      accentHover: '#F4A362',
+      accentSoft: '#F9C99E',
+      success: '#48C28B',
+      warning: '#EBB754',
+      error: '#E46373',
+      ai: '#A87CEB',
+    },
+    accentDim: '#A65414',
+    accentContrast: '#1E0D02',
+    backgroundStyle: 'radial_ambient',
+    gradientColorA: '#2D1A3E',
+    gradientColorB: '#331B12',
+    defaultAmbient: 'fireflies',
+    defaultSecondaryAmbient: 'floating_dust',
+    ambientTint: '#F2A360',
+    featuredMonths: [10],
+    badgeKa: 'სპეციალური',
+    badgeEn: 'October',
+  }),
+  makePreset({
+    id: 'spring_blossom',
+    category: 'seasonal',
+    nameKa: 'გაზაფხულის ყვავილობა',
+    nameEn: 'Spring Blossom',
+    descriptionKa: 'ნაზი ატმისფერ-ვარდისფერი ბაღის პალიტრა და მწვანე ფოთლების სიმშვიდე',
+    descriptionEn: 'Soft botanical twilight with delicate blossom pink and fresh sage accents',
+    palette: {
+      canvas: '#121317',
+      rail: '#0D0E12',
+      workspace: '#16171C',
+      surface: '#1B1D24',
+      elevated: '#23262F',
+      input: '#0F1014',
+      hover: '#2D303B',
+      border: '#353946',
+      text: '#F4EEF1',
+      textSecondary: '#B4A9B0',
+      textMuted: '#82777E',
+      accent: '#E895B2',
+      accentHover: '#F0AEC5',
+      accentSoft: '#F7CFD9',
+      success: '#56C490',
+      warning: '#E6B760',
+      error: '#E46E7D',
+      ai: '#9B98F0',
+    },
+    accentDim: '#A35572',
+    accentContrast: '#1D0A12',
+    backgroundStyle: 'layered_gradient',
+    gradientColorA: '#2D1E2A',
+    gradientColorB: '#182825',
+    defaultAmbient: 'floating_dust',
+    defaultSecondaryAmbient: 'fireflies',
+    ambientTint: '#F2B2C8',
+    featuredMonths: [3, 4, 5],
+    badgeKa: 'გაზაფხული',
+    badgeEn: 'Spring',
+  }),
+  makePreset({
+    id: 'summer_coast',
+    category: 'seasonal',
+    nameKa: 'ზაფხულის სანაპირო',
+    nameEn: 'Summer Coast',
+    descriptionKa: 'თბილი ზღვისფერი საღამო, ფირუზისფერი ტალღა და მზის ჩასვლის სინათლე',
+    descriptionEn: 'Evening coastal teal paired with warm sunset coral-gold balance',
+    palette: {
+      canvas: '#0C1519',
+      rail: '#081013',
+      workspace: '#101B20',
+      surface: '#142228',
+      elevated: '#1B2D35',
+      input: '#0A1216',
+      hover: '#233842',
+      border: '#2A424D',
+      text: '#EAF4F5',
+      textSecondary: '#9EB8BE',
+      textMuted: '#6A848B',
+      accent: '#3EC6BA',
+      accentHover: '#5DD6CB',
+      accentSoft: '#9FE8E0',
+      success: '#3BC48D',
+      warning: '#EEB65A',
+      error: '#E8737A',
+      ai: '#86A5F5',
+    },
+    accentDim: '#208279',
+    accentContrast: '#051A18',
+    backgroundStyle: 'radial_ambient',
+    gradientColorA: '#11333B',
+    gradientColorB: '#2E221B',
+    defaultAmbient: 'floating_dust',
+    defaultSecondaryAmbient: 'aurora',
+    ambientTint: '#72DFD5',
+    featuredMonths: [6, 7, 8],
+    badgeKa: 'ზაფხული',
+    badgeEn: 'Summer',
+  }),
+
+  // ——— Theme Presets 2.0: New Atmospheric Collection (4) ———
+  makePreset({
+    id: 'aurora_borealis',
+    category: 'atmospheric',
+    nameKa: 'ჩრდილოეთის ციალი',
+    nameEn: 'Aurora Borealis',
+    descriptionKa: 'ღამის ცაზე მსუბუქად მოფრიალე ზურმუხტისა და იისფერი პოლარული ნათება',
+    descriptionEn: 'Luminous emerald-teal and violet polar ribbons drifting over polar slate',
+    palette: {
+      canvas: '#0A1219',
+      rail: '#070D13',
+      workspace: '#0E1821',
+      surface: '#121E29',
+      elevated: '#182836',
+      input: '#081016',
+      hover: '#203445',
+      border: '#253D50',
+      text: '#E9F5F4',
+      textSecondary: '#9BB7BD',
+      textMuted: '#66838B',
+      accent: '#39D5B0',
+      accentHover: '#5BE0C0',
+      accentSoft: '#A0EFE0',
+      success: '#35C993',
+      warning: '#E5B45C',
+      error: '#E56D7E',
+      ai: '#A288FA',
+    },
+    accentDim: '#1D8B71',
+    accentContrast: '#051A15',
+    backgroundStyle: 'aurora',
+    gradientColorA: '#0E3834',
+    gradientColorB: '#261844',
+    defaultAmbient: 'aurora',
+    defaultSecondaryAmbient: 'starfield',
+    ambientTint: '#5AE8C8',
+  }),
+  makePreset({
+    id: 'midnight_amethyst',
+    category: 'atmospheric',
+    nameKa: 'შუაღამის ამეთვისტო',
+    nameEn: 'Midnight Amethyst',
+    descriptionKa: 'სამეფო მუქი ამეთვისტოს სიღრმე და მშვიდი ვარსკვლავიანი კონტრასტი',
+    descriptionEn: 'Deep velvet amethyst surfaces balanced with crisp violet-blue accents',
+    palette: {
+      canvas: '#0F0D18',
+      rail: '#0A0912',
+      workspace: '#131020',
+      surface: '#181428',
+      elevated: '#211B35',
+      input: '#0C0A15',
+      hover: '#2B2345',
+      border: '#332A52',
+      text: '#F0EDF8',
+      textSecondary: '#ABA3C7',
+      textMuted: '#786F96',
+      accent: '#9D7FF5',
+      accentHover: '#B299F8',
+      accentSoft: '#CFC0FC',
+      success: '#38C394',
+      warning: '#E6B25E',
+      error: '#E86E82',
+      ai: '#6FD4EC',
+    },
+    accentDim: '#6549B8',
+    accentContrast: '#100920',
+    backgroundStyle: 'starfield',
+    gradientColorA: '#231942',
+    gradientColorB: '#162140',
+    defaultAmbient: 'starfield',
+    defaultSecondaryAmbient: 'aurora',
+    ambientTint: '#B69EFF',
+  }),
+  makePreset({
+    id: 'sakura_evening',
+    category: 'atmospheric',
+    nameKa: 'საკურას საღამო',
+    nameEn: 'Sakura Evening',
+    descriptionKa: 'კიოტოს მშვიდი ბინდი, ნაზი საკურას ფურცლები და სითბოს ბალანსი',
+    descriptionEn: 'Tranquil evening plum-charcoal softly tinted with cherry-blossom petals',
+    palette: {
+      canvas: '#141016',
+      rail: '#0E0B10',
+      workspace: '#18131B',
+      surface: '#1F1822',
+      elevated: '#281F2C',
+      input: '#110D13',
+      hover: '#332738',
+      border: '#3B2D41',
+      text: '#F6EEF2',
+      textSecondary: '#BBA8B5',
+      textMuted: '#887483',
+      accent: '#EB8DB1',
+      accentHover: '#F2A6C3',
+      accentSoft: '#F8CADB',
+      success: '#42C094',
+      warning: '#E8B362',
+      error: '#E86B7D',
+      ai: '#AD94F5',
+    },
+    accentDim: '#A64D71',
+    accentContrast: '#1D0912',
+    backgroundStyle: 'radial_ambient',
+    gradientColorA: '#351D2F',
+    gradientColorB: '#1E1A30',
+    defaultAmbient: 'floating_dust',
+    defaultSecondaryAmbient: 'starfield',
+    ambientTint: '#F2AAC6',
+  }),
+  makePreset({
+    id: 'cyberpunk_neon',
+    category: 'atmospheric',
+    nameKa: 'კიბერპანკ ნეონი',
+    nameEn: 'Cyberpunk Neon',
+    descriptionKa: 'დახვეწილი ღამის ციანი და მაჯენტას კონტროლირებული აქცენტები',
+    descriptionEn: 'Restrained night-grid darks electrified by controlled cyan and violet glow',
+    palette: {
+      canvas: '#0A0D16',
+      rail: '#070910',
+      workspace: '#0D111D',
+      surface: '#121726',
+      elevated: '#192033',
+      input: '#080B12',
+      hover: '#222B42',
+      border: '#273452',
+      text: '#EAF4FA',
+      textSecondary: '#9CB2C9',
+      textMuted: '#657C96',
+      accent: '#2AD8F0',
+      accentHover: '#58E2F5',
+      accentSoft: '#A3F0FA',
+      success: '#36D19A',
+      warning: '#F0BC54',
+      error: '#F06484',
+      ai: '#DE6DF0',
+    },
+    accentDim: '#168799',
+    accentContrast: '#04171D',
+    backgroundStyle: 'layered_gradient',
+    gradientColorA: '#0E2D45',
+    gradientColorB: '#2E143B',
+    defaultAmbient: 'starfield',
+    defaultSecondaryAmbient: 'aurora',
+    ambientTint: '#48E0F5',
+  }),
+
+  // ——— Theme Presets 2.0: Signature Collection (3) ———
+  makePreset({
+    id: 'georgian_highlands',
+    category: 'signature',
+    nameKa: 'ქართული მთიანეთი',
+    nameEn: 'Georgian Highlands',
+    descriptionKa: 'კავკასიონის ფიქალი, ღვინისფერი შტრიხები და ალპური მინდვრების სინათლე',
+    descriptionEn: 'Caucasus stone slate, warm Saperavi undertone, and golden alpine light',
+    palette: {
+      canvas: '#0F1317',
+      rail: '#0A0D10',
+      workspace: '#13181D',
+      surface: '#171E24',
+      elevated: '#1F2830',
+      input: '#0C1013',
+      hover: '#28333D',
+      border: '#303C47',
+      text: '#F2EFE9',
+      textSecondary: '#ABAFA8',
+      textMuted: '#767D78',
+      accent: '#C96874',
+      accentHover: '#D9818C',
+      accentSoft: '#EBB0B7',
+      success: '#49BF8E',
+      warning: '#E5B45F',
+      error: '#E3666E',
+      ai: '#86A5E8',
+    },
+    accentDim: '#8E3B46',
+    accentContrast: '#1C090C',
+    backgroundStyle: 'layered_gradient',
+    gradientColorA: '#1B2A33',
+    gradientColorB: '#301B22',
+    defaultAmbient: 'starfield',
+    defaultSecondaryAmbient: 'aurora',
+    ambientTint: '#DFB0B6',
+    badgeKa: 'QartuGame',
+    badgeEn: 'Signature',
+  }),
+  makePreset({
+    id: 'obsidian',
+    category: 'signature',
+    nameKa: 'ობსიდიანი',
+    nameEn: 'Obsidian',
+    descriptionKa: 'ულტრა-სუფთა მინიმალისტური გრაფიტი მაღალი კონტრასტის პროფესიონალური ფოკუსისთვის',
+    descriptionEn: 'Ultra-clean architectural charcoal tuned for focused long translation sessions',
+    palette: {
+      canvas: '#0C0D10',
+      rail: '#08090C',
+      workspace: '#101216',
+      surface: '#14161B',
+      elevated: '#1B1E25',
+      input: '#0A0B0E',
+      hover: '#242832',
+      border: '#2A2F3A',
+      text: '#F0F1F4',
+      textSecondary: '#A4A9B5',
+      textMuted: '#6F7582',
+      accent: '#8FA2F8',
+      accentHover: '#A8B7FA',
+      accentSoft: '#C9D2FC',
+      success: '#32C08D',
+      warning: '#E5B15A',
+      error: '#E56B78',
+      ai: '#B08FF7',
+    },
+    accentDim: '#5668BA',
+    accentContrast: '#0A0E1E',
+    backgroundStyle: 'solid',
+    gradientColorA: '#171A24',
+    gradientColorB: '#12141C',
+    defaultAmbient: 'none',
+    defaultSecondaryAmbient: 'none',
+    ambientTint: '#A9B6F8',
+    badgeKa: 'მინიმალ.',
+    badgeEn: 'Pro Minimal',
+  }),
+  makePreset({
+    id: 'velvet_dusk',
+    category: 'signature',
+    nameKa: 'ხავერდის ბინდი',
+    nameEn: 'Velvet Dusk',
+    descriptionKa: 'მდიდარი ხავერდისფერი ინდიგო და თბილი სპილენძისფერ-იასამნისფერი ჰარმონია',
+    descriptionEn: 'Rich velvet indigo surfaces paired with muted champagne-lavender warmth',
+    palette: {
+      canvas: '#120F16',
+      rail: '#0D0A10',
+      workspace: '#16121C',
+      surface: '#1C1724',
+      elevated: '#241E2F',
+      input: '#0F0C13',
+      hover: '#2E263C',
+      border: '#362D45',
+      text: '#F3EFF5',
+      textSecondary: '#B2A7BC',
+      textMuted: '#7E7389',
+      accent: '#C998C8',
+      accentHover: '#D6AED5',
+      accentSoft: '#E8CDE7',
+      success: '#42C094',
+      warning: '#E6B362',
+      error: '#E56C7E',
+      ai: '#8DA0F5',
+    },
+    accentDim: '#895B88',
+    accentContrast: '#1A0D1A',
+    backgroundStyle: 'radial_ambient',
+    gradientColorA: '#2D1D36',
+    gradientColorB: '#261D29',
+    defaultAmbient: 'starfield',
+    defaultSecondaryAmbient: 'floating_dust',
+    ambientTint: '#DCB2DB',
+    badgeKa: 'სტუდია',
+    badgeEn: 'Signature',
+  }),
 ];
 
 const DEFAULT_PRESET = THEME_PRESETS.find((p) => p.id === 'midnight_space') ?? THEME_PRESETS[0];
@@ -767,6 +1316,9 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   ambient: { ...DEFAULT_AMBIENT_SETTINGS },
   advanced: { ...DEFAULT_ADVANCED_SETTINGS },
   savedThemes: [],
+  favorites: [],
+  recentPresetIds: [],
+  previousTheme: null,
 };
 
 export function isValidHexColor(hex: string): boolean {
@@ -975,8 +1527,55 @@ function sanitizeAdvanced(raw: unknown): ThemeAdvancedSettings {
 }
 
 export function extractThemeSnapshot(settings: ThemeSettings): ThemeSnapshot {
-  const { savedThemes: _ignored, ...rest } = settings;
+  const {
+    savedThemes: _ignoredSaved,
+    favorites: _ignoredFavs,
+    recentPresetIds: _ignoredRecents,
+    previousTheme: _ignoredPrev,
+    ...rest
+  } = settings;
   return rest;
+}
+
+export function getSeasonalFeaturedPresetIds(date: Date = new Date()): Array<Exclude<ThemePresetId, 'custom'>> {
+  const month = date.getMonth() + 1;
+  return THEME_PRESETS.filter(
+    (p) => p.category === 'seasonal' && Array.isArray(p.featuredMonths) && p.featuredMonths.includes(month),
+  ).map((p) => p.id);
+}
+
+export function recordRecentPreset(list: string[] | undefined, presetId: string, maxItems = 6): string[] {
+  if (!presetId || presetId === 'custom') return sanitizeStringList(list, maxItems);
+  const filtered = sanitizeStringList(list, maxItems * 2).filter((id) => id !== presetId);
+  return [presetId, ...filtered].slice(0, maxItems);
+}
+
+export function toggleFavoritePreset(list: string[] | undefined, id: string): string[] {
+  const existing = sanitizeStringList(list, 64);
+  if (!id.trim()) return existing;
+  if (existing.includes(id)) {
+    return existing.filter((x) => x !== id);
+  }
+  return [id, ...existing].slice(0, 64);
+}
+
+export function isPresetFavorited(favorites: string[] | undefined, id: string): boolean {
+  return Array.isArray(favorites) && favorites.includes(id);
+}
+
+function sanitizeStringList(raw: unknown, maxItems = 64): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, 64);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
 }
 
 function sanitizeSavedThemes(raw: unknown): SavedCustomTheme[] {
@@ -999,6 +1598,13 @@ function sanitizeSavedThemes(raw: unknown): SavedCustomTheme[] {
   return valid;
 }
 
+function sanitizePreviousTheme(raw: unknown): ThemeSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Partial<ThemeSettings>;
+  if (candidate.presetId !== undefined && !isValidPresetId(candidate.presetId)) return null;
+  return extractThemeSnapshot(migrateThemeSettings({ ...candidate, previousTheme: null, savedThemes: [] }));
+}
+
 /**
  * Safely migrates legacy `{ presetId, customHex, compactDensity }` or partial theme objects
  * without ever discarding an existing user's chosen preset or accent.
@@ -1019,6 +1625,9 @@ export function migrateThemeSettings(raw?: Partial<ThemeSettings> | null): Norma
       ambient: { ...DEFAULT_AMBIENT_SETTINGS },
       advanced: { ...DEFAULT_ADVANCED_SETTINGS },
       savedThemes: [],
+      favorites: [],
+      recentPresetIds: [],
+      previousTheme: null,
     };
   }
 
@@ -1060,6 +1669,9 @@ export function migrateThemeSettings(raw?: Partial<ThemeSettings> | null): Norma
     ambient: sanitizeAmbient(ambientRaw, preset),
     advanced: sanitizeAdvanced(raw?.advanced),
     savedThemes: sanitizeSavedThemes(raw?.savedThemes),
+    favorites: sanitizeStringList(raw?.favorites, 64),
+    recentPresetIds: sanitizeStringList(raw?.recentPresetIds, 6).filter((id) => isValidPresetId(id) && id !== 'custom'),
+    previousTheme: sanitizePreviousTheme(raw?.previousTheme),
   };
 }
 

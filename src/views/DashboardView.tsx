@@ -24,11 +24,13 @@ import type {
   NavSection,
   ProjectBackupRecord,
   RecoveryPoint,
+  ThemeSettings,
   TranslationMemoryEntry,
 } from '../shared/types';
 import { PROJECT_STATUS_LABELS, t } from '../shared/i18n';
 import { CoverImage } from '../components/CoverImage';
 import { ArtworkPickerModal } from '../components/ArtworkPickerModal';
+import { ThemeHeroBanner } from '../components/themes/ThemeEnvironment';
 import { buildNotReadyRelease, type WindowsReleaseInfo } from '../shared/releaseConfig';
 import { Button, EmptyState, InlineNotice, Panel, ProgressBar } from '../components/ui/Primitives';
 
@@ -37,6 +39,7 @@ interface DashboardViewProps {
   isDesktop: boolean;
   projects: GameProject[];
   activeProjectId: string;
+  theme?: ThemeSettings;
   tmEntries?: TranslationMemoryEntry[];
   geminiModelId?: string;
   backups?: ProjectBackupRecord[];
@@ -61,6 +64,7 @@ export function DashboardView({
   isDesktop,
   projects,
   activeProjectId,
+  theme,
   tmEntries = [],
   geminiModelId,
   backups = [],
@@ -169,7 +173,9 @@ export function DashboardView({
     <div className="qg-fade-in mx-auto max-w-[1440px] space-y-5 p-4 lg:px-6 lg:py-5">
       {/* Control Center Header + Active Workspace Strip */}
       <div className="grid gap-4 lg:grid-cols-[1.55fr_1fr] lg:items-stretch">
-        <Panel className="flex flex-col justify-between p-5">
+        <Panel className="relative flex flex-col justify-between overflow-hidden p-5">
+          <ThemeHeroBanner theme={theme} />
+          <div className="relative z-10 flex flex-1 flex-col justify-between">
           {activeProject ? (
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
               <div className="flex min-w-0 items-start gap-4">
@@ -275,6 +281,7 @@ export function DashboardView({
               />
             </div>
           )}
+          </div>
         </Panel>
 
         {/* Quick Actions Panel */}

@@ -3,6 +3,7 @@ import {
   Archive,
   BookOpen,
   ChevronRight,
+  Compass,
   Database,
   FolderKanban,
   FolderPlus,
@@ -17,6 +18,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Stethoscope,
   Type,
 } from 'lucide-react';
@@ -44,6 +46,8 @@ interface CommandPaletteModalProps {
   onOpenWizard: () => void;
   onOpenTestBuild: () => void;
   onRunDiagnostics: () => void;
+  onStartTour?: () => void;
+  onOpenWelcome?: () => void;
 }
 
 export function CommandPaletteModal({
@@ -58,6 +62,8 @@ export function CommandPaletteModal({
   onOpenWizard,
   onOpenTestBuild,
   onRunDiagnostics,
+  onStartTour,
+  onOpenWelcome,
 }: CommandPaletteModalProps) {
   const isKa = lang === 'ka';
   const [query, setQuery] = useState('');
@@ -129,10 +135,34 @@ export function CommandPaletteModal({
         icon: Stethoscope,
         onSelect: onRunDiagnostics,
       },
+      ...(onStartTour
+        ? [
+            {
+              id: 'a_tour',
+              group: 'actions' as const,
+              label: isKa ? 'ინტერაქტიული ტურის დაწყება' : 'Start Interactive Tour',
+              hint: isKa ? 'გზამკვლევი' : 'Guide',
+              icon: Compass,
+              onSelect: onStartTour,
+            },
+          ]
+        : []),
+      ...(onOpenWelcome
+        ? [
+            {
+              id: 'a_welcome',
+              group: 'actions' as const,
+              label: isKa ? 'საწყისი გზამკვლევის გახსნა' : 'Open Welcome Setup',
+              hint: isKa ? 'კონფიგურაცია' : 'Setup',
+              icon: Sparkles,
+              onSelect: onOpenWelcome,
+            },
+          ]
+        : []),
     ];
 
     return [...actions, ...projectItems, ...views];
-  }, [lang, isKa, projects, activeProjectId, onNavigate, onOpenThemeStudio, onSelectProject, onOpenWizard, onOpenTestBuild, onRunDiagnostics]);
+  }, [lang, isKa, projects, activeProjectId, onNavigate, onOpenThemeStudio, onSelectProject, onOpenWizard, onOpenTestBuild, onRunDiagnostics, onStartTour, onOpenWelcome]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

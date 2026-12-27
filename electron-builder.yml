@@ -41,6 +41,9 @@ nsis:
   createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: QartuGame
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   artifactName: QartuGame-Setup.exe
   deleteAppDataOnUninstall: false
   uninstallDisplayName: QartuGame

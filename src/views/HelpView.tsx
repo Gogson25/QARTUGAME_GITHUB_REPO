@@ -1,8 +1,11 @@
+import { Compass, Sparkles } from 'lucide-react';
 import type { InterfaceLang } from '../shared/types';
-import { PageHeader, Panel } from '../components/ui/Primitives';
+import { Button, PageHeader, Panel } from '../components/ui/Primitives';
 
 interface HelpViewProps {
   lang: InterfaceLang;
+  onStartTour?: () => void;
+  onOpenWelcome?: () => void;
 }
 
 const GUIDE_SECTIONS = [
@@ -48,7 +51,7 @@ const GUIDE_SECTIONS = [
   },
 ];
 
-export function HelpView({ lang }: HelpViewProps) {
+export function HelpView({ lang, onStartTour, onOpenWelcome }: HelpViewProps) {
   const isKa = lang === 'ka';
   return (
     <div className="mx-auto max-w-[960px] space-y-6 p-6 lg:p-8">
@@ -56,10 +59,48 @@ export function HelpView({ lang }: HelpViewProps) {
         title={isKa ? 'დახმარების ცენტრი' : 'Help Center'}
         subtitle={
           isKa
-            ? 'ნაბიჯ-ნაბიჯ გზამკვლევი და პრაქტიკული შეზღუდვები.'
-            : 'Step-by-step localization workflow and technical limitations.'
+            ? 'ნაბიჯ-ნაბიჯ გზამკვლევი, ინტერაქტიული ტური და პრაქტიკული შეზღუდვები.'
+            : 'Step-by-step localization workflow, interactive tour, and technical limitations.'
         }
       />
+
+      {(onStartTour || onOpenWelcome) && (
+        <Panel className="flex flex-wrap items-center justify-between gap-4 border-[var(--qg-accent)]/30 bg-[var(--qg-surface)] p-5">
+          <div className="min-w-0 space-y-1">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--qg-text)]">
+              <Compass className="h-4 w-4 text-[var(--qg-accent-soft)]" />
+              <span>{isKa ? 'ინტერაქტიული გზამკვლევი და საწყისი კონფიგურაცია' : 'Interactive Tour & Welcome Setup'}</span>
+            </h2>
+            <p className="text-xs leading-relaxed text-[var(--qg-text-secondary)]">
+              {isKa
+                ? 'ნებისმიერ დროს შეგიძლია თავიდან გაიარო აპლიკაციის ტური ან გახსნა მისალმების ფანჯარა (თემა, ენა და Gemini AI).'
+                : 'Replay the guided walkthrough anytime or re-open the Welcome Guide for language, theme, and Gemini setup.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenWelcome && (
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Sparkles className="h-3.5 w-3.5" />}
+                onClick={onOpenWelcome}
+              >
+                {isKa ? 'საწყისი გზამკვლევი' : 'Welcome Guide'}
+              </Button>
+            )}
+            {onStartTour && (
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Compass className="h-3.5 w-3.5" />}
+                onClick={onStartTour}
+              >
+                {isKa ? 'ტურის დაწყება' : 'Start Interactive Tour'}
+              </Button>
+            )}
+          </div>
+        </Panel>
+      )}
 
       <Panel className="divide-y divide-[var(--qg-border)] overflow-hidden">
         {GUIDE_SECTIONS.map((s) => (

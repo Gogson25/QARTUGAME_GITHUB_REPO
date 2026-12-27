@@ -470,6 +470,239 @@ html[data-qg-density='compact'] .qg-density-row {
   animation: qgSlideUp var(--qg-duration-med) var(--qg-ease) both;
 }
 
+/* ——— Theme Presets 2.0 Illustrated Environment Animations (GPU-only transform/opacity) ——— */
+@keyframes qgSceneSleigh {
+  0% {
+    transform: translate3d(-190px, 8px, 0);
+  }
+  50% {
+    transform: translate3d(20px, -6px, 0);
+  }
+  100% {
+    transform: translate3d(260px, 10px, 0);
+  }
+}
+
+@keyframes qgSceneTwinkle {
+  0%, 100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 0.36;
+  }
+}
+
+@keyframes qgSceneFirework {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  65% {
+    opacity: 0.78;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes qgSceneClockSweep {
+  0% {
+    transform: rotate(-18deg);
+  }
+  100% {
+    transform: rotate(342deg);
+  }
+}
+
+@keyframes qgSceneBatDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  33% {
+    transform: translate3d(18px, -10px, 0);
+  }
+  66% {
+    transform: translate3d(-14px, 6px, 0);
+  }
+}
+
+@keyframes qgSceneGhostFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -14px, 0);
+  }
+}
+
+@keyframes qgSceneGlowPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+@keyframes qgSceneCloudDrift {
+  0%, 100% {
+    transform: translate3d(-16px, 0, 0);
+  }
+  50% {
+    transform: translate3d(24px, 0, 0);
+  }
+}
+
+@keyframes qgSceneWaveDrift {
+  0%, 100% {
+    transform: translate3d(-22px, 0, 0);
+  }
+  50% {
+    transform: translate3d(22px, 0, 0);
+  }
+}
+
+@keyframes qgSceneBoatBob {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-1.2deg);
+  }
+  50% {
+    transform: translate3d(8px, -4px, 0) rotate(1.4deg);
+  }
+}
+
+@keyframes qgSceneAuroraWave {
+  0%, 100% {
+    transform: translate3d(-28px, 0, 0) scaleY(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(28px, -8px, 0) scaleY(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes qgSceneButterfly {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  30% {
+    transform: translate3d(16px, -12px, 0) scale(0.95);
+  }
+  70% {
+    transform: translate3d(-12px, -6px, 0) scale(1.04);
+  }
+}
+
+@keyframes qgSceneSteam {
+  0%, 100% {
+    transform: translate3d(0, 4px, 0);
+    opacity: 0.24;
+  }
+  50% {
+    transform: translate3d(2px, -8px, 0);
+    opacity: 0.56;
+  }
+}
+
+@keyframes qgSceneFloat {
+  0%, 100% {
+    transform: translate3d(0, -4px, 0);
+  }
+  50% {
+    transform: translate3d(0, 6px, 0);
+  }
+}
+
+.qg-scene-sleigh {
+  animation: qgSceneSleigh 38s linear infinite;
+  will-change: transform;
+}
+
+.qg-scene-twinkle {
+  animation: qgSceneTwinkle 2.8s ease-in-out infinite;
+}
+
+.qg-scene-firework {
+  animation: qgSceneFirework 5.2s ease-out infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+.qg-scene-clock {
+  animation: qgSceneClockSweep 60s linear infinite;
+  transform-origin: 0px 0px;
+}
+
+.qg-scene-bat {
+  animation: qgSceneBatDrift 11s ease-in-out infinite;
+}
+
+.qg-scene-ghost {
+  animation: qgSceneGhostFloat 6.5s ease-in-out infinite;
+}
+
+.qg-scene-glow {
+  animation: qgSceneGlowPulse 3.6s ease-in-out infinite;
+}
+
+.qg-scene-cloud {
+  animation: qgSceneCloudDrift 26s ease-in-out infinite;
+}
+
+.qg-scene-wave {
+  animation: qgSceneWaveDrift 9s ease-in-out infinite;
+}
+
+.qg-scene-boat {
+  animation: qgSceneBoatBob 7s ease-in-out infinite;
+}
+
+.qg-scene-aurora {
+  animation: qgSceneAuroraWave 14s ease-in-out infinite;
+}
+
+.qg-scene-butterfly {
+  animation: qgSceneButterfly 8.5s ease-in-out infinite;
+}
+
+.qg-scene-steam {
+  animation: qgSceneSteam 4.6s ease-in-out infinite;
+}
+
+.qg-scene-float {
+  animation: qgSceneFloat 5.4s ease-in-out infinite;
+}
+
+/* Pause cleanly when window/tab is hidden */
+[data-env-paused='true'] .qg-scene-anim {
+  animation-play-state: paused !important;
+}
+
+/* Static artistic fallback when ambient disabled or user toggles Reduced Motion */
+[data-env-animate='static'] .qg-scene-anim,
+html[data-qg-reduced-motion='true'] .qg-scene-anim {
+  animation: none !important;
+  opacity: 0.92;
+}
+
+[data-env-animate='static'] .qg-scene-firework,
+html[data-qg-reduced-motion='true'] .qg-scene-firework {
+  opacity: 0.88 !important;
+  transform: none !important;
+}
+
+[data-env-animate='static'] .qg-scene-sleigh,
+html[data-qg-reduced-motion='true'] .qg-scene-sleigh {
+  transform: translate3d(-40px, 0, 0) !important;
+}
+
 /* Reduced motion honors both OS preference and Theme Studio toggle */
 html[data-qg-reduced-motion='true'] .qg-aurora-ribbon,
 html[data-qg-reduced-motion='true'] .qg-ai-shimmer {
@@ -482,12 +715,22 @@ html[data-qg-reduced-motion='true'] .qg-fade-in {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *:not(.qg-aurora-ribbon),
+  *:not(.qg-aurora-ribbon):not(.qg-scene-anim),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .qg-scene-anim {
+    animation: none !important;
+  }
+  .qg-scene-firework {
+    opacity: 0.88 !important;
+    transform: none !important;
+  }
+  .qg-scene-sleigh {
+    transform: translate3d(-40px, 0, 0) !important;
   }
 }

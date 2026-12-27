@@ -1785,6 +1785,23 @@ export type ThemePresetId =
   | 'rose'
   | 'amber'
   | 'arctic'
+  // Theme Presets 2.0 — Seasonal (7)
+  | 'christmas_eve'
+  | 'new_year_celebration'
+  | 'winter_frost'
+  | 'autumn_ember'
+  | 'halloween_night'
+  | 'spring_blossom'
+  | 'summer_coast'
+  // Theme Presets 2.0 — Atmospheric (4 new)
+  | 'aurora_borealis'
+  | 'midnight_amethyst'
+  | 'sakura_evening'
+  | 'cyberpunk_neon'
+  // Theme Presets 2.0 — Signature (3)
+  | 'georgian_highlands'
+  | 'obsidian'
+  | 'velvet_dusk'
   | 'custom';
 
 export interface ThemeColorPalette {
@@ -1826,6 +1843,7 @@ export type AmbientEffectId =
   | 'floating_dust'
   | 'gentle_rain'
   | 'falling_leaves'
+  | 'celebration_shimmer'
   | 'static_constellations';
 
 export type AmbientIntensityPreset = 'minimal' | 'subtle' | 'balanced' | 'expressive';
@@ -1874,7 +1892,7 @@ export interface ThemeAdvancedSettings {
   cardSeparation: number;
 }
 
-export type ThemeSnapshot = Omit<ThemeSettings, 'savedThemes'>;
+export type ThemeSnapshot = Omit<ThemeSettings, 'savedThemes' | 'favorites' | 'recentPresetIds' | 'previousTheme'>;
 
 export interface SavedCustomTheme {
   id: string;
@@ -1897,6 +1915,38 @@ export interface ThemeSettings {
   ambient?: Partial<ThemeAmbientSettings>;
   advanced?: Partial<ThemeAdvancedSettings>;
   savedThemes?: SavedCustomTheme[];
+  /** Favorited built-in preset IDs or saved custom theme IDs */
+  favorites?: string[];
+  /** Recently applied preset IDs (most recent first, bounded) */
+  recentPresetIds?: string[];
+  /** Snapshot before the most recent preset/theme apply for instant undo */
+  previousTheme?: ThemeSnapshot | null;
+}
+
+export type OnboardingStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped';
+
+export interface OnboardingState {
+  schemaVersion: number;
+  status: OnboardingStatus;
+  currentStep: number;
+  completedSteps: number[];
+  skipped?: boolean;
+  geminiSkipped?: boolean;
+  geminiConfiguredAtOnboarding?: boolean;
+  installDetectedAsExisting?: boolean;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export type TourStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped';
+
+export interface TourState {
+  status: TourStatus;
+  currentStepIndex: number;
+  completedStepIds: string[];
+  skipped?: boolean;
+  updatedAt: string;
+  completedAt?: string;
 }
 
 export type UpdateChannel = 'stable' | 'beta' | 'dev';
@@ -2040,6 +2090,8 @@ export interface AppSettings {
   tmSettings?: TmSettings;
   theme?: ThemeSettings;
   updateSettings?: UpdateSettings;
+  onboarding?: OnboardingState;
+  tour?: TourState;
   closeToTray?: boolean;
   minimizeToTray?: boolean;
 }

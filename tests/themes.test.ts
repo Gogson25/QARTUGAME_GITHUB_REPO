@@ -8,19 +8,29 @@ import {
   buildThemeCssVars,
   buildThemeExportJson,
   computeContrastRatio,
+  extractThemeSnapshot,
   generateHarmoniousPalette,
   generateThemeFromCustomHex,
   getCompatibleSecondaryEffects,
+  getSeasonalFeaturedPresetIds,
   hexToRgb,
   isCompatibleAmbientPair,
+  isPresetFavorited,
   isValidHexColor,
   migrateThemeSettings,
   normalizeHex,
+  recordRecentPreset,
   resolveFullThemeTokens,
   resolveThemeTokens,
+  toggleFavoritePreset,
   validateImportedThemeJson,
   validateThemeContrast,
 } from '../src/shared/themes.ts';
+import {
+  DEDICATED_SCENE_PRESET_IDS,
+  hasRichForegroundScene,
+  resolveScenePresetId,
+} from '../src/components/themes/sceneTypes.ts';
 
 test('themes: DEFAULT_THEME_SETTINGS uses rich atmospheric Midnight Space with calm starfield', () => {
   assert.equal(DEFAULT_THEME_SETTINGS.presetId, 'midnight_space');
@@ -30,10 +40,28 @@ test('themes: DEFAULT_THEME_SETTINGS uses rich atmospheric Midnight Space with c
   assert.equal(DEFAULT_THEME_SETTINGS.ambient?.intensityPreset, 'subtle');
   assert.equal(DEFAULT_THEME_SETTINGS.compactDensity, false);
 
-  // All 6 classic presets + 9 atmospheric presets = 15 total
-  assert.equal(THEME_PRESETS.length, 15);
+  // 6 classic + 9 original atmospheric + 7 seasonal + 4 new atmospheric + 3 signature = 29 total
+  assert.equal(THEME_PRESETS.length, 29);
   const ids = new Set(THEME_PRESETS.map((p) => p.id));
   for (const required of [
+    // Seasonal (7)
+    'christmas_eve',
+    'new_year_celebration',
+    'winter_frost',
+    'autumn_ember',
+    'halloween_night',
+    'spring_blossom',
+    'summer_coast',
+    // Signature (3)
+    'georgian_highlands',
+    'obsidian',
+    'velvet_dusk',
+    // New Atmospheric (4)
+    'aurora_borealis',
+    'midnight_amethyst',
+    'sakura_evening',
+    'cyberpunk_neon',
+    // Original Atmospheric (9)
     'midnight_space',
     'emerald_nebula',
     'violet_galaxy',
@@ -43,6 +71,7 @@ test('themes: DEFAULT_THEME_SETTINGS uses rich atmospheric Midnight Space with c
     'deep_ocean',
     'forest_twilight',
     'crimson_eclipse',
+    // Classic (6)
     'emerald',
     'royal_violet',
     'crimson',
@@ -197,4 +226,85 @@ test('themes: export and strictly validated JSON import round-trip safely', () =
   assert.equal(validateImportedThemeJson('not json').ok, false);
   assert.equal(validateImportedThemeJson('{"presetId":"unknown_preset"}').ok, false);
   assert.equal(validateImportedThemeJson('{"presetId":"custom","customHex":"javascript:alert(1)"}').ok, false);
+});
+
+test('themes: Theme Presets 2.0 seasonal featured, favorites, recents, snapshots, and celebration_shimmer work safely', () => {
+  const decemberFeatured = getSeasonalFeaturedPresetIds(new Date(2026, 11, 27));
+  assert.ok(decemberFeatured.includes('christmas_eve'));
+  assert.ok(decemberFeatured.includes('new_year_celebration'));
+
+  const springFeatured = getSeasonalFeaturedPresetIds(new Date(2026, 3, 15));
+  assert.ok(springFeatured.includes('spring_blossom'));
+
+  const autumnFeatured = getSeasonalFeaturedPresetIds(new Date(2026, 9, 31));
+  assert.ok(autumnFeatured.includes('halloween_night'));
+  assert.ok(autumnFeatured.includes('autumn_ember'));
+
+  // Recents deduplicate, cap length, and ignore custom
+  let recents = recordRecentPreset([], 'aurora_borealis');
+  recents = recordRecentPreset(recents, 'christmas_eve');
+  recents = recordRecentPreset(recents, 'custom');
+  recents = recordRecentPreset(recents, 'aurora_borealis');
+  assert.deepEqual(recents, ['aurora_borealis', 'christmas_eve']);
+
+  // Favorites toggle cleanly
+  let favs = toggleFavoritePreset([], 'georgian_highlands');
+  assert.equal(isPresetFavorited(favs, 'georgian_highlands'), true);
+  favs = toggleFavoritePreset(favs, 'georgian_highlands');
+  assert.equal(isPresetFavorited(favs, 'georgian_highlands'), false);
+
+  // Snapshot strips nested metadata to prevent recursive growth
+  const migrated = migrateThemeSettings({
+    presetId: 'new_year_celebration',
+    favorites: ['aurora_borealis'],
+    recentPresetIds: ['christmas_eve'],
+    previousTheme: extractThemeSnapshot(DEFAULT_THEME_SETTINGS),
+    savedThemes: [],
+  });
+  const snap = extractThemeSnapshot(migrated);
+  assert.equal('favorites' in snap, false);
+  assert.equal('recentPresetIds' in snap, false);
+  assert.equal('previousTheme' in snap, false);
+  assert.equal('savedThemes' in snap, false);
+
+  // Celebration shimmer ambient pairing is allowed with starfield/none
+  assert.equal(isCompatibleAmbientPair('starfield', 'celebration_shimmer'), true);
+  assert.equal(isCompatibleAmbientPair('celebration_shimmer', 'floating_dust'), true);
+});
+
+test('themes: illustrated ThemeEnvironment registers all 14 dedicated scenes and handles all 29 presets + custom fallback', () => {
+  assert.equal(DEDICATED_SCENE_PRESET_IDS.length, 14);
+  const expected = [
+    'christmas_eve',
+    'new_year_celebration',
+    'winter_frost',
+    'autumn_ember',
+    'halloween_night',
+    'spring_blossom',
+    'summer_coast',
+    'aurora_borealis',
+    'midnight_amethyst',
+    'sakura_evening',
+    'cyberpunk_neon',
+    'georgian_highlands',
+    'obsidian',
+    'velvet_dusk',
+  ];
+  for (const id of expected) {
+    assert.ok(DEDICATED_SCENE_PRESET_IDS.includes(id as never), `Missing dedicated scene for ${id}`);
+  }
+
+  for (const preset of THEME_PRESETS) {
+    assert.equal(resolveScenePresetId({ presetId: preset.id }), preset.id);
+  }
+
+  assert.equal(resolveScenePresetId({ presetId: 'custom', backgroundStyle: 'aurora' }), 'aurora_borealis');
+  assert.equal(resolveScenePresetId({ presetId: 'custom', backgroundStyle: 'starfield' }), 'midnight_space');
+  assert.equal(resolveScenePresetId({ presetId: 'custom', backgroundStyle: 'solid' }), 'obsidian');
+
+  assert.equal(hasRichForegroundScene('christmas_eve'), true);
+  assert.equal(hasRichForegroundScene('georgian_highlands'), true);
+  assert.equal(hasRichForegroundScene('halloween_night'), true);
+  assert.equal(hasRichForegroundScene('new_year_celebration'), true);
+  assert.equal(hasRichForegroundScene('obsidian'), false);
 });

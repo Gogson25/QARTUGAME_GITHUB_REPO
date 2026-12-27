@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   Bookmark,
   Check,
+  Clock,
   Copy,
   Database,
   Download,
+  Heart,
   Home,
   Languages,
   Layers,
@@ -13,9 +15,11 @@ import {
   Pencil,
   RotateCcw,
   Save,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Wand2,
 } from 'lucide-react';
@@ -44,17 +48,23 @@ import {
   generateHarmoniousPalette,
   getCompatibleSecondaryEffects,
   getPresetById,
+  getSeasonalFeaturedPresetIds,
+  isPresetFavorited,
   isValidHexColor,
   migrateThemeSettings,
   normalizeHex,
   type NormalizedThemeSettings,
+  recordRecentPreset,
   resolveFullThemeTokens,
   THEME_PRESETS,
+  type ThemePalette,
+  type ThemePresetCategory,
+  toggleFavoritePreset,
   validateImportedThemeJson,
   validateThemeContrast,
 } from '../shared/themes';
 import { triggerFileDownload } from '../shared/fileFormats';
-import { AmbientBackground } from './AmbientBackground';
+import { ThemeEnvironment, ThemePreviewCard } from './themes/ThemeEnvironment';
 import { QartuLogo } from './QartuLogo';
 import { Button, Input, SegmentedControl } from './ui/Primitives';
 
@@ -91,6 +101,11 @@ export function ThemeStudioPanel({
   const [hexError, setHexError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
+  // Theme Presets 2.0 discovery state
+  const [presetCategory, setPresetCategory] = useState<'all' | 'seasonal' | 'atmospheric' | 'signature' | 'classic' | 'favorites'>('all');
+  const [presetQuery, setPresetQuery] = useState('');
+  const [hoveredPresetId, setHoveredPresetId] = useState<Exclude<ThemePresetId, 'custom'> | null>(null);
+
   // Saved themes state
   const [newThemeName, setNewThemeName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -124,11 +139,33 @@ export function ThemeStudioPanel({
     };
   }, [onPreviewThemeChange]);
 
-  const resolved = useMemo(() => resolveFullThemeTokens(draft), [draft]);
-  const contrastIssues = useMemo(() => validateThemeContrast(resolved.palette), [resolved.palette]);
+  const hoveredPreviewDraft = useMemo<NormalizedThemeSettings | null>(() => {
+    if (!hoveredPresetId || hoveredPresetId === draft.presetId) return null;
+    const preset = getPresetById(hoveredPresetId);
+    return migrateThemeSettings({
+      ...draft,
+      presetId: hoveredPresetId,
+      customHex: preset.palette.accent,
+      paletteMode: 'auto',
+      customPalette: {},
+      backgroundStyle: preset.backgroundStyle,
+      gradientColorA: preset.gradientColorA,
+      gradientColorB: preset.gradientColorB,
+      ambient: {
+        ...draft.ambient,
+        primary: preset.defaultAmbient,
+        secondary: preset.defaultSecondaryAmbient,
+        enabled: preset.defaultAmbient !== 'none',
+      },
+    });
+  }, [hoveredPresetId, draft]);
+
+  const effectivePreviewTheme = hoveredPreviewDraft ?? draft;
+  const resolved = useMemo(() => resolveFullThemeTokens(effectivePreviewTheme), [effectivePreviewTheme]);
+  const contrastIssues = useMemo(() => validateThemeContrast(resolveFullThemeTokens(draft).palette), [draft]);
   const hasChanges = serializeComparable(draft) !== serializeComparable(committedRef.current);
 
-  const previewCssVars = useMemo(() => buildThemeCssVars(draft), [draft]);
+  const previewCssVars = useMemo(() => buildThemeCssVars(effectivePreviewTheme), [effectivePreviewTheme]);
   const compatibleSecondaries = useMemo(
     () => getCompatibleSecondaryEffects(draft.ambient.primary),
     [draft.ambient.primary],
@@ -140,7 +177,19 @@ export function ThemeStudioPanel({
   };
 
   const commitTheme = (next: NormalizedThemeSettings, notice?: string) => {
-    const finalTheme = migrateThemeSettings(next);
+    const prevSnapshot =
+      serializeComparable(committedRef.current) !== serializeComparable(next)
+        ? extractThemeSnapshot(committedRef.current)
+        : next.previousTheme;
+    const updatedRecents =
+      next.presetId !== 'custom' && next.presetId !== committedRef.current.presetId
+        ? recordRecentPreset(next.recentPresetIds, next.presetId)
+        : next.recentPresetIds;
+    const finalTheme = migrateThemeSettings({
+      ...next,
+      previousTheme: prevSnapshot,
+      recentPresetIds: updatedRecents,
+    });
     // Synchronously update committedRef BEFORE notifying parent so cleanup never reverts!
     committedRef.current = finalTheme;
     propSignatureRef.current = serializeComparable(finalTheme);
@@ -158,6 +207,27 @@ export function ThemeStudioPanel({
     commitTheme(draft, isKa ? 'თემა შენახულია' : 'Theme applied');
   };
 
+  const handleUndoPrevious = () => {
+    if (!committedRef.current.previousTheme) return;
+    const prevSnap = committedRef.current.previousTheme;
+    const restored = migrateThemeSettings({
+      ...prevSnap,
+      savedThemes: draft.savedThemes,
+      favorites: draft.favorites,
+      recentPresetIds: draft.recentPresetIds,
+      previousTheme: null,
+    });
+    committedRef.current = restored;
+    propSignatureRef.current = serializeComparable(restored);
+    setDraft(restored);
+    setHexDrafts({});
+    setHexError(null);
+    applyThemeToDocument(restored);
+    onPreviewThemeChange?.(null);
+    onSaveTheme(restored);
+    flashNotice(isKa ? 'წინა თემა აღდგა' : 'Previous theme restored');
+  };
+
   const handleCancel = () => {
     const restored = committedRef.current;
     setDraft(restored);
@@ -171,14 +241,27 @@ export function ThemeStudioPanel({
     const defaults = migrateThemeSettings({
       ...DEFAULT_THEME_SETTINGS,
       savedThemes: draft.savedThemes,
+      favorites: draft.favorites,
+      recentPresetIds: draft.recentPresetIds,
     });
     commitTheme(defaults, isKa ? 'საწყისი თემა აღდგა' : 'Defaults restored');
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    const nextFavs = toggleFavoritePreset(draft.favorites, id);
+    const updatedDraft = migrateThemeSettings({ ...draft, favorites: nextFavs });
+    const updatedCommitted = migrateThemeSettings({ ...committedRef.current, favorites: nextFavs });
+    setDraft(updatedDraft);
+    committedRef.current = updatedCommitted;
+    propSignatureRef.current = serializeComparable(updatedCommitted);
+    onSaveTheme(updatedCommitted);
   };
 
   const handleSelectPreset = (presetId: Exclude<ThemePresetId, 'custom'>) => {
     const preset = getPresetById(presetId);
     setHexError(null);
     setHexDrafts({});
+    setHoveredPresetId(null);
     setDraft((prev) => ({
       ...prev,
       presetId,
@@ -191,7 +274,7 @@ export function ThemeStudioPanel({
       ambient: {
         ...prev.ambient,
         primary: preset.defaultAmbient,
-        secondary: 'none',
+        secondary: preset.defaultSecondaryAmbient,
         enabled: preset.defaultAmbient !== 'none',
       },
     }));
@@ -414,8 +497,113 @@ export function ThemeStudioPanel({
     { id: 'saved', label: isKa ? 'შენახული' : 'Saved', icon: <Bookmark className="h-3.5 w-3.5" /> },
   ];
 
-  const atmosphericPresets = THEME_PRESETS.filter((p) => p.category === 'atmospheric');
-  const classicPresets = THEME_PRESETS.filter((p) => p.category === 'classic');
+  const seasonalFeaturedIds = useMemo(() => getSeasonalFeaturedPresetIds(), []);
+  const recentPresets = useMemo(
+    () =>
+      draft.recentPresetIds
+        .map((id) => THEME_PRESETS.find((p) => p.id === id))
+        .filter((p): p is ThemePalette => Boolean(p)),
+    [draft.recentPresetIds],
+  );
+  const favoritePresets = useMemo(
+    () => THEME_PRESETS.filter((p) => isPresetFavorited(draft.favorites, p.id)),
+    [draft.favorites],
+  );
+
+  const presetMatchesQuery = (p: ThemePalette, q: string) => {
+    if (!q) return true;
+    const eff = AMBIENT_EFFECT_OPTIONS.find((o) => o.id === p.defaultAmbient);
+    return (
+      p.nameKa.toLowerCase().includes(q) ||
+      p.nameEn.toLowerCase().includes(q) ||
+      p.descriptionKa.toLowerCase().includes(q) ||
+      p.descriptionEn.toLowerCase().includes(q) ||
+      (p.badgeKa?.toLowerCase().includes(q) ?? false) ||
+      (p.badgeEn?.toLowerCase().includes(q) ?? false) ||
+      (eff?.labelKa.toLowerCase().includes(q) ?? false) ||
+      (eff?.labelEn.toLowerCase().includes(q) ?? false) ||
+      p.category.includes(q)
+    );
+  };
+
+  const normalizedQuery = presetQuery.trim().toLowerCase();
+  const visiblePresetGroups = useMemo(() => {
+    const groups: Array<{
+      id: ThemePresetCategory | 'favorites';
+      titleKa: string;
+      titleEn: string;
+      subtitleKa: string;
+      subtitleEn: string;
+      items: ThemePalette[];
+    }> = [
+      {
+        id: 'seasonal',
+        titleKa: 'სეზონური კოლექცია',
+        titleEn: 'Seasonal Collection',
+        subtitleKa: 'თემატური პალიტრები და მოძრავი ატმოსფეროები',
+        subtitleEn: 'Festive & weather-inspired atmospheric palettes',
+        items: THEME_PRESETS.filter((p) => p.category === 'seasonal'),
+      },
+      {
+        id: 'signature',
+        titleKa: 'საფირმო კოლექცია',
+        titleEn: 'Signature Collection',
+        subtitleKa: 'QartuGame-ის გამორჩეული დიზაინ-პალიტრები',
+        subtitleEn: 'Curated QartuGame signature editions',
+        items: THEME_PRESETS.filter((p) => p.category === 'signature'),
+      },
+      {
+        id: 'atmospheric',
+        titleKa: 'ატმოსფერული თემები',
+        titleEn: 'Atmospheric Collection',
+        subtitleKa: 'ღრმა სივრცე, ავრორა და ნაზი ნაწილაკები',
+        subtitleEn: 'Deep skies, polar aurora, and calm ambience',
+        items: THEME_PRESETS.filter((p) => p.category === 'atmospheric'),
+      },
+      {
+        id: 'classic',
+        titleKa: 'კლასიკური თემები',
+        titleEn: 'Classic Studio Presets',
+        subtitleKa: 'ორიგინალური სტუდიის ფერები',
+        subtitleEn: 'Original compact workstation presets',
+        items: THEME_PRESETS.filter((p) => p.category === 'classic'),
+      },
+    ];
+
+    if (presetCategory === 'favorites') {
+      return [
+        {
+          id: 'favorites' as const,
+          titleKa: 'რჩეული თემები',
+          titleEn: 'Favorite Themes',
+          subtitleKa: 'შენს მიერ მონიშნული სწრაფი თემები',
+          subtitleEn: 'Presets you pinned with the heart button',
+          items: favoritePresets.filter((p) => presetMatchesQuery(p, normalizedQuery)),
+        },
+      ];
+    }
+
+    return groups
+      .filter((g) => presetCategory === 'all' || g.id === presetCategory)
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((p) => presetMatchesQuery(p, normalizedQuery)),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [presetCategory, normalizedQuery, favoritePresets]);
+
+  const categoryFilterOptions: Array<{
+    id: 'all' | 'seasonal' | 'atmospheric' | 'signature' | 'classic' | 'favorites';
+    label: string;
+    count: number;
+  }> = [
+    { id: 'all', label: isKa ? 'ყველა' : 'All', count: THEME_PRESETS.length },
+    { id: 'seasonal', label: isKa ? 'სეზონური' : 'Seasonal', count: THEME_PRESETS.filter((p) => p.category === 'seasonal').length },
+    { id: 'signature', label: isKa ? 'საფირმო' : 'Signature', count: THEME_PRESETS.filter((p) => p.category === 'signature').length },
+    { id: 'atmospheric', label: isKa ? 'ატმოსფერ.' : 'Atmospheric', count: THEME_PRESETS.filter((p) => p.category === 'atmospheric').length },
+    { id: 'classic', label: isKa ? 'კლასიკური' : 'Classic', count: THEME_PRESETS.filter((p) => p.category === 'classic').length },
+    { id: 'favorites', label: isKa ? 'რჩეული' : 'Favorites', count: favoritePresets.length },
+  ];
 
   const colorGroups: Array<{
     id: 'surfaces' | 'text' | 'accents' | 'semantic';
@@ -450,6 +638,17 @@ export function ThemeStudioPanel({
               <Check className="h-3.5 w-3.5" />
               <span>{savedNotice}</span>
             </span>
+          )}
+          {committedRef.current.previousTheme && (
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={<Undo2 className="h-3.5 w-3.5" />}
+              onClick={handleUndoPrevious}
+              title={isKa ? 'წინა თემაზე დაბრუნება' : 'Restore previous theme'}
+            >
+              {isKa ? 'უკან დაბრუნება' : 'Undo'}
+            </Button>
           )}
           <Button variant="ghost" size="sm" leftIcon={<RotateCcw className="h-3.5 w-3.5" />} onClick={handleReset}>
             {isKa ? 'საწყისი' : 'Reset'}
@@ -501,109 +700,244 @@ export function ThemeStudioPanel({
             </div>
           )}
 
-          {/* TAB: Presets */}
+          {/* TAB: Theme Presets 2.0 */}
           {activeTab === 'presets' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
+              {/* Search & Category Filters */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[var(--qg-text)]">
-                    {isKa ? 'ატმოსფერული თემები' : 'Atmospheric Collection'}
-                  </span>
-                  <span className="text-[11px] text-[var(--qg-text-muted)]">
-                    {atmosphericPresets.length} {isKa ? 'თემა' : 'presets'}
-                  </span>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--qg-text-muted)]" />
+                  <input
+                    type="text"
+                    value={presetQuery}
+                    onChange={(e) => setPresetQuery(e.target.value)}
+                    placeholder={
+                      isKa
+                        ? 'მოძებნე თემა, სეზონი ან ეფექტი… (მაგ: შობა, aurora, თოვა)'
+                        : 'Search themes, seasons, or effects… (e.g. Christmas, aurora, snow)'
+                    }
+                    className="h-8.5 w-full rounded-lg border border-[var(--qg-border)] bg-[var(--qg-input)] pl-9 pr-3 text-xs text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)] focus:border-[var(--qg-accent)] focus:outline-none"
+                  />
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {atmosphericPresets.map((preset) => {
-                    const active = draft.presetId === preset.id;
-                    const eff = AMBIENT_EFFECT_OPTIONS.find((o) => o.id === preset.defaultAmbient);
+                <div className="flex flex-wrap gap-1.5">
+                  {categoryFilterOptions.map((cat) => {
+                    const active = presetCategory === cat.id;
                     return (
                       <button
-                        key={preset.id}
+                        key={cat.id}
                         type="button"
-                        onClick={() => handleSelectPreset(preset.id)}
-                        className={`group flex flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-all ${
+                        onClick={() => setPresetCategory(cat.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           active
-                            ? 'border-[var(--qg-accent)] bg-[var(--qg-elevated)] shadow-[0_0_0_1px_rgba(var(--qg-accent-rgb),0.28)]'
-                            : 'border-[var(--qg-border)] bg-[var(--qg-surface)] hover:border-[var(--qg-border-strong)] hover:bg-[var(--qg-elevated)]'
+                            ? 'border-[var(--qg-accent)]/55 bg-[var(--qg-accent)]/16 text-[var(--qg-accent-soft)]'
+                            : 'border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-secondary)] hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text)]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1">
-                            {[
-                              preset.palette.canvas,
-                              preset.palette.surface,
-                              preset.palette.accent,
-                              preset.palette.ai,
-                            ].map((c, idx) => (
-                              <span
-                                key={`${preset.id}-${idx}`}
-                                className="h-4.5 w-4.5 rounded-md border border-white/12"
-                                style={{ backgroundColor: c }}
-                              />
-                            ))}
-                          </div>
-                          {active && <Check className="h-4 w-4 shrink-0 text-[var(--qg-accent-soft)]" />}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-[13px] font-semibold text-[var(--qg-text)]">
-                            {isKa ? preset.nameKa : preset.nameEn}
-                          </div>
-                          <div className="mt-0.5 truncate text-[10.5px] text-[var(--qg-text-muted)]">
-                            {isKa ? eff?.labelKa : eff?.labelEn} · {preset.palette.accent}
-                          </div>
-                        </div>
+                        {cat.id === 'favorites' && <Heart className="h-3 w-3" />}
+                        <span>{cat.label}</span>
+                        <span className="font-mono text-[10px] opacity-70 tabular-nums">{cat.count}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[var(--qg-text)]">
-                    {isKa ? 'კლასიკური თემები' : 'Classic Studio Presets'}
-                  </span>
-                  <span className="text-[11px] text-[var(--qg-text-muted)]">
-                    {classicPresets.length} {isKa ? 'თემა' : 'presets'}
-                  </span>
+              {/* Featured Seasonal Highlights for the Current Month */}
+              {presetCategory === 'all' && !normalizedQuery && seasonalFeaturedIds.length > 0 && (
+                <div className="rounded-xl border border-[var(--qg-accent)]/30 bg-[var(--qg-surface)] p-3.5">
+                  <div className="mb-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--qg-accent-soft)]">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{isKa ? 'მიმდინარე სეზონის რჩეულები' : 'Featured This Season'}</span>
+                    </span>
+                    <span className="text-[10.5px] text-[var(--qg-text-muted)]">
+                      {isKa ? 'გადაატარე მაუსი ცოცხალი ნახვისთვის' : 'Hover any card to preview'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {seasonalFeaturedIds.map((fid) => {
+                      const fp = getPresetById(fid);
+                      const active = draft.presetId === fp.id;
+                      return (
+                        <button
+                          key={`feat-${fp.id}`}
+                          type="button"
+                          onMouseEnter={() => setHoveredPresetId(fp.id)}
+                          onMouseLeave={() => setHoveredPresetId(null)}
+                          onClick={() => handleSelectPreset(fp.id)}
+                          className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                            active
+                              ? 'border-[var(--qg-accent)] bg-[var(--qg-elevated)] text-[var(--qg-text)]'
+                              : 'border-[var(--qg-border)] bg-[var(--qg-canvas)]/75 text-[var(--qg-text-secondary)] hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text)]'
+                          }`}
+                        >
+                          <span className="h-5 w-8 shrink-0 overflow-hidden rounded border border-white/20">
+                            <ThemePreviewCard
+                              preset={fp}
+                              lang={lang}
+                              showSwatches={false}
+                              className="h-full border-b-0"
+                            />
+                          </span>
+                          <span>{isKa ? fp.nameKa : fp.nameEn}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {classicPresets.map((preset) => {
-                    const active = draft.presetId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => handleSelectPreset(preset.id)}
-                        className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all ${
-                          active
-                            ? 'border-[var(--qg-accent)] bg-[var(--qg-elevated)] shadow-[0_0_0_1px_rgba(var(--qg-accent-rgb),0.28)]'
-                            : 'border-[var(--qg-border)] bg-[var(--qg-surface)] hover:border-[var(--qg-border-strong)] hover:bg-[var(--qg-elevated)]'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span
-                            className="h-6 w-6 shrink-0 rounded-lg border border-white/12"
-                            style={{
-                              background: `linear-gradient(135deg, ${preset.palette.accent} 0%, ${preset.palette.accentSoft} 100%)`,
-                            }}
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-[var(--qg-text)]">
-                              {isKa ? preset.nameKa : preset.nameEn}
-                            </div>
-                            <div className="font-mono text-[10px] text-[var(--qg-text-muted)]">
-                              {preset.palette.accent}
-                            </div>
-                          </div>
+              )}
+
+              {/* Recently Used Strip */}
+              {presetCategory === 'all' && !normalizedQuery && recentPresets.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/70 px-3 py-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--qg-text-muted)]">
+                    <Clock className="h-3 w-3" />
+                    <span>{isKa ? 'ბოლოს:' : 'Recent:'}</span>
+                  </span>
+                  {recentPresets.map((rp) => (
+                    <button
+                      key={`recent-${rp.id}`}
+                      type="button"
+                      onMouseEnter={() => setHoveredPresetId(rp.id)}
+                      onMouseLeave={() => setHoveredPresetId(null)}
+                      onClick={() => handleSelectPreset(rp.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                        draft.presetId === rp.id
+                          ? 'border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                          : 'border-[var(--qg-border)] bg-[var(--qg-canvas)]/70 text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: rp.palette.accent }}
+                      />
+                      <span>{isKa ? rp.nameKa : rp.nameEn}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Grouped Preset Cards */}
+              {visiblePresetGroups.length === 0 || visiblePresetGroups.every((g) => g.items.length === 0) ? (
+                <div className="rounded-xl border border-dashed border-[var(--qg-border-strong)] bg-[var(--qg-surface)]/50 px-6 py-10 text-center text-xs text-[var(--qg-text-muted)]">
+                  {presetCategory === 'favorites'
+                    ? isKa
+                      ? 'რჩეული თემები ჯერ არ გაქვს. დააჭირე გულის აიქონს ნებისმიერ თემაზე.'
+                      : 'No favorites yet. Click the heart icon on any theme preset to pin it here.'
+                    : isKa
+                      ? 'ამ ძიებით თემა ვერ მოიძებნა.'
+                      : 'No theme presets match your search.'}
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {visiblePresetGroups.map((group) => (
+                    <div key={group.id} className="space-y-2.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                        <div>
+                          <span className="font-semibold text-[var(--qg-text)]">
+                            {isKa ? group.titleKa : group.titleEn}
+                          </span>
+                          <span className="ml-2 text-[11px] text-[var(--qg-text-muted)]">
+                            {isKa ? group.subtitleKa : group.subtitleEn}
+                          </span>
                         </div>
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />}
-                      </button>
-                    );
-                  })}
+                        <span className="text-[11px] text-[var(--qg-text-muted)] tabular-nums">
+                          {group.items.length} {isKa ? 'თემა' : 'presets'}
+                        </span>
+                      </div>
+
+                      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {group.items.map((preset) => {
+                          const active = draft.presetId === preset.id;
+                          const fav = isPresetFavorited(draft.favorites, preset.id);
+                          const eff = AMBIENT_EFFECT_OPTIONS.find((o) => o.id === preset.defaultAmbient);
+                          const isSeasonNow = seasonalFeaturedIds.includes(preset.id);
+                          return (
+                            <div
+                              key={preset.id}
+                              onMouseEnter={() => setHoveredPresetId(preset.id)}
+                              onMouseLeave={() => setHoveredPresetId(null)}
+                              className={`group relative overflow-hidden rounded-xl border text-left transition-all ${
+                                active
+                                  ? 'border-[var(--qg-accent)] bg-[var(--qg-elevated)] shadow-[0_0_0_1px_rgba(var(--qg-accent-rgb),0.28)]'
+                                  : 'border-[var(--qg-border)] bg-[var(--qg-surface)] hover:border-[var(--qg-border-strong)] hover:bg-[var(--qg-elevated)]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleSelectPreset(preset.id)}
+                                className="flex w-full flex-col text-left"
+                              >
+                                {/* Real Illustrated Theme Environment Preview */}
+                                <div className="relative">
+                                  <ThemePreviewCard
+                                    preset={preset}
+                                    lang={lang}
+                                    className="h-24"
+                                    animated={hoveredPresetId === preset.id || draft.presetId === preset.id}
+                                  />
+                                  <span
+                                    className="pointer-events-none absolute right-2 top-2 rounded px-1.5 py-0.5 font-mono text-[8.5px] font-semibold backdrop-blur-[2px]"
+                                    style={{
+                                      backgroundColor: 'rgba(0,0,0,0.58)',
+                                      color: preset.palette.accentSoft,
+                                    }}
+                                  >
+                                    {isKa ? eff?.labelKa : eff?.labelEn}
+                                  </span>
+                                  {isSeasonNow && !preset.badgeKa && (
+                                    <span
+                                      className="pointer-events-none absolute left-2 top-2 rounded px-1.5 py-0.5 text-[9px] font-semibold backdrop-blur-[2px]"
+                                      style={{
+                                        backgroundColor: 'rgba(0,0,0,0.58)',
+                                        color: preset.palette.accentSoft,
+                                      }}
+                                    >
+                                      {isKa ? 'სეზონური' : 'Seasonal'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-start justify-between gap-2 p-3">
+                                  <div className="min-w-0 flex-1 pr-6">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-[12.5px] font-semibold text-[var(--qg-text)]">
+                                        {isKa ? preset.nameKa : preset.nameEn}
+                                      </span>
+                                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />}
+                                    </div>
+                                    <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--qg-text-muted)]">
+                                      {isKa ? preset.descriptionKa : preset.descriptionEn}
+                                    </p>
+                                  </div>
+                                </div>
+                              </button>
+
+                              {/* Favorite toggle */}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleFavorite(preset.id);
+                                }}
+                                aria-label={fav ? (isKa ? 'რჩეულიდან ამოშლა' : 'Remove favorite') : (isKa ? 'რჩეულებში დამატება' : 'Add to favorites')}
+                                title={fav ? (isKa ? 'რჩეულიდან ამოშლა' : 'Remove from favorites') : (isKa ? 'რჩეულებში დამატება' : 'Pin to favorites')}
+                                className={`absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border backdrop-blur-sm transition-colors ${
+                                  fav
+                                    ? 'border-rose-400/50 bg-rose-500/25 text-rose-300'
+                                    : 'border-white/12 bg-black/40 text-white/65 hover:border-white/30 hover:text-white'
+                                }`}
+                              >
+                                <Heart className={`h-3 w-3 ${fav ? 'fill-current' : ''}`} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
+              )}
             </div>
           )}
 
@@ -1293,8 +1627,8 @@ export function ThemeStudioPanel({
             style={previewCssVars as React.CSSProperties}
             className="relative overflow-hidden rounded-xl border border-[var(--qg-border-strong)] bg-[var(--qg-canvas)] shadow-[var(--qg-shadow-elevated)]"
           >
-            {/* Live Ambient Engine running directly inside miniature preview */}
-            <AmbientBackground theme={draft} previewMode />
+            {/* Live Illustrated Environment + Ambient Engine inside miniature preview */}
+            <ThemeEnvironment theme={effectivePreviewTheme} variant="preview" />
 
             <div className="relative z-10 grid min-h-[340px] grid-cols-[128px_1fr]">
               {/* Mini Sidebar */}
