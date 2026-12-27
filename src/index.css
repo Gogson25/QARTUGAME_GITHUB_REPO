@@ -10,6 +10,7 @@
 
   --color-canvas: var(--qg-canvas);
   --color-rail: var(--qg-rail);
+  --color-workspace: var(--qg-workspace);
   --color-surface: var(--qg-surface);
   --color-surface-elevated: var(--qg-elevated);
   --color-surface-secondary: var(--qg-secondary);
@@ -20,44 +21,78 @@
   --color-accent-hover: var(--qg-accent-hover);
   --color-accent-soft: var(--qg-accent-soft);
   --color-accent-dim: var(--qg-accent-dim);
+  --color-ai: var(--qg-ai);
 }
 
 :root {
-  /* Core QartuGame workstation charcoal-plum surface system */
-  --qg-canvas: #0D0E15;
-  --qg-rail: #12131C;
-  --qg-surface: #171824;
-  --qg-elevated: #1E202E;
-  --qg-surface-elevated: #1E202E;
-  --qg-secondary: #252738;
-  --qg-hover: #2C2E42;
-  --qg-surface-hover: #2C2E42;
-  --qg-border: rgba(255, 255, 255, 0.08);
-  --qg-border-subtle: rgba(255, 255, 255, 0.06);
-  --qg-border-strong: rgba(255, 255, 255, 0.15);
+  /* Core atmospheric workstation surface system (Midnight Space defaults; dynamically updated by Theme Studio) */
+  --qg-canvas: #0D121D;
+  --qg-canvas-rgb: 13, 18, 29;
+  --qg-rail: #090D16;
+  --qg-rail-rgb: 9, 13, 22;
+  --qg-workspace: #101624;
+  --qg-workspace-rgb: 16, 22, 36;
+  --qg-surface: #141C2D;
+  --qg-surface-rgb: 20, 28, 45;
+  --qg-elevated: #1B253A;
+  --qg-elevated-rgb: 27, 37, 58;
+  --qg-surface-elevated: #1B253A;
+  --qg-input: #0B101A;
+  --qg-input-rgb: 11, 16, 26;
+  --qg-secondary: #0B101A;
+  --qg-hover: #222F48;
+  --qg-surface-hover: #222F48;
+  --qg-border: rgba(38, 50, 74, 0.78);
+  --qg-border-solid: #26324A;
+  --qg-border-rgb: 38, 50, 74;
+  --qg-border-subtle: rgba(255, 255, 255, 0.055);
+  --qg-border-strong: rgba(65, 81, 110, 0.9);
+  --qg-border-strong-solid: #41516E;
 
   /* Crisp WCAG AA text hierarchy */
-  --qg-text: #F3F1F8;
-  --qg-text-secondary: #B5AFC5;
-  --qg-text-muted: #847E96;
+  --qg-text: #EAF0FB;
+  --qg-text-secondary: #A3B1CA;
+  --qg-text-muted: #6D7D99;
 
-  /* Default Royal Violet accent tokens (updated dynamically by Theme Studio) */
-  --qg-accent: #A86BD0;
-  --qg-accent-hover: #BD83E0;
-  --qg-accent-soft: #C7A5DD;
-  --qg-accent-dim: #7C48A3;
-  --qg-accent-rgb: 168, 107, 208;
-  --qg-accent-contrast: #130D1B;
+  /* Accent & semantic tokens */
+  --qg-accent: #5C9CFF;
+  --qg-accent-hover: #77AEFF;
+  --qg-accent-soft: #9CC4FF;
+  --qg-accent-dim: #3466BA;
+  --qg-accent-rgb: 92, 156, 255;
+  --qg-accent-contrast: #071121;
+  --qg-success: #2CC48E;
+  --qg-warning: #E5B05A;
+  --qg-error: #E86E7C;
+  --qg-ai: #9B87F5;
+  --qg-ai-rgb: 155, 135, 245;
 
-  /* Semantic status palette */
-  --qg-success: #52C48A;
-  --qg-warning: #E0AB54;
-  --qg-error: #E56B7A;
+  /* Atmospheric gradients & ambient lighting */
+  --qg-ambient-tint: #7AAEFF;
+  --qg-ambient-tint-rgb: 122, 174, 255;
+  --qg-grad-a: #172342;
+  --qg-grad-a-rgb: 23, 35, 66;
+  --qg-grad-b: #1E1635;
+  --qg-grad-b-rgb: 30, 22, 53;
+  --qg-grad-intensity: 0.52;
+  --qg-panel-alpha: 0.9;
+  --qg-rail-alpha: 0.93;
+  --qg-elevated-alpha: 0.94;
+  --qg-glass-alpha: 0.88;
+  --qg-radius: 10px;
+  --qg-radius-sm: 7px;
+  --qg-radius-lg: 13px;
+  --qg-glow: 0.42;
+  --qg-ornament-opacity: 0.31;
 
-  /* Restraint: crisp timing & flat single-elevation depth */
+  /* Smooth easing & configurable timing */
   --qg-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --qg-shadow-card: 0 1px 0 0 rgba(255, 255, 255, 0.03) inset;
-  --qg-shadow-elevated: 0 20px 48px -18px rgba(0, 0, 0, 0.72);
+  --qg-duration-fast: 140ms;
+  --qg-duration-med: 220ms;
+  --qg-ui-font-size: 13px;
+  --qg-ui-scale: 1;
+  --qg-shadow-card: 0 1px 0 0 rgba(255, 255, 255, 0.03) inset, 0 7px 20px -14px rgba(0, 0, 0, 0.48);
+  --qg-shadow-elevated: 0 18px 46px -16px rgba(0, 0, 0, 0.72), 0 0 24px -12px rgba(var(--qg-accent-rgb), 0.14);
 }
 
 @layer base {
@@ -68,12 +103,12 @@
     background-color: var(--qg-canvas);
     color: var(--qg-text);
     font-family: var(--font-sans);
-    letter-spacing: 0.005em;
+    letter-spacing: 0.004em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Refined scrollbars matching workstation palette */
+  /* Refined slim scrollbars matching active atmospheric palette */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -84,12 +119,12 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(181, 175, 197, 0.16);
+    background: rgba(var(--qg-ambient-tint-rgb), 0.2);
     border-radius: 999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(var(--qg-accent-rgb), 0.45);
+    background: rgba(var(--qg-accent-rgb), 0.48);
   }
 
   button:focus-visible,
@@ -101,33 +136,131 @@
     outline-offset: 1px;
   }
 
-  /* Better Georgian line spacing inside inputs and editors */
+  /* Comfortable Georgian vertical breathing room inside text editors */
   textarea {
-    line-height: 1.65;
+    line-height: 1.64;
   }
 }
 
-/* Subtle atmospheric backdrop powered by active theme accent */
+/* ——— Atmospheric Backdrop Layer (controlled by data-qg-bg-style) ——— */
 .qg-ambient-bg {
+  position: relative;
   background-color: var(--qg-canvas);
+  transition: background-color var(--qg-duration-med) var(--qg-ease);
+}
+
+html[data-qg-bg-style='soft_gradient'] .qg-ambient-bg {
+  background-image: linear-gradient(
+    135deg,
+    rgba(var(--qg-grad-a-rgb), calc(var(--qg-grad-intensity) * 0.65)) 0%,
+    rgba(var(--qg-canvas-rgb), 0.92) 55%,
+    rgba(var(--qg-grad-b-rgb), calc(var(--qg-grad-intensity) * 0.55)) 100%
+  );
+}
+
+html[data-qg-bg-style='radial_ambient'] .qg-ambient-bg,
+html[data-qg-bg-style='starfield'] .qg-ambient-bg {
   background-image:
-    radial-gradient(760px 420px at 14% -6%, rgba(var(--qg-accent-rgb), 0.065), transparent 64%),
-    radial-gradient(560px 360px at 88% 0%, rgba(var(--qg-accent-rgb), 0.045), transparent 68%);
+    radial-gradient(
+      ellipse 70% 55% at 15% 10%,
+      rgba(var(--qg-grad-a-rgb), calc(var(--qg-grad-intensity) * 0.85)) 0%,
+      transparent 65%
+    ),
+    radial-gradient(
+      ellipse 60% 50% at 88% 85%,
+      rgba(var(--qg-grad-b-rgb), calc(var(--qg-grad-intensity) * 0.72)) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 45% 40% at 62% 18%,
+      rgba(var(--qg-accent-rgb), calc(var(--qg-grad-intensity) * 0.14)) 0%,
+      transparent 70%
+    );
+}
+
+html[data-qg-bg-style='layered_gradient'] .qg-ambient-bg {
+  background-image:
+    linear-gradient(
+      160deg,
+      rgba(var(--qg-grad-a-rgb), calc(var(--qg-grad-intensity) * 0.85)) 0%,
+      transparent 52%
+    ),
+    radial-gradient(
+      ellipse 75% 60% at 90% 90%,
+      rgba(var(--qg-grad-b-rgb), calc(var(--qg-grad-intensity) * 0.82)) 0%,
+      transparent 65%
+    ),
+    linear-gradient(
+      24deg,
+      rgba(var(--qg-accent-rgb), calc(var(--qg-grad-intensity) * 0.12)) 0%,
+      transparent 45%
+    );
+}
+
+html[data-qg-bg-style='aurora'] .qg-ambient-bg {
+  background-image:
+    radial-gradient(
+      ellipse 85% 45% at 30% 0%,
+      rgba(var(--qg-accent-rgb), calc(var(--qg-grad-intensity) * 0.24)) 0%,
+      transparent 65%
+    ),
+    radial-gradient(
+      ellipse 65% 50% at 75% 22%,
+      rgba(var(--qg-ai-rgb), calc(var(--qg-grad-intensity) * 0.22)) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 70% 50% at 15% 95%,
+      rgba(var(--qg-grad-a-rgb), calc(var(--qg-grad-intensity) * 0.7)) 0%,
+      transparent 70%
+    );
+}
+
+html[data-qg-bg-style='custom_atmosphere'] .qg-ambient-bg {
+  background-image:
+    radial-gradient(
+      ellipse 75% 65% at 18% 15%,
+      rgba(var(--qg-grad-a-rgb), calc(var(--qg-grad-intensity) * 0.92)) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 70% 60% at 85% 82%,
+      rgba(var(--qg-grad-b-rgb), calc(var(--qg-grad-intensity) * 0.88)) 0%,
+      transparent 68%
+    );
+}
+
+html[data-qg-bg-style='solid'] .qg-ambient-bg {
+  background-image: none;
+}
+
+/* Delicate translucent surfaces that let subtle starlight breathe behind chrome */
+.qg-rail-surface {
+  background-color: rgba(var(--qg-rail-rgb), var(--qg-rail-alpha, 0.93));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background-color var(--qg-duration-med) var(--qg-ease), border-color var(--qg-duration-fast) var(--qg-ease);
+}
+
+.qg-surface-translucent {
+  background-color: rgba(var(--qg-surface-rgb), var(--qg-panel-alpha, 0.9));
+  transition: background-color var(--qg-duration-med) var(--qg-ease), border-color var(--qg-duration-fast) var(--qg-ease);
 }
 
 .qg-glass {
-  background-color: rgba(18, 19, 28, 0.9);
+  background-color: rgba(var(--qg-rail-rgb), var(--qg-glass-alpha, 0.88));
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
 
-/* Single-elevation flat surface panel with hairline border */
+/* Single-elevation surface panel with themeable radius, separation, and border */
 .qg-card,
 .qg-panel {
-  background-color: var(--qg-surface);
+  background-color: rgba(var(--qg-surface-rgb), var(--qg-panel-alpha, 0.9));
   border: 1px solid var(--qg-border);
+  border-radius: var(--qg-radius);
   box-shadow: var(--qg-shadow-card);
-  transition: border-color 160ms var(--qg-ease), background-color 160ms var(--qg-ease);
+  transition: border-color var(--qg-duration-fast) var(--qg-ease), background-color var(--qg-duration-fast) var(--qg-ease), box-shadow var(--qg-duration-fast) var(--qg-ease);
 }
 
 .qg-card:hover {
@@ -135,36 +268,42 @@
 }
 
 .qg-card-interactive {
-  background-color: var(--qg-surface);
+  background-color: rgba(var(--qg-surface-rgb), var(--qg-panel-alpha, 0.9));
   border: 1px solid var(--qg-border);
-  transition: border-color 160ms var(--qg-ease), background-color 160ms var(--qg-ease);
+  border-radius: var(--qg-radius);
+  box-shadow: var(--qg-shadow-card);
+  transition: border-color var(--qg-duration-fast) var(--qg-ease), background-color var(--qg-duration-fast) var(--qg-ease), box-shadow var(--qg-duration-fast) var(--qg-ease), transform var(--qg-duration-fast) var(--qg-ease);
 }
 
 .qg-card-interactive:hover {
-  background-color: var(--qg-elevated);
-  border-color: rgba(var(--qg-accent-rgb), 0.44);
+  background-color: rgba(var(--qg-elevated-rgb), var(--qg-elevated-alpha, 0.94));
+  border-color: rgba(var(--qg-accent-rgb), 0.45);
+  box-shadow: var(--qg-shadow-card), 0 0 22px -12px rgba(var(--qg-accent-rgb), calc(0.45 * var(--qg-glow)));
 }
 
+/* Micro-interactive buttons */
 .qg-btn-primary {
   background-color: var(--qg-accent);
   color: var(--qg-accent-contrast);
   font-weight: 600;
-  transition: background-color 150ms var(--qg-ease), transform 120ms var(--qg-ease), opacity 150ms var(--qg-ease);
+  box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.22) inset, 0 4px 16px -8px rgba(var(--qg-accent-rgb), calc(0.65 * var(--qg-glow)));
+  transition: background-color var(--qg-duration-fast) var(--qg-ease), transform 110ms var(--qg-ease), opacity var(--qg-duration-fast) var(--qg-ease), box-shadow var(--qg-duration-fast) var(--qg-ease);
 }
 
 .qg-btn-primary:hover:not(:disabled) {
   background-color: var(--qg-accent-hover);
+  box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.28) inset, 0 6px 22px -8px rgba(var(--qg-accent-rgb), calc(0.8 * var(--qg-glow)));
 }
 
 .qg-btn-primary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.98);
 }
 
 .qg-btn-ghost {
-  background-color: var(--qg-elevated);
+  background-color: rgba(var(--qg-elevated-rgb), var(--qg-elevated-alpha, 0.92));
   border: 1px solid var(--qg-border);
   color: var(--qg-text);
-  transition: background-color 150ms var(--qg-ease), border-color 150ms var(--qg-ease), color 150ms var(--qg-ease);
+  transition: background-color var(--qg-duration-fast) var(--qg-ease), border-color var(--qg-duration-fast) var(--qg-ease), color var(--qg-duration-fast) var(--qg-ease), transform 110ms var(--qg-ease);
 }
 
 .qg-btn-ghost:hover:not(:disabled) {
@@ -177,23 +316,27 @@
 }
 
 .qg-nav-active {
-  background-color: rgba(var(--qg-accent-rgb), 0.14);
+  background: linear-gradient(
+    90deg,
+    rgba(var(--qg-accent-rgb), 0.17) 0%,
+    rgba(var(--qg-accent-rgb), 0.08) 100%
+  );
   color: var(--qg-text);
-  box-shadow: inset 0 0 0 1px rgba(var(--qg-accent-rgb), 0.28);
+  box-shadow: inset 0 0 0 1px rgba(var(--qg-accent-rgb), 0.32), 0 0 16px -10px rgba(var(--qg-accent-rgb), calc(0.5 * var(--qg-glow)));
 }
 
 .qg-row-selected {
-  background-color: rgba(var(--qg-accent-rgb), 0.12);
+  background-color: rgba(var(--qg-accent-rgb), 0.1);
 }
 
 .qg-editor-focus:focus {
-  border-color: rgba(var(--qg-accent-rgb), 0.65);
-  box-shadow: 0 0 0 2px rgba(var(--qg-accent-rgb), 0.16);
+  border-color: rgba(var(--qg-accent-rgb), 0.68);
+  box-shadow: 0 0 0 2px rgba(var(--qg-accent-rgb), 0.18);
   outline: none;
 }
 
 .qg-progress-bar {
-  background-color: var(--qg-accent);
+  background: linear-gradient(90deg, var(--qg-accent-dim) 0%, var(--qg-accent) 60%, var(--qg-accent-soft) 100%);
   transition: width 260ms var(--qg-ease);
 }
 
@@ -206,11 +349,55 @@
 }
 
 .qg-accent-bg {
-  background-color: rgba(var(--qg-accent-rgb), 0.14);
+  background-color: rgba(var(--qg-accent-rgb), 0.13);
 }
 
 .qg-accent-border {
-  border-color: rgba(var(--qg-accent-rgb), 0.34);
+  border-color: rgba(var(--qg-accent-rgb), 0.36);
+}
+
+.qg-ai-highlight {
+  background-color: rgba(var(--qg-ai-rgb), 0.12);
+  border-color: rgba(var(--qg-ai-rgb), 0.34);
+  color: var(--qg-ai);
+}
+
+@keyframes qgAiShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.qg-ai-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    rgba(var(--qg-ai-rgb), 0.08) 0%,
+    rgba(var(--qg-ai-rgb), 0.24) 50%,
+    rgba(var(--qg-ai-rgb), 0.08) 100%
+  );
+  background-size: 200% 100%;
+  animation: qgAiShimmer 2.2s linear infinite;
+}
+
+/* Subtle keyboard shortcut badge */
+@layer components {
+  .qg-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    border: 1px solid var(--qg-border);
+    background-color: rgba(var(--qg-surface-rgb), 0.85);
+    padding: 0 5px;
+    height: 18px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1;
+    color: var(--qg-text-muted);
+  }
 }
 
 .tabular-nums {
@@ -219,8 +406,20 @@
 
 /* Compact density override controlled via data-qg-density="compact" */
 html[data-qg-density='compact'] .qg-density-row {
-  padding-top: 0.325rem;
-  padding-bottom: 0.325rem;
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+}
+
+/* Delicate corner ornament grid overlay controlled by data-qg-ornaments */
+.qg-ornament-layer {
+  pointer-events: none;
+  opacity: var(--qg-ornament-opacity, 0);
+  transition: opacity var(--qg-duration-med) var(--qg-ease);
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(var(--qg-ambient-tint-rgb), 0.14) 1px, transparent 0);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 40%, rgba(0, 0, 0, 0.05) 0%, rgba(0, 0, 0, 0.72) 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 40%, rgba(0, 0, 0, 0.05) 0%, rgba(0, 0, 0, 0.72) 100%);
 }
 
 @keyframes qgFadeIn {
@@ -235,24 +434,55 @@ html[data-qg-density='compact'] .qg-density-row {
 @keyframes qgSlideUp {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(5px) scale(0.992);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
+@keyframes qgAuroraDrift {
+  0% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(4%, 2%, 0) scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+    opacity: 0.72;
+  }
+}
+
+.qg-aurora-ribbon {
+  animation: qgAuroraDrift 22s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 .qg-fade-in {
-  animation: qgFadeIn 160ms var(--qg-ease) both;
+  animation: qgFadeIn var(--qg-duration-fast) var(--qg-ease) both;
 }
 
 .qg-slide-up {
-  animation: qgSlideUp 180ms var(--qg-ease) both;
+  animation: qgSlideUp var(--qg-duration-med) var(--qg-ease) both;
+}
+
+/* Reduced motion honors both OS preference and Theme Studio toggle */
+html[data-qg-reduced-motion='true'] .qg-aurora-ribbon,
+html[data-qg-reduced-motion='true'] .qg-ai-shimmer {
+  animation: none !important;
+}
+
+html[data-qg-reduced-motion='true'] .qg-slide-up,
+html[data-qg-reduced-motion='true'] .qg-fade-in {
+  animation-duration: 0.01ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
+  *:not(.qg-aurora-ribbon),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;

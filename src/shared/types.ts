@@ -1770,18 +1770,133 @@ export interface InGameChecklistItem {
 }
 
 export type ThemePresetId =
+  | 'midnight_space'
+  | 'emerald_nebula'
+  | 'violet_galaxy'
+  | 'arctic_night'
+  | 'rose_dusk'
+  | 'solar_amber'
+  | 'deep_ocean'
+  | 'forest_twilight'
+  | 'crimson_eclipse'
+  | 'emerald'
   | 'royal_violet'
   | 'crimson'
-  | 'emerald'
   | 'rose'
   | 'amber'
   | 'arctic'
   | 'custom';
 
+export interface ThemeColorPalette {
+  canvas: string;
+  rail: string;
+  workspace: string;
+  surface: string;
+  elevated: string;
+  input: string;
+  hover: string;
+  border: string;
+  text: string;
+  textSecondary: string;
+  textMuted: string;
+  accent: string;
+  accentHover: string;
+  accentSoft: string;
+  success: string;
+  warning: string;
+  error: string;
+  ai: string;
+}
+
+export type ThemeBackgroundStyle =
+  | 'solid'
+  | 'soft_gradient'
+  | 'radial_ambient'
+  | 'layered_gradient'
+  | 'starfield'
+  | 'aurora'
+  | 'custom_atmosphere';
+
+export type AmbientEffectId =
+  | 'none'
+  | 'starfield'
+  | 'snowfall'
+  | 'fireflies'
+  | 'aurora'
+  | 'floating_dust'
+  | 'gentle_rain'
+  | 'falling_leaves'
+  | 'static_constellations';
+
+export type AmbientIntensityPreset = 'minimal' | 'subtle' | 'balanced' | 'expressive';
+
+export interface ThemeAmbientSettings {
+  enabled: boolean;
+  primary: AmbientEffectId;
+  secondary: AmbientEffectId;
+  intensityPreset: AmbientIntensityPreset;
+  /** 0.2 – 2.0 multiplier */
+  density: number;
+  /** 0.1 – 1.0 */
+  opacity: number;
+  /** 0.2 – 2.0 */
+  speed: number;
+  /** 0.5 – 1.8 */
+  size: number;
+  /** 0 – 1.0 */
+  glow: number;
+  /** 0 – 1.0 */
+  illumination: number;
+  reducedMotion: boolean;
+}
+
+export interface ThemeAdvancedSettings {
+  /** 4 – 16 px */
+  radiusPx: number;
+  /** 0.72 – 1.0 */
+  panelOpacity: number;
+  /** 0.3 – 1.5 */
+  borderVisibility: number;
+  /** 0 – 1.5 */
+  shadowIntensity: number;
+  /** 0 – 1.5 */
+  glowIntensity: number;
+  /** 0 – 1.0 */
+  gradientIntensity: number;
+  /** 90 – 110 % */
+  scalePct: number;
+  /** 12 – 15 px */
+  fontSizePx: number;
+  /** 0 – 2.0 (0 = instant) */
+  transitionSpeed: number;
+  ornamentsVisible: boolean;
+  /** 0 – 1.5 */
+  cardSeparation: number;
+}
+
+export type ThemeSnapshot = Omit<ThemeSettings, 'savedThemes'>;
+
+export interface SavedCustomTheme {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  settings: ThemeSnapshot;
+}
+
 export interface ThemeSettings {
+  schemaVersion?: number;
   presetId: ThemePresetId;
   customHex?: string;
   compactDensity?: boolean;
+  paletteMode?: 'auto' | 'manual';
+  customPalette?: Partial<ThemeColorPalette>;
+  backgroundStyle?: ThemeBackgroundStyle;
+  gradientColorA?: string;
+  gradientColorB?: string;
+  ambient?: Partial<ThemeAmbientSettings>;
+  advanced?: Partial<ThemeAdvancedSettings>;
+  savedThemes?: SavedCustomTheme[];
 }
 
 export type UpdateChannel = 'stable' | 'beta' | 'dev';

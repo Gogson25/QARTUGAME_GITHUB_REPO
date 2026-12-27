@@ -25,9 +25,9 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
   xs: 'h-7 px-2.5 text-[11px] rounded-md gap-1.5',
-  sm: 'h-8 px-3 text-xs rounded-lg gap-1.5',
-  md: 'h-9 px-4 text-xs rounded-lg gap-2',
-  lg: 'h-10 px-5 text-sm rounded-lg gap-2',
+  sm: 'h-8 px-3 text-xs rounded-md gap-1.5',
+  md: 'h-8.5 px-3.5 text-xs rounded-lg gap-2',
+  lg: 'h-9.5 px-4.5 text-[13px] rounded-lg gap-2',
 };
 
 export function Button({
@@ -42,7 +42,7 @@ export function Button({
   return (
     <button
       {...rest}
-      className={`inline-flex items-center justify-center font-medium transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed disabled:opacity-45 ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
+      className={`inline-flex items-center justify-center font-medium transition-all duration-150 whitespace-nowrap shrink-0 disabled:cursor-not-allowed disabled:opacity-45 ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
     >
       {leftIcon}
       <span>{children}</span>
@@ -57,13 +57,13 @@ interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> 
 }
 
 export function IconButton({ size = 'sm', active = false, className = '', children, ...rest }: IconButtonProps) {
-  const sizeCls = size === 'xs' ? 'h-7 w-7' : size === 'md' ? 'h-9 w-9' : 'h-8 w-8';
+  const sizeCls = size === 'xs' ? 'h-7 w-7' : size === 'md' ? 'h-8.5 w-8.5' : 'h-8 w-8';
   return (
     <button
       {...rest}
-      className={`inline-flex shrink-0 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${sizeCls} ${
+      className={`inline-flex shrink-0 items-center justify-center rounded-md border transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${sizeCls} ${
         active
-          ? 'border-[var(--qg-accent)]/50 bg-[var(--qg-accent)]/16 text-[var(--qg-accent-soft)]'
+          ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
           : 'border-[var(--qg-border)] bg-[var(--qg-elevated)] text-[var(--qg-text-secondary)] hover:border-[var(--qg-border-strong)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]'
       } ${className}`}
     >
@@ -80,7 +80,7 @@ export function Panel({
   children: React.ReactNode;
 }) {
   return (
-    <div className={`rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)] ${className}`}>
+    <div className={`qg-panel ${className}`}>
       {children}
     </div>
   );
@@ -98,9 +98,9 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <div className={`flex flex-wrap items-start justify-between gap-4 border-b border-[var(--qg-border)] pb-4 ${className}`}>
+    <div className={`flex flex-wrap items-end justify-between gap-4 border-b border-[var(--qg-border)] pb-3.5 ${className}`}>
       <div className="min-w-0 space-y-1">
-        <h1 className="font-[var(--font-display)] text-xl font-semibold tracking-tight text-[var(--qg-text)] sm:text-2xl">
+        <h1 className="font-[var(--font-display)] text-lg font-semibold tracking-tight text-[var(--qg-text)] sm:text-xl">
           {title}
         </h1>
         {subtitle && <div className="max-w-3xl text-xs leading-relaxed text-[var(--qg-text-secondary)]">{subtitle}</div>}
@@ -384,7 +384,7 @@ export function ModalShell({
       }}
     >
       <div
-        className={`qg-slide-up flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-[var(--qg-border-strong)] bg-[var(--qg-surface)] shadow-[var(--qg-shadow-elevated)] ${maxWidth}`}
+        className={`qg-slide-up flex max-h-[90vh] w-full flex-col overflow-hidden rounded-[var(--qg-radius-lg)] border border-[var(--qg-border-strong)] bg-[var(--qg-surface)] shadow-[var(--qg-shadow-elevated)] backdrop-blur-md ${maxWidth}`}
       >
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">

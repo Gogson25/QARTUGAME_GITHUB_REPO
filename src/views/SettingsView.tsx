@@ -41,6 +41,7 @@ import type {
   KnowledgeBaseEntry,
   NavSection,
   ProcessingMode,
+  ThemeSettings,
   TranslationMode,
 } from '../shared/types';
 import { MODE_LABELS } from '../shared/i18n';
@@ -79,6 +80,7 @@ interface SettingsViewProps {
   renderDependenciesTab?: () => React.ReactNode;
   renderAboutTab?: () => React.ReactNode;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onPreviewThemeChange?: (draft: ThemeSettings | null) => void;
   onNavigate: (section: NavSection) => void;
   onClearBrowserData: () => void;
 }
@@ -95,6 +97,7 @@ export function SettingsView({
   renderDependenciesTab,
   renderAboutTab,
   onUpdateSettings,
+  onPreviewThemeChange,
   onNavigate,
   onClearBrowserData,
 }: SettingsViewProps) {
@@ -385,8 +388,13 @@ export function SettingsView({
       ) : activeTab === 'about' && renderAboutTab ? (
         <div className="flex-1">{renderAboutTab()}</div>
       ) : activeTab === 'theme' ? (
-        <div className="mx-auto w-full max-w-[1100px] p-6 lg:p-8">
-          <ThemeStudioPanel lang={lang} theme={settings.theme} onSaveTheme={(next) => onUpdateSettings({ theme: next })} />
+        <div className="mx-auto w-full max-w-[1260px] p-5 lg:p-7">
+          <ThemeStudioPanel
+            lang={lang}
+            theme={settings.theme}
+            onSaveTheme={(next) => onUpdateSettings({ theme: next })}
+            onPreviewThemeChange={onPreviewThemeChange}
+          />
         </div>
       ) : (
         <div className="mx-auto w-full max-w-[1100px] space-y-6 p-6 lg:p-8">

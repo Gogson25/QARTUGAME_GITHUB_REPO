@@ -166,7 +166,7 @@ export function DashboardView({
       : 0;
 
   return (
-    <div className="qg-fade-in mx-auto max-w-[1360px] space-y-6 p-6 lg:p-8">
+    <div className="qg-fade-in mx-auto max-w-[1440px] space-y-5 p-4 lg:px-6 lg:py-5">
       {/* Control Center Header + Active Workspace Strip */}
       <div className="grid gap-4 lg:grid-cols-[1.55fr_1fr] lg:items-stretch">
         <Panel className="flex flex-col justify-between p-5">

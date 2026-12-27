@@ -108,7 +108,7 @@ export function GameOverviewView({
   const latestBuild = builds[0] ?? null;
 
   return (
-    <div className="qg-fade-in mx-auto max-w-[1360px] space-y-6 p-6 lg:p-8">
+    <div className="qg-fade-in mx-auto max-w-[1440px] space-y-5 p-4 lg:px-6 lg:py-5">
       {/* Project Header Card */}
       <Panel className="overflow-hidden">
         <div className="flex flex-col gap-5 p-5 lg:flex-row lg:items-center lg:justify-between">
@@ -139,7 +139,7 @@ export function GameOverviewView({
                 <span>{PROJECT_STATUS_LABELS[project.status][lang]}</span>
               </div>
 
-              <h1 className="font-[var(--font-display)] text-2xl font-bold tracking-tight text-[var(--qg-text)]">
+              <h1 className="font-[var(--font-display)] text-xl font-bold tracking-tight text-[var(--qg-text)]">
                 {project.name}
               </h1>
 

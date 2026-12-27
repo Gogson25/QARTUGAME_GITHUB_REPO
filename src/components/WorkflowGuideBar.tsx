@@ -79,30 +79,30 @@ export function WorkflowGuideBar({
       : stages.find((s) => !s.done) ?? null;
 
   return (
-    <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5 py-1.5">
+    <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {/* 5-Stage Localization Pipeline */}
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-0.5">
           {stages.map((item, idx) => {
             const meta = WORKFLOW_STAGE_LABELS[item.stage];
             const isCurrent = isStageActive(item);
             return (
-              <div key={item.stage} className="flex items-center gap-1">
+              <div key={item.stage} className="flex items-center gap-0.5">
                 <button
                   type="button"
                   onClick={() => onNavigate(item.section)}
-                  className={`inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex h-6 items-center gap-1.5 rounded border px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     isCurrent
-                      ? 'border-[var(--qg-accent)]/55 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
+                      ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
                       : item.done
-                        ? 'border-[var(--qg-success)]/25 bg-[var(--qg-success)]/8 text-[var(--qg-success)] hover:bg-[var(--qg-success)]/14'
+                        ? 'border-transparent bg-transparent text-[var(--qg-success)] hover:bg-[var(--qg-elevated)]'
                         : 'border-transparent bg-transparent text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
                   }`}
                 >
                   {item.done ? (
                     <CheckCircle2 className="h-3 w-3 shrink-0" />
                   ) : (
-                    <Circle className="h-3 w-3 shrink-0 opacity-60" />
+                    <Circle className="h-2.5 w-2.5 shrink-0 opacity-55" />
                   )}
                   <span className="font-mono text-[10px] tracking-tight">{meta.code}</span>
                   {!advancedMode && <span className="hidden xl:inline">{isKa ? meta.ka : meta.en}</span>}

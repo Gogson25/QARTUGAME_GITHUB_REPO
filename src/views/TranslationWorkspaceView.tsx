@@ -18,8 +18,10 @@ import {
   FolderOpen,
   FolderPlus,
   History,
+  LayoutGrid,
   Maximize2,
   PanelLeft,
+  PanelLeftClose,
   PanelRight,
   Pause,
   Play,
@@ -311,8 +313,9 @@ export function TranslationWorkspaceView({
 }: TranslationWorkspaceViewProps) {
   const isKa = lang === 'ka';
   const [tmCompareId, setTmCompareId] = useState<string | null>(null);
-  const [viewLayout, setViewLayout] = useState<'split' | 'table'>('split');
+  const [viewLayout, setViewLayout] = useState<'cards'>('cards');
   const [focusMode, setFocusMode] = useState(false);
+  const [goToLineInput, setGoToLineInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
   const [showReplace, setShowReplace] = useState(false);
@@ -514,7 +517,7 @@ export function TranslationWorkspaceView({
         categoryFilter?: string;
         searchQuery?: string;
         selectedId?: string;
-        viewLayout?: 'split' | 'table';
+        viewLayout?: string;
       }>) : {};
       const mem = all[pid];
       if (mem) {
@@ -523,7 +526,8 @@ export function TranslationWorkspaceView({
         if (mem.statusFilter) setStatusFilter(mem.statusFilter);
         if (mem.categoryFilter) setCategoryFilter(mem.categoryFilter);
         if (typeof mem.searchQuery === 'string') setSearchQuery(mem.searchQuery);
-        if (mem.viewLayout) setViewLayout(mem.viewLayout);
+        // Legacy 'table' or 'split' preferences seamlessly migrate to 'cards' (Workspace mode)
+        setViewLayout('cards');
         if (mem.selectedId && entries.some((e) => e.id === mem.selectedId)) {
           setSelectedId(mem.selectedId);
         }
@@ -719,6 +723,8 @@ export function TranslationWorkspaceView({
 
   const totalCount = entries.length;
   const translatedCount = entries.filter((e) => e.status === 'translated' || e.status === 'verified').length;
+  const untranslatedCount = entries.filter((e) => e.status === 'untranslated').length;
+  const reviewCount = entries.filter((e) => e.status === 'needs_review' || Boolean(e.reviewSuggestion?.hasIssue)).length;
   const aiDraftCount = entries.filter((e) => e.status === 'ai_draft').length;
   const errorCount = entries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length;
   const pct = totalCount > 0 ? Math.round((translatedCount / totalCount) * 100) : 0;
@@ -761,6 +767,16 @@ export function TranslationWorkspaceView({
     const nextIdx = Math.max(0, Math.min(filteredEntries.length - 1, activeIndex + delta));
     setSelectedId(filteredEntries[nextIdx].id);
     setPage(Math.floor(nextIdx / PAGE_SIZE) + 1);
+  };
+
+  const handleGoToLine = () => {
+    const raw = Number.parseInt(goToLineInput.trim(), 10);
+    if (!Number.isFinite(raw) || raw < 1 || filteredEntries.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(filteredEntries.length - 1, raw - 1));
+    const target = filteredEntries[clampedIdx];
+    setSelectedId(target.id);
+    setPage(Math.floor(clampedIdx / PAGE_SIZE) + 1);
+    setGoToLineInput('');
   };
 
   const jumpNextMatching = (predicate: (entry: TranslationEntry) => boolean) => {
@@ -1259,8 +1275,12 @@ export function TranslationWorkspaceView({
     return { ok: true, failedIds, modelUsed: usedModel, translatedMap, fallbackNotice, fallbackDetail };
   };
 
-  const handleLocalAiTranslate = async (overrideModel?: string) => {
-    if (!activeEntry) return;
+  const handleLocalAiTranslate = async (overrideModel?: string, entryOverride?: TranslationEntry) => {
+    const targetEntry = entryOverride ?? activeEntry;
+    if (!targetEntry) return;
+    if (entryOverride) {
+      setSelectedId(entryOverride.id);
+    }
     if (translationMode === 'manual') {
       setAiErrorMsg(isKa ? 'არჩეულია ხელით თარგმნის რეჟიმი.' : 'Manual mode is active.');
       return;
@@ -1277,7 +1297,7 @@ export function TranslationWorkspaceView({
 
     if (settings.aiProvider === 'gemini') {
       const targetModel = overrideModel || activeGeminiModel;
-      const res = await translateEntriesWithGemini([activeEntry], overrideModel);
+      const res = await translateEntriesWithGemini([targetEntry], overrideModel);
       if (!res.ok) {
         setAiBusy(false);
         const canOfferBackup =
@@ -1290,7 +1310,7 @@ export function TranslationWorkspaceView({
               ? `სარეზერვო მოდელით გამეორება: ${settings.geminiBackupModelId}…`
               : `Using configured backup model: ${settings.geminiBackupModelId}…`,
           );
-          await handleLocalAiTranslate(settings.geminiBackupModelId);
+          await handleLocalAiTranslate(settings.geminiBackupModelId, targetEntry);
           return;
         }
         if (settings.geminiFallbackPolicy === 'ask' && canOfferBackup) {
@@ -1298,7 +1318,7 @@ export function TranslationWorkspaceView({
             failedModel: targetModel,
             backupModel: settings.geminiBackupModelId,
             error: res.error ?? 'Model request failed.',
-            queueIds: [activeEntry.id],
+            queueIds: [targetEntry.id],
           });
         }
         setAiErrorMsg(res.error ?? 'Gemini translation failed.');
@@ -1315,8 +1335,8 @@ export function TranslationWorkspaceView({
       );
       setAiBusy(false);
 
-      if (settings.geminiAutoReview && activeEntry.category === 'dialogue') {
-        const updatedText = res.translatedMap[activeEntry.id];
+      if (settings.geminiAutoReview && targetEntry.category === 'dialogue') {
+        const updatedText = res.translatedMap[targetEntry.id];
         if (updatedText) {
           void handleReviewWithGemini(updatedText);
         }
@@ -1324,7 +1344,7 @@ export function TranslationWorkspaceView({
       return;
     }
 
-    const res = await translateSingleWithOllama(activeEntry);
+    const res = await translateSingleWithOllama(targetEntry);
     setAiBusy(false);
     if (res.ok) {
       setAiStatusMsg(
@@ -1951,110 +1971,155 @@ export function TranslationWorkspaceView({
       : 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--qg-canvas)] text-[var(--qg-text)]">
-      {/* Primary Workspace Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          {viewLayout === 'split' && !focusMode && (
-            <button
-              type="button"
-              onClick={() => setLayoutPrefs((p) => ({ ...p, leftOpen: !p.leftOpen }))}
-              title={isKa ? 'ფაილების პანელი' : 'Toggle file & filter panel'}
-              className={`rounded-md border p-1.5 transition-colors ${
-                layoutPrefs.leftOpen
-                  ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
-                  : 'border-[var(--qg-border)] bg-[var(--qg-elevated)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
-              }`}
-            >
-              <PanelLeft className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <span className="truncate font-semibold text-[var(--qg-text)]">{project.name}</span>
-          <span className="hidden font-mono text-[11px] tabular-nums text-[var(--qg-text-secondary)] sm:inline">
-            {translatedCount}/{totalCount} ({pct}%)
-          </span>
-          {aiDraftCount > 0 && (
-            <span className="hidden text-[11px] tabular-nums text-[var(--qg-accent-soft)] md:inline">
-              · AI: {aiDraftCount}
-            </span>
-          )}
-          {errorCount > 0 && (
-            <span className="text-[11px] font-medium tabular-nums text-[var(--qg-error)]">
-              · {isKa ? `შეცდომა: ${errorCount}` : `Errors: ${errorCount}`}
-            </span>
-          )}
-          {activeFileShort && (
-            <button
-              type="button"
-              onClick={() => setFileFilter('all')}
-              title={fileFilter}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-2 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
-            >
-              <FileText className="h-2.5 w-2.5" />
-              <span className="max-w-[140px] truncate">{activeFileShort}</span>
-              <X className="h-2.5 w-2.5" />
-            </button>
-          )}
-          {savedIndicator && (
-            <span className="flex items-center gap-1 text-[11px] text-[var(--qg-success)]">
-              <Check className="h-3.5 w-3.5" />
-            </span>
-          )}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-transparent text-[var(--qg-text)]">
+      {/* Tranzio-Inspired Progress Strip & Action Bar */}
+      <div className="qg-rail-surface flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[var(--qg-border)] px-4 py-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+          {/* Progress Meter */}
+          <div className="flex flex-col gap-1 min-w-[168px]">
+            <div className="flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-[0.06em]">
+              <span className="text-[var(--qg-text-muted)]">
+                {isKa ? 'ქართულად ნათარგმნი' : 'Georgian translated'}
+              </span>
+              <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">{pct}%</span>
+            </div>
+            <div className="h-[5px] w-full overflow-hidden rounded-full bg-[var(--qg-secondary)]">
+              <div
+                className="h-full rounded-full bg-[var(--qg-accent)] transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="hidden h-7 w-px bg-[var(--qg-border)] sm:block" />
+
+          {/* Tabular Metric Strip */}
+          <div className="flex items-center gap-5">
+            <div className="flex flex-col">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-text-muted)]">
+                {isKa ? 'დასრულ.' : 'Done'}
+              </span>
+              <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--qg-text)]">
+                {translatedCount.toLocaleString()}{' '}
+                <span className="text-[11px] font-normal text-[var(--qg-text-muted)]">
+                  / {totalCount.toLocaleString()}
+                </span>
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-text-muted)]">
+                {isKa ? 'დასათარგმნი' : 'To do'}
+              </span>
+              <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--qg-text)]">
+                {untranslatedCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="hidden flex-col sm:flex">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-text-muted)]">
+                {isKa ? 'გადასახ.' : 'Review'}
+              </span>
+              <span className={`font-mono text-[13px] font-semibold tabular-nums ${reviewCount > 0 ? 'text-[var(--qg-warning)]' : 'text-[var(--qg-text)]'}`}>
+                {reviewCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="hidden flex-col md:flex">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-text-muted)]">
+                {isKa ? 'AI დრაფტი' : 'AI draft'}
+              </span>
+              <span className={`font-mono text-[13px] font-semibold tabular-nums ${aiDraftCount > 0 ? 'text-[var(--qg-accent-soft)]' : 'text-[var(--qg-text)]'}`}>
+                {aiDraftCount.toLocaleString()}
+              </span>
+            </div>
+            {errorCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('errors')}
+                className="flex flex-col text-left"
+              >
+                <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-error)]">
+                  {isKa ? 'შეცდომები' : 'Errors'}
+                </span>
+                <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--qg-error)]">
+                  {errorCount.toLocaleString()}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
 
+        {/* Right Primary Actions + View Switcher */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            value={translationMode}
-            onChange={(e) => setTranslationMode(e.target.value as TranslationMode)}
-            className="h-7 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 text-[11px] text-[var(--qg-text-secondary)] focus:border-[var(--qg-accent)] focus:outline-none whitespace-nowrap shrink-0"
-          >
-            {(Object.keys(MODE_LABELS) as TranslationMode[]).map((m) => (
-              <option key={m} value={m}>{MODE_LABELS[m][lang]}</option>
-            ))}
-          </select>
+          {!batchRunning ? (
+            <button
+              type="button"
+              onClick={() => void handleStartBatch()}
+              disabled={translationMode === 'manual'}
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-3 text-[11.5px] font-medium text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/20 disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--qg-accent)]" />
+              <span className="tabular-nums">
+                {checkedIds.size > 0
+                  ? `${isKa ? 'თარგმნა AI' : 'Translate AI'} (${checkedIds.size})`
+                  : isKa
+                    ? 'თარგმნა AI-ით'
+                    : 'Translate with AI'}
+              </span>
+            </button>
+          ) : (
+            <div className="flex h-8 items-center gap-1.5 rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 px-2.5 text-[11px] shrink-0">
+              <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">
+                {batchDoneCount}/{batchTotalCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  batchPauseRef.current = !batchPauseRef.current;
+                  setBatchPaused(batchPauseRef.current);
+                }}
+                className="rounded p-0.5 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]"
+                aria-label="Pause batch"
+              >
+                {batchPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelBatch}
+                className="rounded p-0.5 text-[var(--qg-error)] hover:bg-[var(--qg-error)]/15"
+                aria-label="Cancel batch"
+              >
+                <Square className="h-3 w-3" />
+              </button>
+            </div>
+          )}
 
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-0.5 shrink-0">
+          {/* Simplified 2-Mode Switcher: Workspace | Focus */}
+          <div className="inline-flex h-8 items-center gap-0.5 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setFocusMode(false);
-                setViewLayout('split');
+                setViewLayout('cards');
               }}
-              aria-pressed={!focusMode && viewLayout === 'split'}
-              className={`h-6 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                !focusMode && viewLayout === 'split'
-                  ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
-                  : 'text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+              aria-pressed={!focusMode}
+              title={isKa ? 'სამუშაო რეჟიმი' : 'Translation workspace'}
+              className={`inline-flex h-6.5 items-center gap-1.5 rounded px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                !focusMode
+                  ? 'border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
+                  : 'border border-transparent text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
               }`}
             >
-              {isKa ? 'რედაქტორი' : 'Split'}
+              <LayoutGrid className="h-3 w-3" />
+              <span>{isKa ? 'სამუშაო' : 'Workspace'}</span>
             </button>
             <button
               type="button"
-              onClick={() => {
-                setFocusMode(false);
-                setViewLayout('table');
-              }}
-              aria-pressed={!focusMode && viewLayout === 'table'}
-              className={`h-6 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                !focusMode && viewLayout === 'table'
-                  ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
-                  : 'text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
-              }`}
-            >
-              {isKa ? 'ცხრილი' : 'Table'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewLayout('split');
-                setFocusMode(true);
-              }}
+              onClick={() => setFocusMode(true)}
               aria-pressed={focusMode}
-              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              title={isKa ? 'ფოკუსის რეჟიმი' : 'Distraction-free focus mode'}
+              className={`inline-flex h-6.5 items-center gap-1.5 rounded px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 focusMode
-                  ? 'bg-[var(--qg-elevated)] text-[var(--qg-accent-soft)]'
-                  : 'text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+                  ? 'border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
+                  : 'border border-transparent text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
               }`}
             >
               <Maximize2 className="h-3 w-3" />
@@ -2066,72 +2131,108 @@ export function TranslationWorkspaceView({
             type="button"
             onClick={handleApproveAll}
             disabled={approvableEntries.length === 0}
-            className="inline-flex h-7 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-[var(--qg-success)]/35 bg-[var(--qg-success)]/12 px-2.5 text-[11px] font-medium text-[var(--qg-success)] hover:bg-[var(--qg-success)]/20 disabled:opacity-35"
+            className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-success)]/45 hover:text-[var(--qg-success)] disabled:opacity-35"
             title={isKa ? 'ყველა თარგმნილი სტრიქონის დამტკიცება' : 'Approve all translated strings in view'}
           >
             <CheckCheck className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline tabular-nums">
-              {isKa ? 'ყველას დამტკიცება' : 'Approve All'}
-              {approvableEntries.length > 0 ? ` (${approvableEntries.length})` : ''}
+            <span className="hidden lg:inline tabular-nums">
+              {approvableEntries.length > 0 ? `(${approvableEntries.length})` : isKa ? 'დამტკიც.' : 'Approve'}
             </span>
           </button>
 
-          {!batchRunning ? (
+          <button
+            type="button"
+            onClick={() => setExpImpOpen(true)}
+            className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text)]"
+            title={isKa ? 'ექსპორტი / იმპორტი' : 'Export / Import'}
+          >
+            <ArrowLeftRight className="h-3 w-3 text-[var(--qg-text-muted)]" />
+            <span className="hidden xl:inline">Exp / Imp</span>
+          </button>
+
+          {!focusMode && (
             <button
               type="button"
-              onClick={() => void handleStartBatch()}
-              disabled={translationMode === 'manual'}
-              className="qg-btn-primary inline-flex h-7 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2.5 text-[11px] disabled:opacity-40"
+              onClick={() => setLayoutPrefs((p) => ({ ...p, rightOpen: !p.rightOpen }))}
+              title={isKa ? 'კონტექსტის და TM პანელი' : 'Toggle TM & context panel'}
+              className={`h-8 w-8 inline-flex items-center justify-center rounded-md border transition-colors shrink-0 ${
+                layoutPrefs.rightOpen
+                  ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                  : 'border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+              }`}
             >
-              <Sparkles className="h-3 w-3" />
-              <span className="tabular-nums">
-                {checkedIds.size > 0
-                  ? `Gemini (${checkedIds.size})`
-                  : isKa
-                    ? 'პაკეტური Gemini'
-                    : 'Batch Gemini'}
-              </span>
+              <PanelRight className="h-3.5 w-3.5" />
             </button>
-          ) : (
-            <div className="flex items-center gap-1 text-[11px] shrink-0">
-              <span className="font-mono tabular-nums text-[var(--qg-accent-soft)]">
-                {batchDoneCount}/{batchTotalCount}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  batchPauseRef.current = !batchPauseRef.current;
-                  setBatchPaused(batchPauseRef.current);
-                }}
-                className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-elevated)] p-1 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)]"
-                aria-label="Pause batch"
-              >
-                {batchPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
-              </button>
-              <button
-                type="button"
-                onClick={handleCancelBatch}
-                className="rounded-lg border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 p-1 text-[var(--qg-error)] hover:bg-[var(--qg-error)]/20"
-                aria-label="Cancel batch"
-              >
-                <Square className="h-3 w-3" />
-              </button>
-            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Sub-toolbar: Line Counter, Go to line, Active Chips, Mode & Sort */}
+      <div className="qg-rail-surface flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] px-4 py-1.5 text-[11.5px]">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          {!focusMode && !layoutPrefs.leftOpen && (
+            <button
+              type="button"
+              onClick={() => setLayoutPrefs((p) => ({ ...p, leftOpen: true }))}
+              title={isKa ? 'ფილტრების პანელის ჩვენება' : 'Show filter sidebar'}
+              className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+            >
+              <PanelLeft className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <span className="font-mono text-[11px] tabular-nums text-[var(--qg-text-secondary)]">
+            {isKa ? 'სტრიქ.' : 'Line'}{' '}
+            <strong className="font-semibold text-[var(--qg-text)]">
+              {filteredEntries.length > 0 ? Math.max(1, activeIndex + 1) : 0}
+            </strong>{' '}
+            {isKa ? '/ ' : 'of '}
+            {filteredEntries.length.toLocaleString()}
+            <span className="mx-1.5 text-[var(--qg-text-muted)]">·</span>
+            {isKa ? 'გვ.' : 'page'} {page} {isKa ? '/ ' : 'of '} {totalPages}
+          </span>
+
+          <form
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              handleGoToLine();
+            }}
+            className="hidden items-center sm:flex"
+          >
+            <input
+              type="number"
+              min={1}
+              max={Math.max(1, filteredEntries.length)}
+              value={goToLineInput}
+              onChange={(e) => setGoToLineInput(e.target.value)}
+              placeholder={isKa ? 'ხაზზე გადასვლა ↵' : 'Go to line ↵'}
+              className="h-6.5 w-28 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 text-[11px] text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)] focus:border-[var(--qg-accent)] focus:outline-none tabular-nums"
+            />
+          </form>
+
+          {activeFileShort && (
+            <button
+              type="button"
+              onClick={() => setFileFilter('all')}
+              title={fileFilter}
+              className="inline-flex items-center gap-1 rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20"
+            >
+              <FileText className="h-2.5 w-2.5" />
+              <span className="max-w-[140px] truncate">{activeFileShort}</span>
+              <X className="h-2.5 w-2.5" />
+            </button>
           )}
 
           {savedCheckpoint && !batchRunning && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/12 px-2 py-1 text-[11px] text-[var(--qg-warning)] shrink-0">
+            <div className="flex items-center gap-1.5 rounded border border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/12 px-2 py-0.5 text-[10.5px] text-[var(--qg-warning)]">
               <span className="tabular-nums">
-                {isKa
-                  ? `${savedCheckpoint.remainingIds.length} დარჩ.`
-                  : `${savedCheckpoint.remainingIds.length} pending`}
+                {isKa ? `${savedCheckpoint.remainingIds.length} დარჩ.` : `${savedCheckpoint.remainingIds.length} pending`}
               </span>
               <button
                 type="button"
                 onClick={() => void handleStartBatch(savedCheckpoint.remainingIds)}
-                className="font-semibold text-[var(--qg-accent-soft)] hover:underline whitespace-nowrap shrink-0"
+                className="font-semibold text-[var(--qg-accent-soft)] hover:underline"
               >
-                {isKa ? 'გაგრძელება' : 'Resume'}
+                {isKa ? 'გაგრძ.' : 'Resume'}
               </button>
               <button
                 type="button"
@@ -2148,35 +2249,60 @@ export function TranslationWorkspaceView({
             <button
               type="button"
               onClick={() => void handleStartBatch(failedBatchIds)}
-              className="h-7 whitespace-nowrap shrink-0 rounded-lg border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/12 px-2 text-[11px] tabular-nums text-[var(--qg-error)] hover:bg-[var(--qg-error)]/20"
+              className="rounded border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/12 px-2 py-0.5 text-[10.5px] tabular-nums text-[var(--qg-error)] hover:bg-[var(--qg-error)]/20"
             >
               {isKa ? `გამეორება (${failedBatchIds.length})` : `Retry (${failedBatchIds.length})`}
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setExpImpOpen(true)}
-            className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-elevated)] px-2.5 text-[11px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)]/50 hover:text-[var(--qg-text)]"
-            title={isKa ? 'ექსპორტი / იმპორტი' : 'Export / Import'}
-          >
-            <ArrowLeftRight className="h-3 w-3 text-[var(--qg-accent)]" />
-            <span>Exp / Imp</span>
-          </button>
+          {savedIndicator && (
+            <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--qg-success)]">
+              <Check className="h-3 w-3" />
+              <span>{isKa ? 'შენახულია' : 'Saved'}</span>
+            </span>
+          )}
+        </div>
 
-          {viewLayout === 'split' && !focusMode && (
-            <button
-              type="button"
-              onClick={() => setLayoutPrefs((p) => ({ ...p, rightOpen: !p.rightOpen }))}
-              title={isKa ? 'კონტექსტის და TM პანელი' : 'Toggle TM & context panel'}
-              className={`h-7 rounded-lg border p-1.5 transition-colors shrink-0 ${
-                layoutPrefs.rightOpen
-                  ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
-                  : 'border-[var(--qg-border)] bg-[var(--qg-elevated)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
-              }`}
-            >
-              <PanelRight className="h-3.5 w-3.5" />
-            </button>
+        <div className="flex items-center gap-1.5">
+          <select
+            value={translationMode}
+            onChange={(e) => setTranslationMode(e.target.value as TranslationMode)}
+            className="h-6.5 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 text-[10.5px] text-[var(--qg-text-secondary)] focus:border-[var(--qg-accent)] focus:outline-none"
+          >
+            {(Object.keys(MODE_LABELS) as TranslationMode[]).map((m) => (
+              <option key={m} value={m}>{MODE_LABELS[m][lang]}</option>
+            ))}
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            className="h-6.5 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 text-[10.5px] text-[var(--qg-text-secondary)] focus:border-[var(--qg-accent)] focus:outline-none"
+          >
+            <option value="key">{isKa ? 'სორტი: რიგი' : 'Sort: Order'}</option>
+            <option value="status">{isKa ? 'სორტი: სტატუსი' : 'Sort: Untranslated first'}</option>
+            <option value="source">{isKa ? 'სორტი: ტექსტი' : 'Sort: Source'}</option>
+          </select>
+
+          {filteredEntries.length > PAGE_SIZE && (
+            <div className="flex items-center gap-0.5 pl-1">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => p - 1)}
+                className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] disabled:opacity-35"
+              >
+                <ChevronLeft className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => p + 1)}
+                className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] disabled:opacity-35"
+              >
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -2253,7 +2379,7 @@ export function TranslationWorkspaceView({
 
       {/* Main Content Area */}
       {focusMode && activeEntry ? (
-        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[var(--qg-canvas)] p-6">
+        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto bg-transparent p-6">
           <div className="w-full max-w-3xl space-y-5">
             <div className="flex items-center justify-between text-xs text-[var(--qg-text-muted)]">
               <span className="font-mono">
@@ -2324,7 +2450,7 @@ export function TranslationWorkspaceView({
                     onSaveToTm(activeEntry);
                     jumpRelative(1);
                   }}
-                  className="rounded-lg bg-[var(--qg-success)] px-5 py-2 text-xs font-semibold text-[#101119] hover:brightness-105"
+                  className="rounded-lg bg-[var(--qg-success)] px-5 py-2 text-xs font-semibold text-[var(--qg-accent-contrast)] hover:brightness-105"
                 >
                   {isKa ? 'დადასტურება და შემდეგი' : 'Approve & Next'}
                 </button>
@@ -2350,7 +2476,7 @@ export function TranslationWorkspaceView({
             {aiStatusMsg && <p className="text-xs text-[var(--qg-success)]">{aiStatusMsg}</p>}
           </div>
         </div>
-      ) : viewLayout === 'table' ? (
+      ) : viewLayout !== 'cards' ? (
         <div className="flex min-h-0 flex-1 flex-col bg-[var(--qg-canvas)]">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2 text-xs">
             <div className="flex items-center gap-2">
@@ -2675,16 +2801,16 @@ export function TranslationWorkspaceView({
                   {/* Status Filter */}
                   <div className="space-y-1 border-t border-[var(--qg-border)] pt-3">
                     <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--qg-text-muted)]">
-                      {isKa ? 'სტატუსი' : 'Status Filter'}
+                      {isKa ? 'ჩვენება' : 'Show'}
                     </div>
                     {(
                       [
-                        { id: 'all', label: isKa ? 'ყველა' : 'All', count: entries.length, dot: 'bg-[var(--qg-text-muted)]' },
-                        { id: 'untranslated', label: isKa ? 'უთარგმნელი' : 'Untranslated', count: entries.filter((e) => e.status === 'untranslated').length, dot: 'bg-[var(--qg-text-muted)]/60' },
+                        { id: 'all', label: isKa ? 'ყველა' : 'All', count: entries.length, dot: 'bg-[var(--qg-accent)]' },
+                        { id: 'untranslated', label: isKa ? 'დასათარგმნი' : 'To do', count: untranslatedCount, dot: 'bg-[var(--qg-text-muted)]/60' },
                         { id: 'translated', label: isKa ? 'ნათარგმნი' : 'Translated', count: entries.filter((e) => e.status === 'translated').length, dot: 'bg-[var(--qg-accent)]' },
-                        { id: 'needs_review', label: isKa ? 'გადასახ.' : 'Needs Review', count: entries.filter((e) => e.status === 'needs_review').length, dot: 'bg-[var(--qg-warning)]' },
-                        { id: 'ai_draft', label: isKa ? 'AI ნათარგმნი' : 'AI Translated', count: aiDraftCount, dot: 'bg-[var(--qg-accent-hover)]' },
                         { id: 'verified', label: isKa ? 'დამტკიცებული' : 'Approved', count: entries.filter((e) => e.status === 'verified').length, dot: 'bg-[var(--qg-success)]' },
+                        { id: 'ai_draft', label: isKa ? 'AI ნათარგმნი' : 'AI Translated', count: aiDraftCount, dot: 'bg-[var(--qg-accent-soft)]' },
+                        { id: 'needs_review', label: isKa ? 'გადასახ.' : 'Needs Review', count: entries.filter((e) => e.status === 'needs_review').length, dot: 'bg-[var(--qg-warning)]' },
                         { id: 'review', label: isKa ? 'შეთავაზებით' : 'AI Suggestions', count: entries.filter((e) => e.reviewSuggestion?.hasIssue).length, dot: 'bg-[var(--qg-accent-soft)]' },
                         { id: 'errors', label: isKa ? 'შეცდომები' : 'Token Errors', count: errorCount, dot: 'bg-[var(--qg-error)]' },
                         { id: 'variables', label: isKa ? 'ცვლადები' : 'With Variables', count: entries.filter((e) => extractProtectedTokens(e.sourceText).length > 0).length, dot: 'bg-[var(--qg-warning)]' },
@@ -2695,7 +2821,7 @@ export function TranslationWorkspaceView({
                         key={item.id}
                         type="button"
                         onClick={() => setStatusFilter(item.id)}
-                        className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] transition-colors ${
+                        className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11.5px] transition-colors ${
                           statusFilter === item.id
                             ? 'qg-nav-active font-medium'
                             : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
@@ -2705,8 +2831,8 @@ export function TranslationWorkspaceView({
                           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.dot}`} />
                           <span className="truncate">{item.label}</span>
                         </span>
-                        <span className="font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
-                          {item.count}
+                        <span className="font-mono text-[10.5px] tabular-nums text-[var(--qg-text-muted)]">
+                          {item.count.toLocaleString()}
                         </span>
                       </button>
                     ))}
@@ -2723,7 +2849,7 @@ export function TranslationWorkspaceView({
                           key={cat}
                           type="button"
                           onClick={() => setCategoryFilter(cat)}
-                          className={`rounded-md border px-2 py-0.5 text-[10px] capitalize transition-colors ${
+                          className={`rounded border px-2 py-0.5 text-[10px] capitalize transition-colors ${
                             categoryFilter === cat
                               ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/15 font-medium text-[var(--qg-accent-soft)]'
                               : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
@@ -2735,6 +2861,14 @@ export function TranslationWorkspaceView({
                     </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setLayoutPrefs((p) => ({ ...p, leftOpen: false }))}
+                  className="flex shrink-0 items-center gap-1.5 border-t border-[var(--qg-border)] px-3 py-2 text-[11px] text-[var(--qg-text-muted)] transition-colors hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                  <span>{isKa ? 'პანელის დამალვა' : 'Hide sidebar'}</span>
+                </button>
               </aside>
               <div
                 onPointerDown={(ev) => startPanelResize('left', ev)}
@@ -2744,8 +2878,297 @@ export function TranslationWorkspaceView({
             </>
           )}
 
-          {/* AREA 2: Center Translation Workbench (Compact Table + Side-by-Side Source & Georgian Editors) */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--qg-canvas)]">
+          {/* AREA 2: Center Translation Workbench (Cards Feed) */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
+            {viewLayout === 'cards' ? (
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+                  {/* Inline status/error banners */}
+                  {(aiErrorMsg || aiStatusMsg) && (
+                    <div
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11.5px] ${
+                        aiErrorMsg
+                          ? 'border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 text-[var(--qg-error)]'
+                          : 'border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 text-[var(--qg-accent-soft)]'
+                      }`}
+                    >
+                      <span className="truncate">{aiErrorMsg ?? aiStatusMsg}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiErrorMsg(null);
+                          setAiStatusMsg(null);
+                        }}
+                        className="shrink-0 opacity-75 hover:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {pagedEntries.length === 0 ? (
+                    <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--qg-border)] p-8 text-center text-xs text-[var(--qg-text-muted)]">
+                      <span>
+                        {entries.length === 0
+                          ? isKa
+                            ? 'ამ პროექტში ტექსტური სტრიქონები არ მოიძებნა.'
+                            : 'No strings extracted in this project yet.'
+                          : isKa
+                            ? 'შესაბამისი სტრიქონი ვერ მოიძებნა.'
+                            : 'No matching strings for the active filter.'}
+                      </span>
+                      {(fileFilter !== 'all' || statusFilter !== 'all' || categoryFilter !== 'all' || searchQuery.trim()) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFileFilter('all');
+                            setStatusFilter('all');
+                            setCategoryFilter('all');
+                            setSearchQuery('');
+                          }}
+                          className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-hover)]"
+                        >
+                          {isKa ? 'ფილტრის გასუფთავება' : 'Reset filters'}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    pagedEntries.map((entry, idx) => {
+                      const prevEntry = idx > 0 ? pagedEntries[idx - 1] : null;
+                      const showCategoryDivider = !prevEntry || prevEntry.category !== entry.category;
+                      const catGroupCount = showCategoryDivider
+                        ? pagedEntries.filter((e) => e.category === entry.category).length
+                        : 0;
+                      const rowNum = (page - 1) * PAGE_SIZE + idx + 1;
+                      const isSel = activeEntry?.id === entry.id;
+                      const st = statusStyle(entry);
+                      const tokens = extractProtectedTokens(entry.sourceText);
+                      const hasErr = entry.validationWarnings.some((w) => w.severity === 'error');
+                      const hasWarn = entry.validationWarnings.length > 0;
+                      const isDone = entry.status === 'verified' || entry.status === 'translated';
+                      const keyDisplay = formatEntryDisplayLabel(entry, rowNum);
+                      return (
+                        <React.Fragment key={entry.id}>
+                          {showCategoryDivider && (
+                            <div className="flex items-center gap-2.5 pt-1.5 pb-0.5">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--qg-accent)]" />
+                              <span className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-[var(--qg-text-secondary)]">
+                                {entry.category}
+                              </span>
+                              <div className="h-px flex-1 bg-[var(--qg-border)]" />
+                              <span className="font-mono text-[10.5px] tabular-nums text-[var(--qg-text-muted)]">
+                                {catGroupCount}
+                              </span>
+                            </div>
+                          )}
+                          <article
+                            onClick={() => setSelectedId(entry.id)}
+                            className={`overflow-hidden rounded-lg border transition-colors ${
+                              isSel
+                                ? 'border-[var(--qg-accent)]/55 bg-[var(--qg-surface)] shadow-[0_0_0_1px_rgba(var(--qg-accent-rgb),0.14)]'
+                                : 'border-[var(--qg-border)] bg-[var(--qg-surface)]/80 hover:border-[var(--qg-border-strong)]'
+                            }`}
+                          >
+                            {/* Card Top Meta Row */}
+                            <div className="flex items-center justify-between gap-2 border-b border-[var(--qg-border)]/70 px-3.5 py-2">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={checkedIds.has(entry.id)}
+                                  onClick={(ev) => ev.stopPropagation()}
+                                  onChange={() => toggleChecked(entry.id)}
+                                  className="h-3.5 w-3.5 shrink-0 accent-[var(--qg-accent)]"
+                                  aria-label={`Select line ${rowNum}`}
+                                />
+                                <span className="font-mono text-[11px] tabular-nums text-[var(--qg-text-muted)]">
+                                  #{rowNum}
+                                </span>
+                                <span
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                                    hasErr
+                                      ? 'bg-[var(--qg-error)]/14 text-[var(--qg-error)]'
+                                      : isDone
+                                        ? 'bg-[var(--qg-success)]/14 text-[var(--qg-success)]'
+                                        : entry.status === 'ai_draft'
+                                          ? 'bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
+                                          : entry.status === 'needs_review'
+                                            ? 'bg-[var(--qg-warning)]/14 text-[var(--qg-warning)]'
+                                            : 'bg-[var(--qg-secondary)] text-[var(--qg-text-muted)]'
+                                  }`}
+                                >
+                                  <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+                                  <span>{st.label}</span>
+                                </span>
+                                <span
+                                  title={entry.sourceKey}
+                                  className="truncate font-mono text-[10.5px] text-[var(--qg-text-muted)]"
+                                >
+                                  {keyDisplay}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span className="mr-1.5 hidden text-[10.5px] text-[var(--qg-text-muted)] sm:inline">
+                                  {entry.speaker ?? entry.category}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={aiBusy || translationMode === 'manual'}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    void handleLocalAiTranslate(undefined, entry);
+                                  }}
+                                  title={isKa ? 'AI-ით თარგმნა' : 'Translate this line with AI'}
+                                  className="rounded p-1 text-[var(--qg-text-muted)] transition-colors hover:bg-[var(--qg-accent)]/14 hover:text-[var(--qg-accent-soft)] disabled:opacity-35"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    onUpdateEntry(entry.id, { bookmarked: !entry.bookmarked });
+                                  }}
+                                  title={isKa ? 'ჩანიშვნა' : 'Bookmark'}
+                                  className={`rounded p-1 transition-colors hover:bg-[var(--qg-hover)] ${
+                                    entry.bookmarked ? 'text-[var(--qg-warning)]' : 'text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+                                  }`}
+                                >
+                                  <Bookmark className="h-3.5 w-3.5" fill={entry.bookmarked ? 'currentColor' : 'none'} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    onUpdateEntry(entry.id, { status: 'verified' }, true);
+                                    onSaveToTm(entry);
+                                    setSavedIndicator(true);
+                                    window.setTimeout(() => setSavedIndicator(false), 900);
+                                  }}
+                                  title={isKa ? 'დამტკიცება' : 'Approve & save to TM'}
+                                  className={`rounded p-1 transition-colors hover:bg-[var(--qg-success)]/15 ${
+                                    entry.status === 'verified'
+                                      ? 'text-[var(--qg-success)]'
+                                      : 'text-[var(--qg-text-muted)] hover:text-[var(--qg-success)]'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Side-by-Side Source & Georgian Editor */}
+                            <div className="grid grid-cols-1 divide-y divide-[var(--qg-border)]/70 md:grid-cols-2 md:divide-x md:divide-y-0">
+                              <div
+                                onContextMenu={(ev) =>
+                                  setContextMenu(
+                                    buildContextMenuFromEvent(ev, {
+                                      entry,
+                                      readOnlyText: entry.sourceText,
+                                    }),
+                                  )
+                                }
+                                className="px-4 py-3"
+                              >
+                                <div className="mb-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[var(--qg-text-muted)]">
+                                  {isKa ? 'ორიგინალი (ENG)' : 'English'}
+                                </div>
+                                <p
+                                  style={{ fontSize: `${Math.max(12.5, Math.min(16, editorFontSize - 0.5))}px` }}
+                                  className="select-text whitespace-pre-wrap break-words leading-[1.6] text-[var(--qg-text)]/92"
+                                >
+                                  {entry.sourceText}
+                                </p>
+                              </div>
+                              <div className="px-4 py-3 bg-[var(--qg-canvas)]/35">
+                                <div className="mb-1.5 flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[var(--qg-accent-soft)]">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--qg-accent)]" />
+                                  <span>{isKa ? 'ქართული' : 'Georgian'}</span>
+                                </div>
+                                <textarea
+                                  ref={isSel ? targetTextareaRef : undefined}
+                                  rows={Math.max(2, Math.min(6, Math.ceil((entry.translatedText || entry.sourceText).length / 68)))}
+                                  value={entry.translatedText}
+                                  onFocus={() => setSelectedId(entry.id)}
+                                  onChange={(e) => applyEditedText(entry, e.target.value, 'manual')}
+                                  onContextMenu={(ev) =>
+                                    setContextMenu(
+                                      buildContextMenuFromEvent(ev, {
+                                        entry,
+                                        isTranslationField: true,
+                                        onApplyValue: (nextVal) => applyEditedText(entry, nextVal, 'manual'),
+                                      }),
+                                    )
+                                  }
+                                  placeholder={isKa ? 'ჩაწერე ქართული თარგმანი…' : 'Write Georgian translation…'}
+                                  style={{ fontSize: `${Math.max(13, Math.min(17, editorFontSize))}px` }}
+                                  className="w-full resize-none rounded border border-transparent bg-transparent p-0 leading-[1.65] text-[var(--qg-text)] placeholder:text-[var(--qg-text-muted)]/60 focus:border-[var(--qg-accent)]/35 focus:bg-[var(--qg-rail)]/70 focus:px-2 focus:py-1 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            {/* Card Footer Metadata */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--qg-border)]/60 bg-[var(--qg-rail)]/45 px-3.5 py-1.5 text-[10.5px]">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 py-0.5 text-[9.5px] font-medium uppercase tracking-wide text-[var(--qg-text-secondary)]">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--qg-accent)]" />
+                                  {entry.category}
+                                </span>
+                                {tokens.slice(0, 4).map((tok) => (
+                                  <button
+                                    key={tok}
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setSelectedId(entry.id);
+                                      insertTokenOrTerm(tok);
+                                    }}
+                                    className="rounded border border-[var(--qg-warning)]/35 bg-[var(--qg-warning)]/10 px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--qg-warning)] hover:bg-[var(--qg-warning)]/20"
+                                    title={isKa ? 'ჩასვი ტოკენი თარგმანში' : 'Insert variable into translation'}
+                                  >
+                                    {tok}
+                                  </button>
+                                ))}
+                                {hasWarn && (
+                                  <span className={`inline-flex items-center gap-1 font-medium ${hasErr ? 'text-[var(--qg-error)]' : 'text-[var(--qg-warning)]'}`}>
+                                    <AlertTriangle className="h-3 w-3" />
+                                    <span>{isKa ? entry.validationWarnings[0]?.messageKa : entry.validationWarnings[0]?.messageEn}</span>
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
+                                {entry.translatedText.trim() && (
+                                  <span className="text-[var(--qg-success)]">
+                                    ✓ {isKa ? 'შენახ.' : 'Saved'}
+                                  </span>
+                                )}
+                                <span>
+                                  {entry.translatedText.length} / {entry.sourceText.length} {isKa ? 'სიმბ.' : 'chars'}
+                                </span>
+                              </div>
+                            </div>
+                          </article>
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Floating Back to Line 1 pill when scrolled deep or on page > 1 */}
+                {(page > 1 || activeIndex > 4) && filteredEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPage(1);
+                      setSelectedId(filteredEntries[0].id);
+                    }}
+                    className="absolute bottom-4 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full bg-[var(--qg-accent)] px-3.5 py-1.5 text-[11.5px] font-semibold text-[var(--qg-accent-contrast)] shadow-lg transition-transform hover:scale-[1.02]"
+                  >
+                    <span>↵ {isKa ? 'პირველ ხაზზე დაბრუნება' : 'Back to line 1'}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
             {/* Compact Table Header + Quick Filter Bar */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)]/80 px-3 py-1.5 text-[11px]">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[var(--qg-text-muted)]">
@@ -3499,7 +3922,7 @@ export function TranslationWorkspaceView({
                         setSavedIndicator(true);
                         window.setTimeout(() => setSavedIndicator(false), 900);
                       }}
-                      className="inline-flex items-center gap-1 rounded-md bg-[var(--qg-success)] px-2.5 py-1 text-[11px] font-semibold text-[#101119] hover:brightness-105"
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--qg-success)] px-2.5 py-1 text-[11px] font-semibold text-[var(--qg-accent-contrast)] hover:brightness-105"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       <span>{isKa ? 'დამტკიცება' : 'Approve'}</span>
@@ -3553,6 +3976,8 @@ export function TranslationWorkspaceView({
                   </div>
                 </div>
                 </div>
+              </>
+            )}
               </>
             )}
           </div>
@@ -4191,7 +4616,7 @@ export function TranslationWorkspaceView({
                                     );
                                     onUpdateEntry(activeEntry.id, { reviewSuggestion: undefined, status: 'verified' }, true);
                                   }}
-                                  className="rounded-md bg-[var(--qg-success)] px-2.5 py-1 text-[11px] font-semibold text-[#101119] hover:brightness-105"
+                                  className="rounded-md bg-[var(--qg-success)] px-2.5 py-1 text-[11px] font-semibold text-[var(--qg-accent-contrast)] hover:brightness-105"
                                 >
                                   {isKa ? 'მიღება' : 'Approve'}
                                 </button>

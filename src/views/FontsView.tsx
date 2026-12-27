@@ -1,22 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
   Edit3,
   Eye,
-  FileWarning,
   FolderSearch,
   GripVertical,
   Info,
   Layers,
   MapPin,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Type,
   Upload,
@@ -26,7 +27,6 @@ import {
   EmptyState,
   InlineNotice,
   ModalShell,
-  PageHeader,
   Panel,
   SearchInput,
   SegmentedControl,
@@ -211,6 +211,7 @@ export function FontsView({
   const [selectedUserFontId, setSelectedUserFontId] = useState<string>(userFonts[0]?.id ?? '');
   const [gameSearch, setGameSearch] = useState('');
   const [gameFilter, setGameFilter] = useState<GameFilter>('all');
+  const [showMoreGameFilters, setShowMoreGameFilters] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userFilter, setUserFilter] = useState<UserFilter>('all');
 
@@ -562,9 +563,20 @@ export function FontsView({
       gameOwned: bd.gameFonts,
       needsGeo: bd.needsGeorgian,
       assigned: bd.assigned,
+      fixed: Math.min(bd.total, bd.assigned + bd.noReplacementNeeded + bd.validated),
       unsupported: bd.offlineAtlas + bd.manualInspection,
     };
   }, [diagnosticsReport.breakdown]);
+
+  const userFontStats = useMemo(() => {
+    let fullGeo = 0;
+    let partial = 0;
+    for (const u of userFonts) {
+      if (u.inspection?.mkhedruliComplete) fullGeo += 1;
+      else partial += 1;
+    }
+    return { total: userFonts.length, fullGeo, partial };
+  }, [userFonts]);
 
   const unassignedNeedingGeorgianCount = useMemo(
     () =>
@@ -959,89 +971,871 @@ export function FontsView({
   );
 
   return (
-    <div className="mx-auto flex max-w-[1440px] flex-col space-y-5 p-6 pb-24 lg:p-8 lg:pb-24">
-      {/* Header */}
-      <PageHeader
-        title={isKa ? 'ფონტების სტუდია და Unreal ჩანაცვლება' : 'Font Management & Unreal Replacement Studio'}
-        subtitle={
-          <div className="flex flex-wrap items-center gap-2 tabular-nums">
-            <span>{project?.name ?? (isKa ? 'პროექტი არ არის არჩეული' : 'No Project Selected')}</span>
-            <span aria-hidden="true">·</span>
-            <span>{stats.total} {isKa ? 'თამაშის ფონტი' : 'game fonts'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{stats.needsGeo} {isKa ? 'საჭიროებს ქართულს' : 'need Georgian'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{stats.assigned} {isKa ? 'ჩანაცვლებული' : 'assigned'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{userFonts.length} {isKa ? 'ჩემი ფონტი' : 'My Fonts'}</span>
+    <div className="mx-auto flex max-w-[1520px] flex-col space-y-4 p-4 pb-20 lg:px-6 lg:py-5 lg:pb-24">
+      {/* Compact Tranzio-Inspired Hero Header */}
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0 space-y-1">
+          <div className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--qg-accent)]">
+            {isKa ? 'ფონტები · ქართული' : 'Fonts · Georgian'}
           </div>
-        }
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              leftIcon={<MapPin className="h-3.5 w-3.5" />}
-              onClick={() => {
-                setDiagnosticsInitialTab('screens');
-                setDiagnosticsModalOpen(true);
-              }}
-            >
-              {isKa ? 'ეკრანების რუკა' : 'Screen Map'}
-            </Button>
+          <h1 className="text-[22px] font-bold tracking-[-0.025em] text-[var(--qg-text)] leading-tight lg:text-[26px]">
+            {isKa ? 'ყველა ფონტის ქართულად გამართვა' : 'Make every font draw Georgian'}
+          </h1>
+        </div>
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              leftIcon={<ShieldAlert className="h-3.5 w-3.5" />}
-              onClick={() => {
-                setDiagnosticsInitialTab('issues');
-                setDiagnosticsModalOpen(true);
-              }}
-            >
-              {isKa ? `დიაგნოსტიკა (${diagnosticsReport.errorCount + diagnosticsReport.warningCount})` : `Diagnostics (${diagnosticsReport.errorCount + diagnosticsReport.warningCount})`}
-            </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold tabular-nums ${
+              stats.needsGeo === 0 && stats.total > 0
+                ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                : 'border-[var(--qg-border-strong)] bg-[var(--qg-surface)] text-[var(--qg-text-secondary)]'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                stats.needsGeo === 0 && stats.total > 0 ? 'bg-[var(--qg-accent)]' : 'bg-[var(--qg-warning)]'
+              }`}
+            />
+            {isKa
+              ? `${stats.fixed} / ${stats.total} გამართულია`
+              : `${stats.assigned} of ${stats.total} replaced`}
+          </span>
 
-            <Select
-              value={integrationMode}
-              onChange={(e) => setIntegrationMode(e.target.value as IntegrationApplyMode)}
-              aria-label={isKa ? 'ინტეგრაციის რეჟიმი' : 'Integration mode'}
-            >
-              <option value="selected">
-                {isKa ? 'მხოლოდ არჩეულ თამაშის ფონტზე' : 'Selected Game Font Only'}
-              </option>
-              <option value="needs_georgian">
-                {isKa ? `ყველა ${unassignedNeedingGeorgianCount} ფონტზე, რომელსაც აკლია ქართული` : `All ${unassignedNeedingGeorgianCount} Needing Georgian (preserve custom)`}
-              </option>
-              <option value="all_compatible">
-                {isKa ? 'ყველა თავსებად ჩანაცვლებად ფონტზე' : 'All Compatible Replaceable Fonts'}
-              </option>
-              <option value="force_all_compatible">
-                {isKa ? 'იძულებით ყველა თავსებადზე (დადასტურებით)' : 'Force Replace All Compatible'}
-              </option>
-            </Select>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            leftIcon={<Upload className="h-3.5 w-3.5" />}
+            disabled={importing}
+            onClick={() => {
+              if (isDesktop) {
+                void processUserFontUpload(undefined);
+              } else {
+                fileInputRef.current?.click();
+              }
+            }}
+          >
+            {importing ? (isKa ? 'იმპორტი…' : 'Importing…') : isKa ? 'ფონტის ატვირთვა' : 'Upload a font'}
+          </Button>
 
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              leftIcon={<Layers className="h-3.5 w-3.5" />}
-              onClick={() => runIntegration(integrationMode)}
-              disabled={!selectedUserFont || fonts.length === 0}
-            >
-              {integrationMode === 'needs_georgian' && unassignedNeedingGeorgianCount > 0
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            leftIcon={<MapPin className="h-3.5 w-3.5" />}
+            onClick={() => {
+              setDiagnosticsInitialTab('screens');
+              setDiagnosticsModalOpen(true);
+            }}
+          >
+            {isKa ? 'რუკა' : 'Screen Map'}
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            leftIcon={<ShieldAlert className="h-3.5 w-3.5" />}
+            onClick={() => {
+              setDiagnosticsInitialTab('issues');
+              setDiagnosticsModalOpen(true);
+            }}
+          >
+            {isKa
+              ? `დიაგნ. (${diagnosticsReport.errorCount + diagnosticsReport.warningCount})`
+              : `Diagnostics (${diagnosticsReport.errorCount + diagnosticsReport.warningCount})`}
+          </Button>
+        </div>
+      </header>
+
+      {/* PRIMARY ABOVE-THE-FOLD TWO-PANEL STUDIO */}
+      <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(360px,0.9fr)_1.25fr]">
+        {/* LEFT PANEL — GAME FONTS */}
+        <section className="flex flex-col overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)]">
+          <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2.5">
+            <h2 className="text-[14px] font-semibold text-[var(--qg-text)]">
+              {isKa ? 'თამაშის ფონტები' : 'Game fonts'}
+            </h2>
+            <div className="flex items-center gap-2">
+              {onScanGameFonts && project && (
+                <button
+                  type="button"
+                  onClick={() => void handleScan()}
+                  disabled={scanning}
+                  title={isKa ? 'თამაშის ფონტების სკანირება' : 'Scan game fonts'}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-border)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)] disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+              {effectiveFonts.some((f) => Boolean(f.replacementFontId)) && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAllModal(true)}
+                  className="text-[11px] font-medium text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                >
+                  {isKa ? 'გასუფთავება' : 'Clear all'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Primary 3 Tranzio Pills + Collapsible Technical UE Filters */}
+          <div className="space-y-2 border-b border-[var(--qg-border)] px-4 pb-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['all', isKa ? 'ყველა' : 'All', stats.total],
+                  ['needs_georgian', isKa ? 'აკლია ფონტი' : 'Needs a font', stats.needsGeo],
+                  ['assigned', isKa ? 'ჩანაცვლ.' : 'Fixed', stats.assigned],
+                ] as Array<[GameFilter, string, number]>
+              ).map(([fid, label, count]) => (
+                <button
+                  key={fid}
+                  type="button"
+                  onClick={() => setGameFilter(fid)}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    gameFilter === fid
+                      ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
+                      : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-[10px] tabular-nums opacity-75">{count}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowMoreGameFilters((s) => !s)}
+                title={isKa ? 'Unreal ტექნიკური ფილტრები' : 'Unreal technical filters'}
+                className={`ml-auto inline-flex h-7 items-center gap-1 rounded-md px-2 text-[10.5px] font-medium transition-colors ${
+                  showMoreGameFilters || !['all', 'needs_georgian', 'assigned'].includes(gameFilter)
+                    ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
+                    : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-text)]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>{isKa ? 'UE' : 'UE'}</span>
+                <ChevronDown className={`h-3 w-3 transition-transform ${showMoreGameFilters ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+
+            {showMoreGameFilters && (
+              <div className="space-y-2 pt-1">
+                <SearchInput
+                  ref={gameSearchRef}
+                  value={gameSearch}
+                  onChange={(e) => setGameSearch(e.target.value)}
+                  onClear={() => setGameSearch('')}
+                  placeholder={isKa ? 'ძებნა (Ctrl+F) სახელით ან მისამართით…' : 'Search (Ctrl+F) by name, path, UE class…'}
+                />
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ['game', isKa ? 'თამაშის' : 'Game'],
+                      ['5_ui', '5_UI'],
+                      ['engine', isKa ? 'ძრავის' : 'Engine'],
+                      ['engine_faces', 'EngineFaces'],
+                      ['composite', 'Composite'],
+                      ['embedded', isKa ? 'ჩაშენებ.' : 'Embedded'],
+                      ['offline', 'Offline'],
+                      ['unsupported', isKa ? 'ხელით/დაუჭ.' : 'Manual/Unsup.'],
+                      ['validated', isKa ? 'დადასტ.' : 'Validated'],
+                    ] as Array<[GameFilter, string]>
+                  ).map(([fid, label]) => (
+                    <button
+                      key={fid}
+                      type="button"
+                      onClick={() => setGameFilter(fid)}
+                      className={`rounded px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+                        gameFilter === fid
+                          ? 'bg-[var(--qg-accent)]/18 text-[var(--qg-accent-soft)]'
+                          : 'bg-[var(--qg-canvas)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {(gameFilter === '5_ui' || gameFilter === 'engine_faces') && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[10.5px] text-[var(--qg-text-muted)]">
+                      {gameFilter === '5_ui'
+                        ? isKa
+                          ? 'მინიჭება თავისუფალ 5_UI ფონტებზე'
+                          : 'Assign to unassigned 5_UI fonts'
+                        : isKa
+                          ? 'მინიჭება EngineFonts/Faces ფონტებზე'
+                          : 'Assign to EngineFonts/Faces'}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={!selectedUserFont}
+                      onClick={() => handleGroupIntegrate(gameFilter)}
+                    >
+                      {isKa ? 'ჯგუფზე მინიჭება' : 'Assign Group'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Left Font Rows */}
+          <div className="max-h-[590px] flex-1 space-y-1.5 overflow-y-auto p-3">
+            {filteredGameFonts.length === 0 ? (
+              <EmptyState
+                icon={<FolderSearch className="h-5 w-5" />}
+                title={fonts.length === 0 ? (isKa ? 'თამაშის ფონტები არ არის სკანირებული' : 'No game fonts scanned yet') : isKa ? 'ფონტები ვერ მოიძებნა' : 'No matching game fonts'}
+                description={
+                  fonts.length === 0
+                    ? isKa
+                      ? 'დააჭირეთ სკანირების ღილაკს .uasset/.ufont/.ttf ფონტების აღმოსაჩენად.'
+                      : 'Click the scan icon above to discover .uasset/.ufont/.ttf assets in the game directory.'
+                    : isKa
+                      ? 'სცადეთ ძებნის ან ფილტრის შეცვლა.'
+                      : 'No game fonts match the current search or filter.'
+                }
+                className="py-10"
+              />
+            ) : (
+              filteredGameFonts.map((font) => {
+                const selected = selectedGameFont?.id === font.id;
+                const wf = font.workflowStatus ?? computeFontWorkflowStatus(font, font.replacementFontId);
+                const repUser = userFonts.find((u) => u.id === font.replacementFontId);
+                const repCurated = CURATED_GEORGIAN_FONTS.find((c) => c.id === font.replacementFontId);
+                const repName = repUser?.name ?? repCurated?.name ?? null;
+                const repFamilyCss = repUser
+                  ? loadedFamilyMap[repUser.id] ?? `"QartuUserFont_${repUser.id}", sans-serif`
+                  : repCurated?.familyCss;
+                const replaceable = isFontReplaceable(font);
+                const isDropTarget = dropTargetGameId === font.id;
+                const hasStaged = Object.prototype.hasOwnProperty.call(stagedOverrides, font.id);
+                const sfntWeight = font.fontWeight ?? font.inspection?.metrics?.weightClass ?? 400;
+                const sfntStyle = font.fontStyle ?? (font.isItalic ? 'italic' : 'normal');
+                const isFixed = Boolean(repName || font.hasGeorgianGlyphs || font.noReplacementNeeded);
+
+                return (
+                  <div
+                    key={font.id}
+                    onClick={() => setSelectedGameFontId(font.id)}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer.types.includes('text/x-qartu-userfont')) {
+                        e.preventDefault();
+                        setDropTargetGameId(font.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetGameId === font.id) setDropTargetGameId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDropTargetGameId(null);
+                      const uid = e.dataTransfer.getData('text/x-qartu-userfont');
+                      if (uid) {
+                        setSelectedGameFontId(font.id);
+                        stageSingleAssignment(font.id, uid);
+                      }
+                    }}
+                    className={`cursor-pointer rounded-lg border px-3 py-2.5 transition-colors ${
+                      isDropTarget
+                        ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/16'
+                        : selected
+                          ? 'border-[var(--qg-accent)]/60 bg-[var(--qg-accent)]/[0.05]'
+                          : 'border-transparent hover:border-[var(--qg-border)] hover:bg-[var(--qg-canvas)]/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <span
+                          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                            !replaceable
+                              ? 'bg-[var(--qg-error)]'
+                              : isFixed
+                                ? 'bg-[var(--qg-accent)]'
+                                : 'bg-[var(--qg-warning)]'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-baseline gap-2 min-w-0">
+                            <span className="truncate text-[13px] font-semibold text-[var(--qg-text)]">
+                              {font.assetName || font.name}
+                            </span>
+                            {font.familyName && font.familyName !== 'Unknown Family' && (
+                              <span className="hidden truncate text-[11px] text-[var(--qg-text-muted)] sm:inline">
+                                {font.familyName}
+                              </span>
+                            )}
+                            {hasStaged && (
+                              <span className="shrink-0 font-mono text-[9.5px] text-[var(--qg-warning)]">•</span>
+                            )}
+                          </div>
+
+                          {/* Original or Replacement Specimen Line */}
+                          {font.isOfflineAtlas ? (
+                            <div className="truncate text-[11px] text-[var(--qg-error)]/90">
+                              {isKa ? 'Offline ატლასი' : 'Offline bitmap atlas'}
+                            </div>
+                          ) : loadedFamilyMap[font.id] ? (
+                            <div
+                              className="truncate text-[12px] text-[var(--qg-text-secondary)]"
+                              style={{
+                                fontFamily: loadedFamilyMap[font.id],
+                                fontWeight: sfntWeight,
+                                fontStyle: sfntStyle,
+                              }}
+                            >
+                              {DEFAULT_ENGLISH_SPECIMEN}
+                            </div>
+                          ) : (
+                            <div className="truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={font.internalPath}>
+                              {font.unrealClass ?? font.format.toUpperCase()} · {font.georgianCoveragePct}% KA
+                            </div>
+                          )}
+
+                          {/* Assigned Replacement Indicator */}
+                          {repName ? (
+                            <div className="flex items-center gap-1.5 pt-0.5 text-[11.5px] text-[var(--qg-accent-soft)]">
+                              <span
+                                className="truncate text-[12px] text-[var(--qg-text)]/90"
+                                style={{ fontFamily: repFamilyCss }}
+                              >
+                                ვინაიდან ადამიანთა ოჯახის…
+                              </span>
+                              <span className="shrink-0 font-medium text-[var(--qg-accent)]">→ {repName}</span>
+                            </div>
+                          ) : font.noReplacementNeeded ? (
+                            <div className="text-[10.5px] text-[var(--qg-text-muted)]">
+                              {isKa ? 'ჩანაცვლება არ სჭირდება' : 'No replacement needed'}
+                            </div>
+                          ) : !replaceable ? (
+                            <div className="text-[10.5px] text-[var(--qg-error)]/90">
+                              {font.adapterNote || (isKa ? 'ავტო-ჩანაცვლება დაბლოკილია' : 'Auto-replacement unavailable')}
+                            </div>
+                          ) : (
+                            <div className={`text-[10.5px] ${workflowTextClass(wf)}`}>
+                              {workflowLabel(wf, isKa)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5 pt-0.5" onClick={(e) => e.stopPropagation()}>
+                        {isFixed && <Check className="h-3.5 w-3.5 text-[var(--qg-accent)]" />}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedGameFontId(font.id);
+                            setComparisonModalFontId(font.id);
+                          }}
+                          className="inline-flex h-6.5 items-center gap-1 rounded-md border border-[var(--qg-border-strong)] bg-[var(--qg-canvas)] px-2 text-[11px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)]/60 hover:text-[var(--qg-text)]"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>{isKa ? 'ნახვა' : 'Preview'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Selected Row Expanded Action Bar (matching Tranzio screenshot) */}
+                    {selected && (
+                      <div
+                        className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[var(--qg-accent)]/20 pt-2.5 pl-4"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {replaceable && !font.isStale && (
+                          <button
+                            type="button"
+                            onClick={() => setPickerTargetFont(font)}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--qg-accent)] px-3 text-[11.5px] font-semibold text-[var(--qg-accent-contrast)] transition-colors hover:bg-[var(--qg-accent-hover)]"
+                          >
+                            <Type className="h-3.5 w-3.5" />
+                            <span>{repName ? (isKa ? 'ფონტის შეცვლა' : 'Change font') : isKa ? 'ფონტის არჩევა' : 'Choose font'}</span>
+                          </button>
+                        )}
+                        {!font.isStale && (
+                          <button
+                            type="button"
+                            onClick={() => toggleNoReplacementNeeded(font.id)}
+                            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                              font.noReplacementNeeded
+                                ? 'border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
+                                : 'border-[var(--qg-border-strong)] bg-[var(--qg-canvas)] text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]'
+                            }`}
+                          >
+                            <span>{isKa ? 'ჩანაცვლება არ სჭირდება' : 'No replacement needed'}</span>
+                          </button>
+                        )}
+                        {font.replacementFontId && (
+                          <button
+                            type="button"
+                            onClick={() => stageSingleAssignment(font.id, null)}
+                            className="inline-flex h-7 items-center gap-1 px-1.5 text-[11px] text-[var(--qg-text-muted)] hover:text-[var(--qg-error)]"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>{isKa ? 'მოხსნა' : 'Remove'}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT PANEL — PICK A FONT / MY FONTS (2-Column Specimen Card Grid) */}
+        <section
+          onDragOver={(e) => {
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              e.preventDefault();
+              setDragOverRight(true);
+            }
+          }}
+          onDragLeave={() => setDragOverRight(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOverRight(false);
+            const files = Array.from(e.dataTransfer.files ?? []);
+            if (files.length > 0) {
+              void processUserFontUpload(files);
+            }
+          }}
+          className={`flex flex-col overflow-hidden rounded-xl border bg-[var(--qg-surface)] transition-colors ${
+            dragOverRight ? 'border-[var(--qg-accent)] ring-1 ring-[var(--qg-accent)]' : 'border-[var(--qg-border)]'
+          }`}
+        >
+          {/* Right Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-3.5 pb-2.5">
+            <h2 className="min-w-0 truncate text-[14px] font-semibold text-[var(--qg-accent)]">
+              {selectedGameFont
                 ? isKa
-                  ? `გამოიყენე ყველა ${unassignedNeedingGeorgianCount}-ზე`
-                  : `Use on All ${unassignedNeedingGeorgianCount}`
+                  ? `აირჩიე ფონტი: ${selectedGameFont.assetName || selectedGameFont.name}`
+                  : `Pick a font for ${selectedGameFont.assetName || selectedGameFont.name}`
                 : isKa
-                  ? 'ფონტის ინტეგრაცია თამაშში'
-                  : 'Integrate Font'}
-            </Button>
+                  ? 'ჩემი ფონტები (გლობალური ბიბლიოთეკა)'
+                  : 'My Fonts Library'}
+            </h2>
+            <div className="w-56">
+              <SearchInput
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                onClear={() => setUserSearch('')}
+                placeholder={isKa ? 'ფონტის ძებნა…' : 'Search fonts…'}
+              />
+            </div>
           </div>
-        }
-      />
+
+          {/* Compact Filter Pills + Bulk Apply */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] px-4 pb-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['all', isKa ? 'ყველა' : 'All', userFontStats.total],
+                  ['full_georgian', isKa ? 'ქართული 100%' : 'Draws Georgian', userFontStats.fullGeo],
+                  ['partial', isKa ? 'ნაწილობრივი' : 'Partial', userFontStats.partial],
+                ] as Array<[UserFilter, string, number]>
+              ).map(([fid, label, count]) => (
+                <button
+                  key={fid}
+                  type="button"
+                  onClick={() => setUserFilter(fid)}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    userFilter === fid
+                      ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/14 text-[var(--qg-accent-soft)]'
+                      : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-[10px] tabular-nums opacity-75">{count}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Select
+                value={integrationMode}
+                onChange={(e) => setIntegrationMode(e.target.value as IntegrationApplyMode)}
+                aria-label={isKa ? 'ინტეგრაციის რეჟიმი' : 'Integration mode'}
+              >
+                <option value="selected">
+                  {isKa ? 'მხოლოდ არჩეულზე' : 'Selected Only'}
+                </option>
+                <option value="needs_georgian">
+                  {isKa ? `ყველა ${unassignedNeedingGeorgianCount} უქართულოზე` : `All ${unassignedNeedingGeorgianCount} Missing KA`}
+                </option>
+                <option value="all_compatible">
+                  {isKa ? 'ყველა თავსებადზე' : 'All Compatible'}
+                </option>
+                <option value="force_all_compatible">
+                  {isKa ? 'იძულებით ყველაზე' : 'Force All'}
+                </option>
+              </Select>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                leftIcon={<Layers className="h-3 w-3" />}
+                onClick={() => runIntegration(integrationMode)}
+                disabled={!selectedUserFont || fonts.length === 0}
+              >
+                {isKa ? 'მინიჭება' : 'Apply'}
+              </Button>
+            </div>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".ttf,.otf"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = '';
+              if (files.length > 0) void processUserFontUpload(files);
+            }}
+          />
+
+          {/* Delete Safe Confirmation Modal */}
+          <ModalShell
+            open={Boolean(confirmDeleteUserFont)}
+            onClose={() => setConfirmDeleteUserFont(null)}
+            title={
+              confirmDeleteUserFont
+                ? isKa
+                  ? `წაიშალოს „${confirmDeleteUserFont.font.name}“?`
+                  : `Delete "${confirmDeleteUserFont.font.name}"?`
+                : ''
+            }
+            icon={<Trash2 className="h-4 w-4 text-[var(--qg-error)]" />}
+            maxWidth="max-w-md"
+            footer={
+              <div className="ml-auto flex items-center gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteUserFont(null)}>
+                  {isKa ? 'გაუქმება' : 'Cancel'}
+                </Button>
+                <Button variant="danger" size="sm" onClick={() => void confirmDelete()}>
+                  {isKa ? 'გლობალური წაშლა' : 'Delete Globally'}
+                </Button>
+              </div>
+            }
+          >
+            {confirmDeleteUserFont && (
+              <div className="space-y-2.5 text-xs leading-relaxed text-[var(--qg-text-secondary)]">
+                {confirmDeleteUserFont.count > 0 ? (
+                  <>
+                    <p className="text-amber-300">
+                      {isKa
+                        ? `ეს გლობალური ფონტი გამოიყენება ${confirmDeleteUserFont.count} თამაშის ფონტზე — წაშლა გაასუფთავებს ყველა მინიჭებას ყველა ჩამოთვლილ პროექტში:`
+                        : `This global font is currently assigned to ${confirmDeleteUserFont.count} game font(s) across projects. Deleting it will clear assignments across all affected projects:`}
+                    </p>
+                    {confirmDeleteUserFont.projects.length > 0 && (
+                      <ul className="space-y-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--qg-text)]">
+                        {confirmDeleteUserFont.projects.map((pr) => (
+                          <li key={pr.projectId} className="flex items-center justify-between gap-2">
+                            <span className="truncate">{pr.projectName}</span>
+                            <span className="text-[var(--qg-text-muted)] tabular-nums">
+                              {pr.count} {isKa ? 'ფონტი' : 'font(s)'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                ) : (
+                  <p>
+                    {isKa
+                      ? 'ფონტი ამჟამად არცერთ პროექტში არ არის მინიჭებული. წაიშლება მხოლოდ გლობალური ბიბლიოთეკის ასლი; ორიგინალი ფაილი დისკზე უცვლელი რჩება.'
+                      : 'No project currently assigns this font. Only QartuGame’s managed global copy will be removed; your original file on disk is untouched.'}
+                  </p>
+                )}
+              </div>
+            )}
+          </ModalShell>
+
+          {/* 2-Column Georgian Specimen Card Grid */}
+          <div className="max-h-[590px] flex-1 overflow-y-auto p-3.5">
+            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+              {/* Dashed Upload Your Own Tile */}
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => {
+                  if (isDesktop) {
+                    void processUserFontUpload(undefined);
+                  } else {
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className={`flex min-h-[146px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-5 text-center transition-colors disabled:opacity-50 ${
+                  dragOverRight
+                    ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/12'
+                    : 'border-[var(--qg-border-strong)] bg-[var(--qg-canvas)]/55 hover:border-[var(--qg-accent)]/60 hover:bg-[var(--qg-elevated)]/60'
+                }`}
+              >
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--qg-accent)]/12 text-[var(--qg-accent)]">
+                  {importing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                </span>
+                <div className="text-[13px] font-semibold text-[var(--qg-text)]">
+                  {isKa ? 'ატვირთე შენი ფონტი' : 'Upload your own'}
+                </div>
+                <div className="text-[11px] text-[var(--qg-text-muted)]">
+                  {isKa ? '.ttf ან .otf ფაილი' : 'A .ttf or .otf file'}
+                </div>
+              </button>
+
+              {filteredUserFonts.map((uf) => {
+                const isSelected = selectedUserFont?.id === uf.id;
+                const isAssignedToActive = selectedGameFont?.replacementFontId === uf.id;
+                const familyCss = loadedFamilyMap[uf.id] ?? `"QartuUserFont_${uf.id}", sans-serif`;
+                const usageInfo = globalFontUsage?.[uf.id];
+                const localUsage = effectiveFonts.filter((f) => f.replacementFontId === uf.id).length;
+                const usedAssignmentsCount = usageInfo?.totalAssignments ?? localUsage;
+
+                return (
+                  <div
+                    key={uf.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('text/x-qartu-userfont', uf.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                      setSelectedUserFontId(uf.id);
+                    }}
+                    onClick={() => setSelectedUserFontId(uf.id)}
+                    className={`group flex min-h-[146px] cursor-pointer flex-col justify-between rounded-xl border p-3.5 transition-colors ${
+                      isAssignedToActive
+                        ? 'border-[var(--qg-accent)]/65 bg-[var(--qg-accent)]/[0.06]'
+                        : isSelected
+                          ? 'border-[var(--qg-border-strong)] bg-[var(--qg-elevated)]'
+                          : 'border-[var(--qg-border)] bg-[var(--qg-canvas)]/75 hover:border-[var(--qg-border-strong)] hover:bg-[var(--qg-elevated)]/65'
+                    }`}
+                  >
+                    {/* Top Row: Large Georgian Specimen + Grip */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div
+                        className="line-clamp-2 flex-1 break-words text-[20px] leading-[1.35] text-[var(--qg-text)]"
+                        style={{ fontFamily: familyCss }}
+                      >
+                        ვინაიდან ადამიანთა ოჯახის ყველა წევრისათვის
+                      </div>
+                      <GripVertical
+                        className="mt-1 h-3.5 w-3.5 shrink-0 cursor-grab text-[var(--qg-text-muted)] opacity-50 transition-opacity group-hover:opacity-100"
+                        aria-label="Drag to assign"
+                      />
+                    </div>
+
+                    {/* Meta + Actions */}
+                    <div className="mt-3 space-y-2">
+                      <div className="flex items-end justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          {renamingId === uf.id ? (
+                            <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="text"
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && renameDraft.trim()) {
+                                    void onRenameUserFont(uf.id, renameDraft.trim());
+                                    setRenamingId(null);
+                                  } else if (e.key === 'Escape') {
+                                    setRenamingId(null);
+                                  }
+                                }}
+                                autoFocus
+                                className="w-full rounded border border-[var(--qg-accent)] bg-[var(--qg-canvas)] px-2 py-0.5 text-xs text-[var(--qg-text)] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (renameDraft.trim()) void onRenameUserFont(uf.id, renameDraft.trim());
+                                  setRenamingId(null);
+                                }}
+                                className="rounded p-1 text-[var(--qg-accent)] hover:bg-[var(--qg-canvas)]"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-[13px] font-semibold text-[var(--qg-text)]">
+                                {uf.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenamingId(uf.id);
+                                  setRenameDraft(uf.name);
+                                }}
+                                title={isKa ? 'გადარქმევა' : 'Rename'}
+                                className="rounded p-0.5 text-[var(--qg-text-muted)] opacity-0 transition-opacity hover:text-[var(--qg-text)] group-hover:opacity-100"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          )}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px] text-[var(--qg-text-muted)] tabular-nums">
+                            <span className="uppercase">{uf.format}</span>
+                            <span>·</span>
+                            <span>{Math.round(uf.sizeBytes / 1024)} KB</span>
+                            <span>·</span>
+                            <span className={uf.inspection?.mkhedruliComplete ? 'text-[var(--qg-accent-soft)]' : 'text-[var(--qg-warning)]'}>
+                              {uf.inspection?.overallGeorgianPct ?? 0}% KA
+                            </span>
+                            {usedAssignmentsCount > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{usedAssignmentsCount}×</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            disabled={!selectedGameFont || !isFontReplaceable(selectedGameFont)}
+                            onClick={() => {
+                              if (selectedGameFont) stageSingleAssignment(selectedGameFont.id, uf.id);
+                            }}
+                            className={`h-7 rounded-md px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-35 ${
+                              isAssignedToActive
+                                ? 'bg-[var(--qg-accent)]/20 text-[var(--qg-accent-soft)]'
+                                : 'border border-[var(--qg-border-strong)] bg-[var(--qg-surface)] text-[var(--qg-text)] hover:border-[var(--qg-accent)] hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]'
+                            }`}
+                          >
+                            {isAssignedToActive
+                              ? isKa ? 'მინიჭებ.' : 'Assigned'
+                              : isKa ? 'არჩევა' : 'Assign'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteUserFont(uf)}
+                            title={isKa ? 'წაშლა' : 'Remove from library'}
+                            className="rounded p-1.5 text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-error)]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Collapsed Compact License Toggle (preserved user requirement) */}
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--qg-text-muted)]">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const opening = expandedLicenseId !== uf.id;
+                              setExpandedLicenseId(opening ? uf.id : null);
+                              if (!opening && editingLicenseId === uf.id) {
+                                setEditingLicenseId(null);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                              expandedLicenseId === uf.id
+                                ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/15 text-[var(--qg-text)]'
+                                : !uf.redistributable
+                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400'
+                                  : 'border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)]'
+                            }`}
+                          >
+                            {!uf.redistributable ? (
+                              <AlertTriangle className="h-2.5 w-2.5 text-amber-300" />
+                            ) : (
+                              <Info className="h-2.5 w-2.5" />
+                            )}
+                            <span>{isKa ? 'ლიცენზია' : 'License'}</span>
+                          </button>
+                          {!uf.redistributable && (
+                            <span className="text-amber-300/90">
+                              {isKa ? 'შეზღუდ.' : 'Restricted'}
+                            </span>
+                          )}
+                        </div>
+                        {onUpdateUserFontLicense && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedLicenseId(uf.id);
+                              if (editingLicenseId === uf.id) {
+                                setEditingLicenseId(null);
+                              } else {
+                                setEditingLicenseId(uf.id);
+                                setLicenseDraft(uf.license);
+                                setRedistDraft(uf.redistributable);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
+                          >
+                            <Edit3 className="h-2.5 w-2.5" />
+                            <span>{isKa ? 'რედ.' : 'Edit'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {expandedLicenseId === uf.id && (
+                        <div
+                          className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5 text-[11px]"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-[var(--qg-text-secondary)]">
+                            {!uf.redistributable && '⚠ '}
+                            {uf.license}
+                          </div>
+                          {editingLicenseId === uf.id && onUpdateUserFontLicense && (
+                            <div className="space-y-2 border-t border-[var(--qg-border)] pt-2">
+                              <input
+                                type="text"
+                                value={licenseDraft}
+                                onChange={(e) => setLicenseDraft(e.target.value)}
+                                placeholder="e.g. SIL OFL 1.1"
+                                className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2 py-1 text-[var(--qg-text)]"
+                              />
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="flex items-center gap-1.5 text-[var(--qg-text-secondary)]">
+                                  <input
+                                    type="checkbox"
+                                    checked={redistDraft}
+                                    onChange={(e) => setRedistDraft(e.target.checked)}
+                                    className="accent-[var(--qg-accent)]"
+                                  />
+                                  <span>{isKa ? 'გავრცელება ნებადართულია' : 'Redistributable in patch'}</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void onUpdateUserFontLicense(uf.id, licenseDraft.trim() || uf.license, redistDraft);
+                                    setEditingLicenseId(null);
+                                  }}
+                                  className="rounded bg-[var(--qg-accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--qg-accent-contrast)]"
+                                >
+                                  {isKa ? 'შენახვა' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-[var(--qg-border)] bg-[var(--qg-canvas)]/70 px-4 py-2 text-[10px] text-[var(--qg-text-muted)]">
+            <Info className="mr-1 inline h-3 w-3 text-[var(--qg-text-muted)]" />
+            {isKa
+              ? 'მხოლოდ .ttf / .otf ფაილები იტვირთება Unreal ბილდებში. გაათრიეთ ბარათი მარცხენა ფონტზე მისანიჭებლად.'
+              : 'Only genuine .ttf / .otf binaries in My Fonts are packaged into Unreal Engine builds. Drag any card onto a game font.'}
+          </div>
+        </section>
+      </div>
 
       {/* Exact Inventory Breakdown Strip */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-2 text-[11px] tabular-nums">
@@ -1152,7 +1946,6 @@ export function FontsView({
         </p>
       </ModalShell>
 
-      {/* Explicit confirmation modal for Force Replace All */}
       <ModalShell
         open={confirmForceModal}
         onClose={() => setConfirmForceModal(false)}
@@ -1191,71 +1984,7 @@ export function FontsView({
         </InlineNotice>
       )}
 
-      {/* 8-Stage Font Integration Verification Pipeline & Active Replacement Split */}
-      <Panel className="space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
-            <Layers className="h-4 w-4 text-[var(--qg-accent-soft)]" />
-            <span>
-              {isKa ? 'ფონტების 8-საფეხურიანი ინტეგრაცია და დიაგნოსტიკა' : '8-Stage Font Integration Pipeline & Diagnostics'}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
-            <span className="text-emerald-400">
-              {isKa ? 'ჩანაცვლებული:' : 'Replaced:'} {fontPipelineReport.replacedCount}
-            </span>
-            <span className={fontPipelineReport.remainingOriginalCount ? 'text-amber-300' : 'text-[var(--qg-text-muted)]'}>
-              {isKa ? 'დარჩენილი ორიგინალი:' : 'Remaining Original:'} {fontPipelineReport.remainingOriginalCount ?? 0}
-            </span>
-            {liveProjectCharReport.replacementCharEntriesCount > 0 && (
-              <span className="text-red-400">
-                U+FFFD (◆?): {liveProjectCharReport.replacementCharEntriesCount}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          {(fontPipelineReport.fontVerificationStages ?? []).map((st) => (
-            <div
-              key={st.id}
-              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-[11px]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[var(--qg-text)]">
-                  {st.order}. {isKa ? st.labelKa : st.labelEn}
-                </span>
-                <span
-                  className={`font-mono text-[10px] font-semibold uppercase ${
-                    st.status === 'pass'
-                      ? 'text-emerald-400'
-                      : st.status === 'fail'
-                        ? 'text-red-400'
-                        : st.status === 'warning'
-                          ? 'text-amber-300'
-                          : 'text-[var(--qg-text-muted)]'
-                  }`}
-                >
-                  {st.status}
-                </span>
-              </div>
-              <div className="mt-0.5 truncate text-[10px] text-[var(--qg-text-muted)]" title={isKa ? st.detailKa : st.detailEn}>
-                {isKa ? st.detailKa : st.detailEn}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {(fontPipelineReport.unreplacedFontNames?.length ?? 0) > 0 && (
-          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-            {isKa
-              ? `ყურადღება: ${fontPipelineReport.unreplacedFontNames?.length} ფონტი კვლავ ორიგინალი რჩება (${fontPipelineReport.unreplacedFontNames?.slice(0, 5).join(', ')}) — მეორეულ ეკრანებზე (Settings/HUD) შესაძლოა გამოჩნდეს კითხვის ნიშნები (◆?), თუ მათ ქართული გლიფები არ აქვთ.`
-              : `Warning: ${fontPipelineReport.unreplacedFontNames?.length} game font(s) still use original assets (${fontPipelineReport.unreplacedFontNames?.slice(0, 5).join(', ')}) — secondary UI screens (e.g. Settings/HUD) may render ◆? or boxes until replaced.`}
-          </div>
-        )}
-      </Panel>
-
-      {/* Side-by-Side Live Preview & Metric Comparison Workspace */}
+      {/* Side-by-Side Live Preview & Metric Comparison Workspace (Below Studio) */}
       <Panel className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] pb-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
@@ -1276,32 +2005,18 @@ export function FontsView({
                 { id: '36', label: '36px' },
               ]}
             />
-
-            <Button
-              size="xs"
-              variant={previewBold ? 'subtle' : 'secondary'}
-              onClick={() => setPreviewBold((b) => !b)}
-            >
+            <Button size="xs" variant={previewBold ? 'subtle' : 'secondary'} onClick={() => setPreviewBold((b) => !b)}>
               Bold
             </Button>
-            <Button
-              size="xs"
-              variant={previewItalic ? 'subtle' : 'secondary'}
-              onClick={() => setPreviewItalic((i) => !i)}
-            >
+            <Button size="xs" variant={previewItalic ? 'subtle' : 'secondary'} onClick={() => setPreviewItalic((i) => !i)}>
               Italic
             </Button>
-            <Button
-              size="xs"
-              variant={paragraphMode ? 'subtle' : 'secondary'}
-              onClick={() => setParagraphMode((p) => !p)}
-            >
+            <Button size="xs" variant={paragraphMode ? 'subtle' : 'secondary'} onClick={() => setParagraphMode((p) => !p)}>
               {isKa ? 'აბზაცი' : 'Paragraph'}
             </Button>
           </div>
         </div>
 
-        {/* Editable Specimen Input */}
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
@@ -1325,10 +2040,8 @@ export function FontsView({
           </Button>
         </div>
 
-        {/* Side by Side Rendering */}
         <div className="grid gap-4 lg:grid-cols-2">
-          {/* Original Game Font Preview */}
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4 space-y-2.5">
+          <div className="space-y-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="font-semibold text-[var(--qg-text-secondary)]">
                 {isKa ? 'ორიგინალი თამაშის ფონტი:' : 'Original Game Font:'}{' '}
@@ -1347,7 +2060,7 @@ export function FontsView({
               </div>
             ) : selectedGameFont && loadedFamilyMap[selectedGameFont.id] ? (
               <div
-                className="min-h-[68px] break-words text-white"
+                className="min-h-[68px] break-words text-[var(--qg-text)]"
                 style={{
                   fontFamily: loadedFamilyMap[selectedGameFont.id],
                   fontSize: `${previewSize}px`,
@@ -1430,8 +2143,7 @@ export function FontsView({
             )}
           </div>
 
-          {/* Assigned or Selected Replacement Font Preview */}
-          <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4 space-y-2.5">
+          <div className="space-y-2.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-4">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="font-semibold text-[var(--qg-text-secondary)]">
                 {selectedGameFont?.replacementFontId
@@ -1455,7 +2167,7 @@ export function FontsView({
             {activeReplacementForSelected ? (
               <>
                 <div
-                  className="min-h-[68px] break-words text-white"
+                  className="min-h-[68px] break-words text-[var(--qg-text)]"
                   style={{
                     fontFamily: activeReplacementForSelected.familyCss,
                     fontSize: `${previewSize}px`,
@@ -1497,28 +2209,6 @@ export function FontsView({
                           : activeReplacementForSelected.inspection?.mtavruliComplete ? '100%' : (isKa ? 'არასრული' : 'Partial')}
                       </span>
                     </span>
-                    {activeReplacementForSelected.inspection?.asomtavruliCount !== undefined && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {isKa ? 'ასომთავრული:' : 'Asomtavruli:'}{' '}
-                          <span className="text-[var(--qg-text-secondary)]">
-                            {activeReplacementForSelected.inspection.asomtavruliCount}/38
-                          </span>
-                        </span>
-                      </>
-                    )}
-                    {activeReplacementForSelected.inspection?.nuskhuriCount !== undefined && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {isKa ? 'ნუსხური:' : 'Nuskhuri:'}{' '}
-                          <span className="text-[var(--qg-text-secondary)]">
-                            {activeReplacementForSelected.inspection.nuskhuriCount}/38
-                          </span>
-                        </span>
-                      </>
-                    )}
                     {projectSampleCharsNotice > 0 && activeReplacementForSelected.inspection && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -1526,9 +2216,7 @@ export function FontsView({
                           {isKa ? 'პროექტის სიმბოლოები:' : 'Project chars:'}{' '}
                           <span
                             className={
-                              liveProjectCharReport.coveragePct === 100
-                                ? 'text-emerald-400'
-                                : 'text-amber-400'
+                              liveProjectCharReport.coveragePct === 100 ? 'text-emerald-400' : 'text-amber-400'
                             }
                           >
                             {liveProjectCharReport.coveragePct ?? activeReplacementForSelected.inspection.projectCoveragePct}%
@@ -1570,7 +2258,6 @@ export function FontsView({
           </div>
         </div>
 
-        {/* SFNT Metric & Layout Risk Delta */}
         {metricDelta && metricDelta.warnings.length > 0 && (
           <InlineNotice tone="warning" className="py-2.5 tabular-nums">
             <span>
@@ -1585,816 +2272,69 @@ export function FontsView({
         )}
       </Panel>
 
-      {/* MANDATORY TWO-PANEL STUDIO */}
-      <div className="grid items-stretch gap-5 lg:grid-cols-2">
-        {/* LEFT PANEL — ORIGINAL GAME FONTS (Read-only Game Inventory, Drop Targets, NO Manual Uploads) */}
-        <section className="flex flex-col overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-3">
-            <div>
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--qg-text)]">
-                {isKa ? 'თამაშის ორიგინალი ფონტები' : 'Original Game Fonts'}
-              </h2>
-              <p className="text-[11px] text-[var(--qg-text-muted)]">
-                {isKa
-                  ? 'სკანირებული UE ფონტები (ჩააგდეთ „My Fonts“ ბარათი სასურველ ხაზზე)'
-                  : 'Scanned UE/game font assets (drag a My Fonts card onto any row)'}
-              </p>
-            </div>
-            {onScanGameFonts && project && (
-              <Button
-                type="button"
-                size="xs"
-                variant="secondary"
-                leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />}
-                onClick={() => void handleScan()}
-                disabled={scanning}
-              >
-                {scanning ? (isKa ? 'სკანირდება…' : 'Scanning…') : isKa ? 'თამაშის სკანირება' : 'Scan Game Fonts'}
-              </Button>
+      {/* 8-Stage Font Integration Verification Pipeline & Diagnostics (Below Studio) */}
+      <Panel className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
+            <Layers className="h-4 w-4 text-[var(--qg-accent-soft)]" />
+            <span>
+              {isKa ? 'ფონტების 8-საფეხურიანი ინტეგრაცია და დიაგნოსტიკა' : '8-Stage Font Integration Pipeline & Diagnostics'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+            <span className="text-emerald-400">
+              {isKa ? 'ჩანაცვლებული:' : 'Replaced:'} {fontPipelineReport.replacedCount}
+            </span>
+            <span className={fontPipelineReport.remainingOriginalCount ? 'text-amber-300' : 'text-[var(--qg-text-muted)]'}>
+              {isKa ? 'დარჩენილი ორიგინალი:' : 'Remaining Original:'} {fontPipelineReport.remainingOriginalCount ?? 0}
+            </span>
+            {liveProjectCharReport.replacementCharEntriesCount > 0 && (
+              <span className="text-red-400">
+                U+FFFD (◆?): {liveProjectCharReport.replacementCharEntriesCount}
+              </span>
             )}
           </div>
+        </div>
 
-          {/* Left Search & 10 Filters */}
-          <div className="space-y-2 border-b border-[var(--qg-border)] px-4 py-2.5">
-            <SearchInput
-              ref={gameSearchRef}
-              value={gameSearch}
-              onChange={(e) => setGameSearch(e.target.value)}
-              onClear={() => setGameSearch('')}
-              placeholder={isKa ? 'ძებნა (Ctrl+F) სახელით ან მისამართით…' : 'Search (Ctrl+F) by name, path, UE class…'}
-            />
-            <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  ['all', isKa ? 'ყველა' : 'All'],
-                  ['game', isKa ? 'თამაშის' : 'Game'],
-                  ['5_ui', '5_UI'],
-                  ['engine', isKa ? 'ძრავის' : 'Engine'],
-                  ['engine_faces', 'EngineFaces'],
-                  ['needs_georgian', isKa ? 'აკლია KA' : 'Needs KA'],
-                  ['assigned', isKa ? 'მინიჭებ.' : 'Assigned'],
-                  ['composite', 'Composite'],
-                  ['embedded', isKa ? 'ჩაშენებ.' : 'Embedded'],
-                  ['offline', 'Offline'],
-                  ['unsupported', isKa ? 'ხელით/დაუჭ.' : 'Manual/Unsup.'],
-                  ['validated', isKa ? 'დადასტ.' : 'Validated'],
-                ] as Array<[GameFilter, string]>
-              ).map(([fid, label]) => (
-                <button
-                  key={fid}
-                  type="button"
-                  onClick={() => setGameFilter(fid)}
-                  className={`rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    gameFilter === fid
-                      ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
-                      : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-text)]'
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {(fontPipelineReport.fontVerificationStages ?? []).map((st) => (
+            <div
+              key={st.id}
+              className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--qg-text)]">
+                  {st.order}. {isKa ? st.labelKa : st.labelEn}
+                </span>
+                <span
+                  className={`font-mono text-[10px] font-semibold uppercase ${
+                    st.status === 'pass'
+                      ? 'text-emerald-400'
+                      : st.status === 'fail'
+                        ? 'text-red-400'
+                        : st.status === 'warning'
+                          ? 'text-amber-300'
+                          : 'text-[var(--qg-text-muted)]'
                   }`}
                 >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {(gameFilter === '5_ui' || gameFilter === 'engine_faces') && (
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-[var(--qg-text-muted)]">
-                  {gameFilter === '5_ui'
-                    ? isKa
-                      ? 'მინიჭება ყველა თავისუფალ 5_UI ფონტზე (ინდივიდუალური შენარჩუნდება)'
-                      : 'Assign selected font to unassigned 5_UI fonts (preserves custom)'
-                    : isKa
-                      ? 'მინიჭება ყველა თავისუფალ EngineFonts/Faces ფონტზე'
-                      : 'Assign selected font to unassigned EngineFonts/Faces'}
+                  {st.status}
                 </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!selectedUserFont}
-                  onClick={() => handleGroupIntegrate(gameFilter)}
-                >
-                  {isKa ? 'ჯგუფზე მინიჭება' : 'Assign Group'}
-                </Button>
               </div>
-            )}
-          </div>
-
-          {/* Left Font Rows */}
-          <div className="max-h-[600px] flex-1 divide-y divide-[var(--qg-border)]/70 overflow-y-auto">
-            {filteredGameFonts.length === 0 ? (
-              <div className="p-5">
-                <EmptyState
-                  icon={<FolderSearch className="h-5 w-5" />}
-                  title={fonts.length === 0 ? (isKa ? 'თამაშის ფონტები არ არის სკანირებული' : 'No game fonts scanned yet') : isKa ? 'ფონტები ვერ მოიძებნა' : 'No matching game fonts'}
-                  description={
-                    fonts.length === 0
-                      ? isKa
-                        ? 'დააჭირეთ „თამაშის სკანირება“-ს .uasset/.ufont/.ttf ფონტების აღმოსაჩენად.'
-                        : 'Click Scan Game Fonts above to discover .uasset/.ufont/.ttf assets in the game directory.'
-                      : isKa
-                        ? 'სცადეთ ძებნის ან ფილტრის შეცვლა.'
-                        : 'No game fonts match the current search or filter.'
-                  }
-                  className="py-10"
-                />
+              <div className="mt-0.5 truncate text-[10px] text-[var(--qg-text-muted)]" title={isKa ? st.detailKa : st.detailEn}>
+                {isKa ? st.detailKa : st.detailEn}
               </div>
-            ) : (
-              filteredGameFonts.map((font) => {
-                const selected = selectedGameFont?.id === font.id;
-                const wf = font.workflowStatus ?? computeFontWorkflowStatus(font, font.replacementFontId);
-                const repUser = userFonts.find((u) => u.id === font.replacementFontId);
-                const repCurated = CURATED_GEORGIAN_FONTS.find((c) => c.id === font.replacementFontId);
-                const repName = repUser?.name ?? repCurated?.name ?? null;
-                const repInspection = repUser?.inspection ?? repCurated?.inspection;
-                const repFamilyCss = repUser
-                  ? loadedFamilyMap[repUser.id] ?? `"QartuUserFont_${repUser.id}", sans-serif`
-                  : repCurated?.familyCss;
-                const replaceable = isFontReplaceable(font);
-                const isDropTarget = dropTargetGameId === font.id;
-                const hasStaged = Object.prototype.hasOwnProperty.call(stagedOverrides, font.id);
-                const sfntWeight = font.fontWeight ?? font.inspection?.metrics?.weightClass ?? 400;
-                const sfntStyle = font.fontStyle ?? (font.isItalic ? 'italic' : 'normal');
-
-                return (
-                  <div
-                    key={font.id}
-                    onClick={() => setSelectedGameFontId(font.id)}
-                    onDragOver={(e) => {
-                      if (e.dataTransfer.types.includes('text/x-qartu-userfont')) {
-                        e.preventDefault();
-                        setDropTargetGameId(font.id);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dropTargetGameId === font.id) setDropTargetGameId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDropTargetGameId(null);
-                      const uid = e.dataTransfer.getData('text/x-qartu-userfont');
-                      if (uid) {
-                        setSelectedGameFontId(font.id);
-                        stageSingleAssignment(font.id, uid);
-                      }
-                    }}
-                    className={`cursor-pointer px-4 py-3.5 transition-colors ${
-                      isDropTarget
-                        ? 'bg-[var(--qg-accent)]/20 ring-1 ring-inset ring-[var(--qg-accent)]'
-                        : selected
-                          ? 'bg-[var(--qg-surface)]'
-                          : 'hover:bg-[var(--qg-canvas)]/60'
-                    }`}
-                  >
-                    {/* Header Row: Asset Title, Path & Primary Card Actions */}
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-white">
-                            {font.assetName || font.name}
-                          </span>
-                          {hasStaged && (
-                            <span className="font-mono text-[10px] text-amber-300">
-                              {isKa ? '(შეუნახავი)' : '(unsaved)'}
-                            </span>
-                          )}
-                          <span className={`text-[11px] font-medium whitespace-nowrap ${workflowTextClass(wf)}`}>
-                            {workflowLabel(wf, isKa)}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--qg-text-muted)]" title={font.internalPath}>
-                          {font.internalPath}
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedGameFontId(font.id);
-                            setComparisonModalFontId(font.id);
-                          }}
-                          className="inline-flex items-center gap-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)]"
-                        >
-                          <Eye className="h-3 w-3" />
-                          <span>{isKa ? 'ნახვა' : 'Preview'}</span>
-                        </button>
-                        {replaceable && !font.isStale && (
-                          <button
-                            type="button"
-                            onClick={() => setPickerTargetFont(font)}
-                            className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)]"
-                          >
-                            {repName ? (isKa ? 'შეცვლა' : 'Change Font') : isKa ? 'არჩევა' : 'Choose'}
-                          </button>
-                        )}
-                        {!font.isStale && (
-                          <button
-                            type="button"
-                            onClick={() => toggleNoReplacementNeeded(font.id)}
-                            title={isKa ? 'ჩანაცვლება არ სჭირდება' : 'Mark as No Replacement Needed'}
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                              font.noReplacementNeeded
-                                ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
-                                : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-text)]'
-                            }`}
-                          >
-                            {font.noReplacementNeeded ? (isKa ? 'არ სჭირდ.' : 'No Replacement Needed') : isKa ? 'არ სჭირდ.' : 'No Replace'}
-                          </button>
-                        )}
-                        {font.replacementFontId && (
-                          <button
-                            type="button"
-                            onClick={() => stageSingleAssignment(font.id, null)}
-                            title={isKa ? 'მინიჭების მოხსნა' : 'Remove Assignment'}
-                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-red-300"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            <span className="hidden sm:inline">{isKa ? 'მოხსნა' : 'Remove'}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Authentic SFNT & Unreal Metadata */}
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--qg-text-muted)] tabular-nums">
-                      <span className="font-mono text-[var(--qg-text-secondary)]">{font.unrealClass ?? font.format.toUpperCase()}</span>
-                      {font.familyName && font.familyName !== 'Unknown Family' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{font.familyName}</span>
-                        </>
-                      )}
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {sfntWeight} {sfntStyle}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{(font.assetCategory ?? 'game') === 'engine' ? 'Engine' : 'Game'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{font.georgianCoveragePct}% KA</span>
-                      {font.referencedCategories && font.referencedCategories.filter((c) => c !== 'unknown').length > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
-                            {font.referencedCategories.filter((c) => c !== 'unknown').slice(0, 3).join(', ')}
-                          </span>
-                        </>
-                      )}
-                      {font.referencedByAssets && font.referencedByAssets.length > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {font.referencedByAssets.length} {isKa ? 'UI ბმული' : 'UI refs'}
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    {/* Dual Original English + Assigned Georgian Specimen Strip */}
-                    <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
-                      {/* Original Game Font Specimen */}
-                      <div className="rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)]/75 px-2.5 py-2">
-                        <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--qg-text-muted)]">
-                          <span>{isKa ? 'ორიგინალი ნიმუში' : 'Original Specimen'}</span>
-                          <span className="font-mono">{font.format.toUpperCase()}</span>
-                        </div>
-                        {font.isOfflineAtlas ? (
-                          <div className="flex items-center gap-1.5 text-[11px] text-red-300/90">
-                            <FileWarning className="h-3 w-3 shrink-0" />
-                            <span className="truncate">
-                              {isKa ? 'Offline ატლასი' : 'Offline bitmap atlas'}
-                            </span>
-                          </div>
-                        ) : loadedFamilyMap[font.id] ? (
-                          <div
-                            className="truncate text-sm text-[var(--qg-text)]"
-                            style={{
-                              fontFamily: loadedFamilyMap[font.id],
-                              fontWeight: sfntWeight,
-                              fontStyle: sfntStyle,
-                            }}
-                          >
-                            {DEFAULT_ENGLISH_SPECIMEN}
-                          </div>
-                        ) : (
-                          <div className="truncate text-[11px] text-[var(--qg-text-muted)]">
-                            {DEFAULT_ENGLISH_SPECIMEN}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Replacement Arrow & Live Georgian Specimen */}
-                      <div
-                        className={`rounded border px-2.5 py-2 ${
-                          repName
-                            ? 'border-emerald-500/35 bg-emerald-500/5'
-                            : 'border-[var(--qg-border)] bg-[var(--qg-canvas)]/50'
-                        }`}
-                      >
-                        {repName ? (
-                          <>
-                            <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
-                              <span className="flex min-w-0 items-center gap-1 font-medium text-emerald-300">
-                                <ArrowRight className="h-3 w-3 shrink-0" />
-                                <span className="truncate">{repName}</span>
-                              </span>
-                              {repInspection && (
-                                <span className="shrink-0 font-mono text-[var(--qg-text-muted)] tabular-nums">
-                                  {repInspection.overallGeorgianPct}% KA
-                                </span>
-                              )}
-                            </div>
-                            <div
-                              className="truncate text-sm text-white"
-                              style={{ fontFamily: repFamilyCss }}
-                            >
-                              {Array.from('ქართული ტექსტი · ᲐᲑᲒ · 0123456789').map((ch, idx) => {
-                                const ok = hasGlyphForChar(repInspection, ch);
-                                return (
-                                  <span
-                                    key={idx}
-                                    className={ok === false ? 'bg-red-500/25 text-red-300 underline decoration-red-400' : undefined}
-                                  >
-                                    {ch}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          </>
-                        ) : !replaceable ? (
-                          <div className="flex h-full items-center gap-1.5 text-[11px] text-red-300/90">
-                            <FileWarning className="h-3 w-3 shrink-0" />
-                            <span className="truncate">
-                              {font.adapterNote ||
-                                (isKa
-                                  ? 'ავტო-ჩანაცვლება დაბლოკილია'
-                                  : 'Auto-replacement unavailable')}
-                            </span>
-                          </div>
-                        ) : font.noReplacementNeeded ? (
-                          <div className="flex h-full items-center text-[11px] text-[var(--qg-text-muted)]">
-                            {isKa ? 'მონიშნულია: ჩანაცვლება არ სჭირდება' : 'Marked: No Replacement Needed'}
-                          </div>
-                        ) : !font.hasGeorgianGlyphs ? (
-                          <div className="flex h-full items-center gap-1.5 text-[11px] text-amber-300/90">
-                            <AlertTriangle className="h-3 w-3 shrink-0" />
-                            <span className="truncate">
-                              {isKa
-                                ? 'აკლია ქართული გლიფები — აირჩიეთ ჩანაცვლება'
-                                : 'Missing Georgian glyphs — choose replacement'}
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex h-full items-center gap-1.5 text-[11px] text-emerald-400">
-                            <CheckCircle2 className="h-3 w-3 shrink-0" />
-                            <span>{isKa ? 'მხარდაჭერილია ორიგინალში' : 'Georgian glyphs present'}</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
-
-        {/* RIGHT PANEL — MY FONTS (Explorer Drag & Drop, Browse, Live Preview, Rename, Delete, Drag to Left) */}
-        <section
-          onDragOver={(e) => {
-            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-              e.preventDefault();
-              setDragOverRight(true);
-            }
-          }}
-          onDragLeave={() => setDragOverRight(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOverRight(false);
-            const files = Array.from(e.dataTransfer.files ?? []);
-            if (files.length > 0) {
-              void processUserFontUpload(files);
-            }
-          }}
-          className={`flex flex-col overflow-hidden rounded-xl border bg-[var(--qg-surface)] transition-colors ${
-            dragOverRight ? 'border-[var(--qg-accent)] ring-1 ring-[var(--qg-accent)]' : 'border-[var(--qg-border)]'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-3">
-            <div>
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--qg-text)]">
-                {isKa ? 'ჩემი ფონტები (გლობალური ბიბლიოთეკა)' : 'My Fonts (Global Library)'}
-              </h2>
-              <p className="text-[11px] text-[var(--qg-text-muted)]">
-                {isKa
-                  ? 'მუდმივი .ttf/.otf ბიბლიოთეკა — ხელმისაწვდომია ყველა თამაშის პროექტში'
-                  : 'Permanent .ttf/.otf library — shared across every project without re-uploading'}
-              </p>
             </div>
+          ))}
+        </div>
 
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                size="xs"
-                variant="primary"
-                leftIcon={<Upload className="h-3.5 w-3.5" />}
-                disabled={importing}
-                onClick={() => {
-                  if (isDesktop) {
-                    void processUserFontUpload(undefined);
-                  } else {
-                    fileInputRef.current?.click();
-                  }
-                }}
-              >
-                {importing ? (isKa ? 'იმპორტი…' : 'Importing…') : isKa ? 'Browse (.ttf/.otf)' : 'Browse Fonts'}
-              </Button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".ttf,.otf"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const files = Array.from(e.target.files ?? []);
-                  e.target.value = '';
-                  if (files.length > 0) void processUserFontUpload(files);
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Right Search & Filter */}
-          <div className="space-y-2 border-b border-[var(--qg-border)] px-4 py-2.5">
-            <SearchInput
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-              onClear={() => setUserSearch('')}
-              placeholder={isKa ? 'ძებნა ჩემს ფონტებში…' : 'Search My Fonts…'}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    ['all', isKa ? 'ყველა' : 'All'],
-                    ['full_georgian', isKa ? '100% ქართული' : '100% Georgian'],
-                    ['partial', isKa ? 'ნაწილობრივი' : 'Partial'],
-                  ] as Array<[UserFilter, string]>
-                ).map(([fid, label]) => (
-                  <button
-                    key={fid}
-                    type="button"
-                    onClick={() => setUserFilter(fid)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                      userFilter === fid
-                        ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)]'
-                        : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-[var(--qg-text)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              {dragOverRight && (
-                <span className="text-[11px] font-semibold text-[var(--qg-accent-soft)]">
-                  {isKa ? 'ჩააგდეთ .ttf / .otf ფაილები აქ' : 'Drop .ttf / .otf files here'}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Delete Safe Confirmation Modal */}
-          <ModalShell
-            open={Boolean(confirmDeleteUserFont)}
-            onClose={() => setConfirmDeleteUserFont(null)}
-            title={
-              confirmDeleteUserFont
-                ? isKa
-                  ? `წაიშალოს „${confirmDeleteUserFont.font.name}“?`
-                  : `Delete "${confirmDeleteUserFont.font.name}"?`
-                : ''
-            }
-            icon={<Trash2 className="h-4 w-4 text-[var(--qg-error)]" />}
-            maxWidth="max-w-md"
-            footer={
-              <div className="ml-auto flex items-center gap-2">
-                <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteUserFont(null)}>
-                  {isKa ? 'გაუქმება' : 'Cancel'}
-                </Button>
-                <Button variant="danger" size="sm" onClick={() => void confirmDelete()}>
-                  {isKa ? 'გლობალური წაშლა' : 'Delete Globally'}
-                </Button>
-              </div>
-            }
-          >
-            {confirmDeleteUserFont && (
-              <div className="space-y-2.5 text-xs leading-relaxed text-[var(--qg-text-secondary)]">
-                {confirmDeleteUserFont.count > 0 ? (
-                  <>
-                    <p className="text-amber-300">
-                      {isKa
-                        ? `ეს გლობალური ფონტი გამოიყენება ${confirmDeleteUserFont.count} თამაშის ფონტზე — წაშლა გაასუფთავებს ყველა მინიჭებას ყველა ჩამოთვლილ პროექტში:`
-                        : `This global font is currently assigned to ${confirmDeleteUserFont.count} game font(s) across projects. Deleting it will clear assignments across all affected projects:`}
-                    </p>
-                    {confirmDeleteUserFont.projects.length > 0 && (
-                      <ul className="space-y-1 rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--qg-text)]">
-                        {confirmDeleteUserFont.projects.map((pr) => (
-                          <li key={pr.projectId} className="flex items-center justify-between gap-2">
-                            <span className="truncate">{pr.projectName}</span>
-                            <span className="text-[var(--qg-text-muted)] tabular-nums">
-                              {pr.count} {isKa ? 'ფონტი' : 'font(s)'}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </>
-                ) : (
-                  <p>
-                    {isKa
-                      ? 'ფონტი ამჟამად არცერთ პროექტში არ არის მინიჭებული. წაიშლება მხოლოდ გლობალური ბიბლიოთეკის ასლი; ორიგინალი ფაილი დისკზე უცვლელი რჩება.'
-                      : 'No project currently assigns this font. Only QartuGame’s managed global copy will be removed; your original file on disk is untouched.'}
-                  </p>
-                )}
-              </div>
-            )}
-          </ModalShell>
-
-          {/* User Font Cards */}
-          <div className="max-h-[600px] flex-1 divide-y divide-[var(--qg-border)]/70 overflow-y-auto">
-            {filteredUserFonts.length === 0 ? (
-              <div className="p-5">
-                <EmptyState
-                  icon={<Upload className="h-5 w-5" />}
-                  title={userFonts.length === 0 ? (isKa ? 'ბიბლიოთეკა ცარიელია' : 'My Fonts library is empty') : isKa ? 'ფონტები ვერ მოიძებნა' : 'No matching fonts'}
-                  description={
-                    userFonts.length === 0
-                      ? isKa
-                        ? 'ჩააგდეთ .ttf ან .otf ქართული ფონტები Explorer-იდან აქ (მაგ. Noto Sans Georgian, BPG Arial) ან დააჭირეთ Browse Fonts.'
-                        : 'Drag & drop .ttf or .otf fonts from Explorer here (or click Browse Fonts). Originals are never modified.'
-                      : isKa
-                        ? 'ამ ფილტრით ფონტები ვერ მოიძებნა.'
-                        : 'No fonts match your filter.'
-                  }
-                  className="py-10"
-                />
-              </div>
-            ) : (
-              filteredUserFonts.map((uf) => {
-                const isSelected = selectedUserFont?.id === uf.id;
-                const isAssignedToActive = selectedGameFont?.replacementFontId === uf.id;
-                const familyCss = loadedFamilyMap[uf.id] ?? `"QartuUserFont_${uf.id}", sans-serif`;
-                const usageInfo = globalFontUsage?.[uf.id];
-                const localUsage = effectiveFonts.filter((f) => f.replacementFontId === uf.id).length;
-                const usedProjectsCount = usageInfo?.projects.length ?? (localUsage > 0 ? 1 : 0);
-                const usedAssignmentsCount = usageInfo?.totalAssignments ?? localUsage;
-
-                return (
-                  <div
-                    key={uf.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('text/x-qartu-userfont', uf.id);
-                      e.dataTransfer.effectAllowed = 'copy';
-                      setSelectedUserFontId(uf.id);
-                    }}
-                    onClick={() => setSelectedUserFontId(uf.id)}
-                    className={`cursor-pointer px-4 py-3.5 transition-colors ${
-                      isSelected ? 'bg-[var(--qg-surface)]' : 'hover:bg-[var(--qg-canvas)]/60'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-start gap-2">
-                        <GripVertical
-                          className="mt-0.5 h-4 w-4 shrink-0 cursor-grab text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
-                          aria-label="Drag to assign"
-                        />
-                        <div className="min-w-0 flex-1">
-                          {renamingId === uf.id ? (
-                            <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                              <input
-                                type="text"
-                                value={renameDraft}
-                                onChange={(e) => setRenameDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' && renameDraft.trim()) {
-                                    void onRenameUserFont(uf.id, renameDraft.trim());
-                                    setRenamingId(null);
-                                  } else if (e.key === 'Escape') {
-                                    setRenamingId(null);
-                                  }
-                                }}
-                                autoFocus
-                                className="flex-1 rounded border border-[var(--qg-accent)] bg-[var(--qg-canvas)] px-2 py-0.5 text-xs text-white focus:outline-none"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (renameDraft.trim()) void onRenameUserFont(uf.id, renameDraft.trim());
-                                  setRenamingId(null);
-                                }}
-                                className="rounded p-1 text-emerald-400 hover:bg-[var(--qg-canvas)]"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-white">{uf.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setRenamingId(uf.id);
-                                    setRenameDraft(uf.name);
-                                  }}
-                                  title={isKa ? 'გადარქმევა' : 'Rename'}
-                                  className="rounded p-0.5 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
-                              </div>
-                            )}
-
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--qg-text-muted)] tabular-nums">
-                            <span className="font-mono uppercase">{uf.format}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{(uf.sizeBytes / 1024).toFixed(1)} KB</span>
-                            <span aria-hidden="true">·</span>
-                            <span className={uf.inspection?.mkhedruliComplete ? 'text-emerald-400' : 'text-amber-400'}>
-                              {uf.inspection?.overallGeorgianPct ?? 0}% KA
-                            </span>
-                            {uf.inspection && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  {isKa ? 'მთავრული' : 'Mtavruli'}:{' '}
-                                  {uf.inspection.mtavruliComplete ? '100%' : 'Partial'}
-                                </span>
-                              </>
-                            )}
-                            {usedAssignmentsCount > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-[var(--qg-accent-soft)]">
-                                  {isKa
-                                    ? `გამოიყენება: ${usedProjectsCount} პროექტი (${usedAssignmentsCount})`
-                                    : `Used in ${usedProjectsCount} project(s) (${usedAssignmentsCount})`}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          disabled={!selectedGameFont || !isFontReplaceable(selectedGameFont)}
-                          onClick={() => {
-                            if (selectedGameFont) stageSingleAssignment(selectedGameFont.id, uf.id);
-                          }}
-                          className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-35 ${
-                            isAssignedToActive
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-[var(--qg-canvas)] text-[var(--qg-text-secondary)] hover:bg-[var(--qg-accent)] hover:text-[var(--qg-accent-contrast)]'
-                          }`}
-                        >
-                          {isAssignedToActive
-                            ? isKa ? 'მინიჭებულია' : 'Assigned'
-                            : isKa ? 'მინიჭება' : 'Assign'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRequestDeleteUserFont(uf)}
-                          title={isKa ? 'წაშლა' : 'Remove from library'}
-                          className="rounded p-1.5 text-[var(--qg-text-muted)] hover:bg-[var(--qg-canvas)] hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Live Font Preview Line */}
-                    <div
-                      className="mt-2 truncate rounded bg-[var(--qg-canvas)]/70 px-2.5 py-1.5 text-sm text-white"
-                      style={{ fontFamily: familyCss }}
-                    >
-                      ქართული ტექსტი · ᲐᲑᲒ · 0123456789
-                    </div>
-
-                    {/* Compact License Button & Collapsible Details */}
-                    <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-[var(--qg-text-muted)]">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const opening = expandedLicenseId !== uf.id;
-                            setExpandedLicenseId(opening ? uf.id : null);
-                            if (!opening && editingLicenseId === uf.id) {
-                              setEditingLicenseId(null);
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                            expandedLicenseId === uf.id
-                              ? 'border-[var(--qg-accent)] bg-[var(--qg-accent)]/15 text-[var(--qg-text)]'
-                              : !uf.redistributable
-                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400'
-                                : 'border-[var(--qg-border)] bg-[var(--qg-canvas)] text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)]'
-                          }`}
-                        >
-                          {!uf.redistributable ? (
-                            <AlertTriangle className="h-2.5 w-2.5 text-amber-300" />
-                          ) : (
-                            <Info className="h-2.5 w-2.5" />
-                          )}
-                          <span>{isKa ? 'ლიცენზია' : 'License'}</span>
-                        </button>
-                        {!uf.redistributable && (
-                          <span className="text-amber-300/90">
-                            {isKa ? 'შეზღუდული გავრცელება' : 'Restricted'}
-                          </span>
-                        )}
-                      </div>
-                      {onUpdateUserFontLicense && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setExpandedLicenseId(uf.id);
-                            if (editingLicenseId === uf.id) {
-                              setEditingLicenseId(null);
-                            } else {
-                              setEditingLicenseId(uf.id);
-                              setLicenseDraft(uf.license);
-                              setRedistDraft(uf.redistributable);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 text-[var(--qg-text-muted)] hover:text-[var(--qg-text)]"
-                        >
-                          <Edit3 className="h-2.5 w-2.5" />
-                          <span>{isKa ? 'რედაქტირება' : 'Edit'}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {expandedLicenseId === uf.id && (
-                      <div
-                        className="mt-2 space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2.5 text-[11px]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-[var(--qg-text-secondary)]">
-                          {!uf.redistributable && '⚠ '}
-                          {uf.license}
-                        </div>
-
-                        {editingLicenseId === uf.id && onUpdateUserFontLicense && (
-                          <div className="space-y-2 border-t border-[var(--qg-border)] pt-2">
-                            <input
-                              type="text"
-                              value={licenseDraft}
-                              onChange={(e) => setLicenseDraft(e.target.value)}
-                              placeholder="e.g. SIL OFL 1.1"
-                              className="w-full rounded border border-[var(--qg-border)] bg-[var(--qg-rail)] px-2 py-1 text-[var(--qg-text)]"
-                            />
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-1.5 text-[var(--qg-text-secondary)]">
-                                <input
-                                  type="checkbox"
-                                  checked={redistDraft}
-                                  onChange={(e) => setRedistDraft(e.target.checked)}
-                                  className="accent-[var(--qg-accent)]"
-                                />
-                                <span>{isKa ? 'გავრცელება ნებადართულია' : 'Redistributable in patch'}</span>
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void onUpdateUserFontLicense(uf.id, licenseDraft.trim() || uf.license, redistDraft);
-                                  setEditingLicenseId(null);
-                                }}
-                                className="rounded bg-[var(--qg-accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--qg-accent-contrast)]"
-                              >
-                                {isKa ? 'შენახვა' : 'Save'}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="border-t border-[var(--qg-border)] bg-[var(--qg-canvas)]/70 px-4 py-2 text-[10px] text-[var(--qg-text-muted)]">
-            <Info className="mr-1 inline h-3 w-3 text-[var(--qg-text-muted)]" />
+        {(fontPipelineReport.unreplacedFontNames?.length ?? 0) > 0 && (
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
             {isKa
-              ? 'მხოლოდ .ttf / .otf ფაილები იტვირთება Unreal ბილდებში. .woff/.woff2 და ონლაინ ვებ-ფონტები პაჩში არ ჩაშენდება.'
-              : 'Only genuine .ttf / .otf binaries in My Fonts are packaged into Unreal Engine builds (.woff/.woff2 rejected).'}
+              ? `ყურადღება: ${fontPipelineReport.unreplacedFontNames?.length} ფონტი კვლავ ორიგინალი რჩება (${fontPipelineReport.unreplacedFontNames?.slice(0, 5).join(', ')}) — მეორეულ ეკრანებზე (Settings/HUD) შესაძლოა გამოჩნდეს კითხვის ნიშნები (◆?), თუ მათ ქართული გლიფები არ აქვთ.`
+              : `Warning: ${fontPipelineReport.unreplacedFontNames?.length} game font(s) still use original assets (${fontPipelineReport.unreplacedFontNames?.slice(0, 5).join(', ')}) — secondary UI screens (e.g. Settings/HUD) may render ◆? or boxes until replaced.`}
           </div>
-        </section>
-      </div>
+        )}
+      </Panel>
 
       {/* Bottom Action Bar: Save/Discard + Clear All Assignments */}
       <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-rail)]/95 px-5 py-3 shadow-[var(--qg-shadow-elevated)] backdrop-blur-sm">

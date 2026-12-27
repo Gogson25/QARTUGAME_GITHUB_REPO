@@ -4,6 +4,7 @@ import {
   Archive,
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
   Database,
   FolderKanban,
   FolderPlus,
@@ -17,10 +18,10 @@ import {
   Mic,
   PackageCheck,
   Palette,
-  PanelLeftClose,
   PanelLeftOpen,
   Play,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -89,6 +90,8 @@ import { CircularProgress } from './components/CircularProgress';
 import { ImportWizardModal, type ImportCompletePayload } from './components/ImportWizardModal';
 import { TestBuildModal } from './components/TestBuildModal';
 import { WorkflowGuideBar } from './components/WorkflowGuideBar';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { AmbientBackground } from './components/AmbientBackground';
 import { DashboardView } from './views/DashboardView';
 import { SetupCenterView } from './views/SetupCenterView';
 import { GamesLibraryView } from './views/GamesLibraryView';
@@ -246,6 +249,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('ai');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const setSection = (next: NavSection) => {
     if (next === 'archives') {
@@ -307,6 +311,7 @@ export default function App() {
   const [testBuildOpen, setTestBuildOpen] = useState(false);
   const [checklist, setChecklist] = useState<InGameChecklistItem[]>(INITIAL_CHECKLIST);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [previewTheme, setPreviewTheme] = useState<AppSettings['theme'] | null>(null);
   const [tools, setTools] = useState<ToolRegistryEntry[]>(INITIAL_TOOL_REGISTRY);
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
   const [logs, setLogs] = useState<DiagnosticLogEntry[]>([]);
@@ -2188,6 +2193,18 @@ export default function App() {
     applyThemeToDocument(settings.theme);
   }, [settings.theme]);
 
+  // Global Ctrl+K / Cmd+K quick navigation palette shortcut
+  useEffect(() => {
+    const onGlobalKey = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
   const computedGlobalFontUsage = useMemo(() => {
     if (isDesktop) return desktopGlobalFontUsage;
     const projectNames = new Map(projects.map((p) => [p.id, p.name || p.id]));
@@ -2247,15 +2264,18 @@ export default function App() {
   };
 
   return (
-    <div className="qg-ambient-bg flex h-screen w-full overflow-hidden text-[var(--qg-text)]">
-      {/* Permanent Left Navigation Sidebar */}
+    <div className="qg-ambient-bg relative flex h-screen w-full overflow-hidden text-[var(--qg-text)]">
+      {/* Unified Ambient Background Layer (zero pointer events, pauses when hidden) */}
+      <AmbientBackground theme={previewTheme ?? settings.theme} />
+
+      {/* Compact Atmospheric Left Navigation Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden border-r border-[var(--qg-border)] bg-[var(--qg-rail)] transition-[width,transform] duration-200 ease-out lg:static lg:translate-x-0 ${
-          sidebarCollapsed ? 'lg:w-[64px] w-[248px]' : 'w-[248px]'
+        className={`qg-rail-surface fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden border-r border-[var(--qg-border)] transition-[width,transform] duration-200 ease-out lg:static lg:z-10 lg:translate-x-0 ${
+          sidebarCollapsed ? 'lg:w-[60px] w-[238px]' : 'w-[238px]'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        {/* Brand + Active Project Context Switcher */}
-        <div className="shrink-0 border-b border-[var(--qg-border)] px-3 py-3 space-y-2.5">
+        {/* Brand Row + Collapse Toggle */}
+        <div className="shrink-0 px-3 pb-2.5 pt-3">
           <div
             className={`flex items-center ${
               sidebarCollapsed ? 'justify-between lg:justify-center' : 'justify-between'
@@ -2264,147 +2284,292 @@ export default function App() {
             <button
               onClick={() => setSection('dashboard')}
               title="QartuGame"
-              className="flex items-center gap-2.5 text-left"
+              className="flex min-w-0 items-center gap-2.5 text-left"
             >
-              <QartuLogo size={28} />
-              <div className={sidebarCollapsed ? 'lg:hidden' : ''}>
-                <div className="font-[var(--font-display)] text-sm font-bold tracking-tight text-[var(--qg-text)] leading-none">
+              <QartuLogo size={26} />
+              <div className={sidebarCollapsed ? 'lg:hidden' : 'min-w-0'}>
+                <div className="font-[var(--font-display)] text-[13px] font-bold tracking-tight text-[var(--qg-text)] leading-none">
                   QartuGame
                 </div>
-                <div className="mt-1 text-[10px] text-[var(--qg-text-muted)] leading-none">
-                  {lang === 'ka' ? 'ლოკალიზაციის სტუდია' : 'Localization Workstation'}
+                <div className="mt-1 font-mono text-[10px] text-[var(--qg-text-muted)] leading-none">
+                  v{updaterState.currentVersion}
                 </div>
               </div>
             </button>
             <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={
+                sidebarCollapsed
+                  ? lang === 'ka'
+                    ? 'გაშლა'
+                    : 'Expand sidebar'
+                  : lang === 'ka'
+                    ? 'ჩაკეცვა'
+                    : 'Collapse sidebar'
+              }
+              className={`hidden h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-muted)] transition-colors hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text)] lg:inline-flex ${
+                sidebarCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
               onClick={() => setSidebarOpen(false)}
-              className="rounded-lg p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
+              className="rounded-md p-1 text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
               aria-label="Close navigation"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
+        </div>
 
-          {!sidebarCollapsed && activeProject && (
-            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] p-2">
-              <div className="flex items-center gap-2">
-                <div className="h-7 w-7 shrink-0 overflow-hidden rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)]">
+        {/* Navigation Groups */}
+        <nav className="flex-1 space-y-3 overflow-y-auto px-2.5 pb-3 pt-1">
+          {/* MAIN Group */}
+          <div className="space-y-0.5">
+            {NAV_GROUPS[0].items.map(({ id, icon: Icon }) => {
+              const active = isNavItemActive(id);
+              const label = id === 'add_game' ? t('addGame', lang) : NAV_LABELS[id][lang];
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    if (id === 'add_game') setWizardOpen(true);
+                    else setSection(id);
+                    setSidebarOpen(false);
+                  }}
+                  title={label}
+                  className={`group flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                  } ${
+                    active
+                      ? 'qg-nav-active'
+                      : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 transition-colors ${
+                      active
+                        ? 'text-[var(--qg-accent-soft)]'
+                        : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
+                    }`}
+                  />
+                  <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* WORKSPACE Group with Anchored Active Project Artwork Card */}
+          <div className="space-y-1.5 pt-1">
+            <div
+              className={`px-2 text-[10px] font-semibold tracking-wider text-[var(--qg-text-muted)] ${
+                sidebarCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              {NAV_GROUPS[1].label[lang].toUpperCase()}
+            </div>
+
+            {activeProject && !sidebarCollapsed ? (
+              <div className="overflow-hidden rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)]">
+                {/* Artwork Banner Scrim Header */}
+                <div className="relative h-24 w-full overflow-hidden bg-[var(--qg-canvas)]">
                   <CoverImage
                     src={activeProject.coverUrl}
                     alt={activeProject.name}
                     title={activeProject.name}
                     className="h-full w-full"
                   />
-                </div>
-                <div className="min-w-0 flex-1">
-                  {projectsWithStats.length > 1 ? (
-                    <select
-                      value={activeProject.id}
-                      onChange={(e) => handleSelectProject(e.target.value)}
-                      aria-label={lang === 'ka' ? 'პროექტის არჩევა' : 'Select project'}
-                      className="w-full truncate bg-transparent text-xs font-semibold text-[var(--qg-text)] focus:outline-none"
-                    >
-                      {projectsWithStats.map((p) => (
-                        <option key={p.id} value={p.id} className="bg-[var(--qg-surface)] text-[var(--qg-text)]">
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#16181B] via-[#16181B]/65 to-black/25" />
+
+                  <div className="absolute inset-x-2.5 top-2 flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => setSection('overview')}
-                      className="block w-full truncate text-left text-xs font-semibold text-[var(--qg-text)] hover:text-[var(--qg-accent-soft)]"
+                      onClick={() => setSection('games')}
+                      title={lang === 'ka' ? 'ყველა თამაში' : 'All games'}
+                      className="flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-black/55 text-[#E8EAE9] backdrop-blur-sm transition-colors hover:bg-black/80"
                     >
-                      {activeProject.name}
+                      <ChevronLeft className="h-3.5 w-3.5" />
                     </button>
-                  )}
-                  <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
-                    <span>{activeProject.engine}</span>
-                    <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
+                    <span className="rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#E8EAE9] backdrop-blur-sm">
+                      {activeProject.targetLanguage.toUpperCase()}
+                    </span>
+                  </div>
+
+                  <div className="absolute inset-x-2.5 bottom-2 min-w-0">
+                    {projectsWithStats.length > 1 ? (
+                      <select
+                        value={activeProject.id}
+                        onChange={(e) => handleSelectProject(e.target.value)}
+                        aria-label={lang === 'ka' ? 'პროექტის არჩევა' : 'Select project'}
+                        className="w-full truncate bg-transparent text-[13px] font-semibold text-[#E8EAE9] focus:outline-none"
+                      >
+                        {projectsWithStats.map((p) => (
+                          <option key={p.id} value={p.id} className="bg-[var(--qg-surface)] text-[var(--qg-text)]">
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSection('overview')}
+                        className="block w-full truncate text-left text-[13px] font-semibold text-[#E8EAE9] hover:text-[var(--qg-accent-soft)]"
+                      >
+                        {activeProject.name}
+                      </button>
+                    )}
+                    <div className="mt-1 flex items-center justify-between font-mono text-[10px] tabular-nums text-[#9A9FA0]">
+                      <span>{activeProject.engine}</span>
+                      <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--qg-canvas)]">
-                <div
-                  className="h-full rounded-full transition-all duration-300"
-                  style={{ width: `${activePct}%`, backgroundColor: 'var(--qg-accent)' }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
 
-        {/* Navigation Groups */}
-        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.id} className="space-y-0.5">
-              <div
-                className={`px-2.5 pb-1 text-[10px] font-semibold tracking-wider text-[var(--qg-text-muted)] ${
-                  sidebarCollapsed ? 'lg:hidden' : ''
-                }`}
-              >
-                {group.label[lang]}
-              </div>
-              {group.items.map(({ id, icon: Icon }) => {
-                const active = isNavItemActive(id);
-                const label = id === 'add_game' ? t('addGame', lang) : NAV_LABELS[id][lang];
-                const badgeCount =
-                  id === 'tm'
-                    ? tmEntries.length
-                    : id === 'glossary'
-                      ? activeGlossary.length
-                      : id === 'review' && activeProject
-                        ? activeProject.stats.errorStrings
-                        : null;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      if (id === 'add_game') {
-                        setWizardOpen(true);
-                      } else {
-                        setSection(id);
-                      }
-                      setSidebarOpen(false);
-                    }}
-                    title={label}
-                    className={`group flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
-                      sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
-                    } ${
-                      active
-                        ? 'qg-nav-active'
-                        : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
-                    }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 shrink-0 transition-colors ${
-                        active
-                          ? 'text-[var(--qg-accent-soft)]'
-                          : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
-                      }`}
-                    />
-                    <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{label}</span>
-                    {badgeCount !== null && badgeCount > 0 && (
-                      <span
-                        className={`ml-auto font-mono text-[10px] tabular-nums ${
-                          id === 'review' ? 'text-[var(--qg-error)]' : 'text-[var(--qg-text-muted)]'
-                        } ${sidebarCollapsed ? 'lg:hidden' : ''}`}
+                {/* Nested Workspace Navigation with Live Counts */}
+                <div className="space-y-0.5 p-1.5">
+                  {NAV_GROUPS[1].items.map(({ id, icon: Icon }) => {
+                    const active = isNavItemActive(id);
+                    const label = NAV_LABELS[id as NavSection][lang];
+                    const badgeCount =
+                      id === 'translation'
+                        ? activeProject.stats.totalStrings
+                        : id === 'fonts'
+                          ? activeProject.stats.totalFonts
+                          : id === 'audio'
+                            ? activeProject.stats.totalAudio
+                            : id === 'tm'
+                              ? tmEntries.length
+                              : id === 'glossary'
+                                ? activeGlossary.length
+                                : id === 'review'
+                                  ? activeProject.stats.errorStrings
+                                  : null;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setSection(id as NavSection);
+                          setSidebarOpen(false);
+                        }}
+                        className={`group flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'qg-nav-active'
+                            : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                        }`}
                       >
-                        {badgeCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            active
+                              ? 'text-[var(--qg-accent-soft)]'
+                              : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
+                          }`}
+                        />
+                        <span className="truncate">{label}</span>
+                        {badgeCount !== null && badgeCount > 0 && (
+                          <span
+                            className={`ml-auto font-mono text-[10px] tabular-nums ${
+                              id === 'review'
+                                ? 'text-[var(--qg-error)]'
+                                : active
+                                  ? 'text-[var(--qg-accent-soft)]'
+                                  : 'text-[var(--qg-text-muted)]'
+                            }`}
+                          >
+                            {badgeCount.toLocaleString()}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {NAV_GROUPS[1].items.map(({ id, icon: Icon }) => {
+                  const active = isNavItemActive(id);
+                  const label = NAV_LABELS[id as NavSection][lang];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setSection(id as NavSection);
+                        setSidebarOpen(false);
+                      }}
+                      title={label}
+                      className={`group flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                        sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                      } ${
+                        active
+                          ? 'qg-nav-active'
+                          : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                      }`}
+                    >
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          active
+                            ? 'text-[var(--qg-accent-soft)]'
+                            : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
+                        }`}
+                      />
+                      <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* SYSTEM Group (visible compactly in sidebar) */}
+          <div className="space-y-0.5 border-t border-[var(--qg-border)] pt-2.5">
+            <div
+              className={`px-2 pb-1 text-[10px] font-semibold tracking-wider text-[var(--qg-text-muted)] ${
+                sidebarCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              {NAV_GROUPS[2].label[lang].toUpperCase()}
             </div>
-          ))}
+            {NAV_GROUPS[2].items.map(({ id, icon: Icon }) => {
+              const active = isNavItemActive(id);
+              const label = NAV_LABELS[id as NavSection][lang];
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setSection(id as NavSection);
+                    setSidebarOpen(false);
+                  }}
+                  title={label}
+                  className={`group flex h-7.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                  } ${
+                    active
+                      ? 'qg-nav-active'
+                      : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                  }`}
+                >
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      active
+                        ? 'text-[var(--qg-accent-soft)]'
+                        : 'text-[var(--qg-text-muted)] group-hover:text-[var(--qg-text)]'
+                    }`}
+                  />
+                  <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
-        {/* Bottom System & Quick Utilities */}
-        <div className="mt-auto shrink-0 border-t border-[var(--qg-border)] bg-[var(--qg-rail)] p-2.5 space-y-1">
-          <div className={`flex items-center gap-1 ${sidebarCollapsed ? 'lg:flex-col' : ''}`}>
+        {/* Bottom Utility Dock */}
+        <div className="mt-auto shrink-0 border-t border-[var(--qg-border)] bg-[var(--qg-rail)] p-2 space-y-1.5">
+          <div className={`grid gap-1 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 ${sidebarCollapsed ? 'lg:grid-cols-1 grid-cols-4' : 'grid-cols-4'}`}>
             <button
               type="button"
               onClick={() => {
@@ -2413,18 +2578,28 @@ export default function App() {
                 setSidebarOpen(false);
               }}
               title={lang === 'ka' ? 'თემების სტუდია' : 'Theme Studio'}
-              className={`flex h-7 flex-1 items-center gap-2 rounded-lg px-2 text-[11px] font-medium transition-colors ${
-                sidebarCollapsed ? 'lg:w-full lg:justify-center lg:px-0' : ''
-              } ${
+              className={`flex h-7 items-center justify-center rounded-md transition-colors ${
                 section === 'settings' && settingsTab === 'theme'
-                  ? 'qg-nav-active'
-                  : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+                  ? 'bg-[var(--qg-accent)]/15 text-[var(--qg-accent-soft)]'
+                  : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
               }`}
             >
-              <Palette className="h-3.5 w-3.5 shrink-0 text-[var(--qg-accent-soft)]" />
-              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>
-                {lang === 'ka' ? 'თემები' : 'Themes'}
-              </span>
+              <Palette className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSection('diagnostics');
+                setSidebarOpen(false);
+              }}
+              title={NAV_LABELS.diagnostics[lang]}
+              className={`flex h-7 items-center justify-center rounded-md transition-colors ${
+                section === 'diagnostics'
+                  ? 'bg-[var(--qg-accent)]/15 text-[var(--qg-accent-soft)]'
+                  : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
+              }`}
+            >
+              <Stethoscope className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -2433,47 +2608,40 @@ export default function App() {
                 setSidebarOpen(false);
               }}
               title={NAV_LABELS.about[lang]}
-              className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)] ${
-                sidebarCollapsed ? 'lg:hidden' : ''
+              className={`flex h-7 items-center justify-center rounded-md transition-colors ${
+                section === 'settings' && settingsTab === 'about'
+                  ? 'bg-[var(--qg-accent)]/15 text-[var(--qg-accent-soft)]'
+                  : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]'
               }`}
             >
-              <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>{NAV_LABELS.help[lang]}</span>
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettings((s) => ({ ...s, interfaceLang: s.interfaceLang === 'ka' ? 'en' : 'ka' }))}
+              title={lang === 'ka' ? 'ენის შეცვლა' : 'Switch Language'}
+              className="flex h-7 items-center justify-center rounded-md font-mono text-[10px] font-semibold text-[var(--qg-text-secondary)] transition-colors hover:bg-[var(--qg-elevated)] hover:text-[var(--qg-text)]"
+            >
+              {lang === 'ka' ? 'KA' : 'EN'}
             </button>
           </div>
 
           <div
-            className={`flex items-center justify-between gap-2 px-1.5 pt-1 text-[10px] text-[var(--qg-text-muted)] ${
-              sidebarCollapsed ? 'lg:flex-col lg:px-0' : ''
+            className={`flex items-center justify-between gap-2 px-1 text-[10px] text-[var(--qg-text-muted)] ${
+              sidebarCollapsed ? 'lg:justify-center' : ''
             }`}
           >
             <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>QartuGame · Gogson25</span>
-            <div className="flex shrink-0 items-center gap-1">
+            {sidebarCollapsed && (
               <button
                 type="button"
-                onClick={() => setSettings((s) => ({ ...s, interfaceLang: s.interfaceLang === 'ka' ? 'en' : 'ka' }))}
-                title={lang === 'ka' ? 'ენის შეცვლა' : 'Switch Language'}
-                className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--qg-text)] transition-colors hover:border-[var(--qg-accent)]"
+                onClick={() => setSidebarCollapsed(false)}
+                title={lang === 'ka' ? 'გაშლა' : 'Expand sidebar'}
+                className="hidden h-7 w-7 items-center justify-center rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-secondary)] hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)] lg:inline-flex"
               >
-                {lang === 'ka' ? 'KA' : 'EN'}
+                <PanelLeftOpen className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed((c) => !c)}
-                title={
-                  sidebarCollapsed
-                    ? lang === 'ka'
-                      ? 'გაშლა'
-                      : 'Expand sidebar'
-                    : lang === 'ka'
-                      ? 'ჩაკეცვა'
-                      : 'Collapse sidebar'
-                }
-                className="hidden rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] p-1 text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)] hover:text-[var(--qg-text)] lg:inline-flex"
-              >
-                {sidebarCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
-              </button>
-            </div>
+            )}
           </div>
         </div>
       </aside>
@@ -2483,41 +2651,57 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Clean 3-Zone Top Workstation Header */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-5">
-          <div className="flex min-w-0 items-center gap-3">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Sleek Top Navigation Bar with Real Ctrl+K Command Palette */}
+        <header className="qg-rail-surface relative z-20 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--qg-border)] px-4">
+          <div className="flex min-w-0 shrink-0 max-w-[240px] items-center gap-2.5">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="rounded-lg p-1.5 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
+              className="rounded-md p-1.5 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
               aria-label="Open navigation"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--qg-text-muted)]">
-              <span className="hidden sm:inline whitespace-nowrap">QartuGame</span>
-              {activeProject && (
-                <>
-                  <span className="hidden sm:inline" aria-hidden="true">
-                    /
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSection('overview')}
-                    className="max-w-[200px] truncate text-[var(--qg-text-secondary)] hover:text-[var(--qg-text)]"
-                  >
-                    {activeProject.name}
-                  </button>
-                </>
-              )}
-              <span aria-hidden="true">/</span>
-              <span className="truncate font-semibold text-[var(--qg-text)]">
-                {NAV_LABELS[effectiveNavSection]?.[lang] ?? NAV_LABELS[section][lang]}
-              </span>
-            </div>
+            <span className="truncate text-[13px] font-semibold text-[var(--qg-text)] whitespace-nowrap">
+              {NAV_LABELS[effectiveNavSection]?.[lang] ?? NAV_LABELS[section][lang]}
+            </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          {/* Real Interactive Search / Quick Command Palette Trigger */}
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title={
+              lang === 'ka'
+                ? 'მოძებნე თამაში, სექცია ან ხელსაწყო… (Ctrl+K)'
+                : 'Search games, projects, tools… (Ctrl+K)'
+            }
+            className="hidden h-7 min-w-[130px] flex-1 max-w-[250px] items-center justify-between gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11.5px] text-[var(--qg-text-muted)] transition-colors hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text-secondary)] sm:flex lg:max-w-[270px] xl:max-w-[310px]"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Search className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {lang === 'ka'
+                  ? 'მოძებნე თამაში, სექცია ან ხელსაწყო…'
+                  : 'Search games, projects, tools…'}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-0.5">
+              <span className="qg-kbd h-4 px-1 text-[9.5px]">Ctrl</span>
+              <span className="qg-kbd h-4 px-1 text-[9.5px]">K</span>
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              aria-label="Quick search"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] text-[var(--qg-text-muted)] hover:text-[var(--qg-text)] sm:hidden"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+
             <button
               type="button"
               onClick={() => setSection('backups')}
@@ -2525,7 +2709,7 @@ export default function App() {
                 saveState.error ||
                 (lang === 'ka' ? 'ავტოშენახვის და აღდგენის სტატუსი' : 'Autosave & Recovery Status')
               }
-              className={`hidden h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors sm:inline-flex whitespace-nowrap ${
+              className={`hidden h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors md:inline-flex whitespace-nowrap ${
                 saveState.status === 'error'
                   ? 'border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 text-[var(--qg-error)]'
                   : saveState.status === 'saving'
@@ -2554,11 +2738,11 @@ export default function App() {
                     : saveState.status === 'recovery_available'
                       ? lang === 'ka'
                         ? 'აღდგენა მზადაა'
-                        : 'Recovery Ready'
+                        : 'Recovery'
                       : saveState.status === 'error'
                         ? lang === 'ka'
-                          ? 'შენახვის შეცდ.'
-                          : 'Save Failed'
+                          ? 'შეცდომა'
+                          : 'Error'
                         : lang === 'ka'
                           ? 'შენახულია'
                           : 'Saved'}
@@ -2571,108 +2755,113 @@ export default function App() {
                 setSettingsTab('ai');
                 setSectionRaw('settings');
               }}
-              className="hidden h-7 items-center gap-1.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/50 hover:text-[var(--qg-text)] xl:inline-flex whitespace-nowrap"
+              className="hidden h-7 items-center gap-1.5 rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2 text-[11px] text-[var(--qg-text-secondary)] transition-colors hover:border-[var(--qg-accent)]/45 hover:text-[var(--qg-text)] xl:inline-flex whitespace-nowrap"
               title={lang === 'ka' ? 'Gemini და AI მოდელების პარამეტრები' : 'AI Provider & Model Settings'}
             >
               <Sparkles className="h-3 w-3 text-[var(--qg-accent-soft)]" />
-              <span className="font-mono">{settings.geminiModelId}</span>
+              <span className="font-mono text-[10px]">{settings.geminiModelId}</span>
             </button>
+
 
             {activeProject && (
               <button
                 type="button"
                 onClick={() => setTestBuildOpen(true)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--qg-accent)]/40 bg-[var(--qg-accent)]/12 px-2.5 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/20 whitespace-nowrap shrink-0"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-2.5 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/20 whitespace-nowrap shrink-0"
               >
                 <Hammer className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">{t('createTestBuild', lang)}</span>
+                <span className="hidden lg:inline">{t('createTestBuild', lang)}</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setWizardOpen(true)}
-              className="qg-btn-primary h-7 shrink-0 whitespace-nowrap rounded-lg px-3 text-[11px]"
+              className="qg-btn-primary h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-[11px]"
             >
               {t('addGame', lang)}
             </button>
           </div>
         </header>
 
-        {/* Persistent Game Workspace Sub-Header */}
+        {/* Sleek Contextual Project Workspace Bar */}
         {showWorkspaceSubHeader && activeProject && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--qg-border)] bg-[var(--qg-surface)] px-5 py-2">
-            <div className="flex min-w-0 items-center gap-4">
-              <div className="flex items-center gap-2.5">
-                <CircularProgress value={activePct} size={30} strokeWidth={3} />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--qg-text)]">
-                    <span className="max-w-[180px] truncate">{activeProject.name}</span>
-                    <span className="font-mono text-[10px] font-normal text-[var(--qg-text-muted)]">
-                      {activeProject.engine} · {activeProject.sourceLanguage.toUpperCase()}→{activeProject.targetLanguage.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--qg-text-muted)]">
-                    <span>
-                      {activeProject.stats.translatedStrings}/{activeProject.stats.totalStrings}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className={activeProject.stats.errorStrings > 0 ? 'text-[var(--qg-error)]' : 'text-[var(--qg-success)]'}>
-                      {activeProject.stats.errorStrings} {lang === 'ka' ? 'შეცდ.' : 'err'}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {activeProject.stats.replacedFonts}/{activeProject.stats.totalFonts}{' '}
-                      {lang === 'ka' ? 'ფონტი' : 'fonts'}
-                    </span>
-                  </div>
-                </div>
+          <div className="qg-surface-translucent flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--qg-border)] px-4">
+            <div className="flex min-w-0 items-center gap-3 overflow-x-auto">
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="max-w-[190px] truncate text-[13px] font-semibold text-[var(--qg-text)]">
+                  {activeProject.name}
+                </span>
+                <span className="rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] whitespace-nowrap">
+                  {activeProject.targetLanguage === 'ka'
+                    ? lang === 'ka'
+                      ? 'ქართული'
+                      : 'Georgian'
+                    : activeProject.targetLanguage.toUpperCase()}
+                </span>
               </div>
 
-              <div className="hidden h-6 w-px bg-[var(--qg-border)] xl:block" />
-
-              <nav className="flex flex-wrap items-center gap-1">
+              <div className="flex items-center gap-0.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-0.5">
                 {(
                   [
-                    { id: 'overview', label: NAV_LABELS.overview[lang] },
-                    { id: 'translation', label: NAV_LABELS.translation[lang] },
-                    { id: 'glossary', label: NAV_LABELS.glossary[lang] },
-                    { id: 'fonts', label: NAV_LABELS.fonts[lang] },
-                    { id: 'audio', label: lang === 'ka' ? 'აუდიო' : 'Audio' },
-                    { id: 'archives', label: lang === 'ka' ? 'არქივები' : 'Archives' },
-                    { id: 'review', label: NAV_LABELS.review[lang] },
-                    { id: 'build', label: NAV_LABELS.build[lang] },
-                  ] as Array<{ id: NavSection; label: string }>
-                ).map((tab) => {
-                  const active = isNavItemActive(tab.id);
+                    { id: 'overview', icon: LayoutDashboard, label: NAV_LABELS.overview[lang], count: null },
+                    { id: 'translation', icon: Languages, label: NAV_LABELS.translation[lang], count: activeProject.stats.totalStrings },
+                    { id: 'audio', icon: Mic, label: lang === 'ka' ? 'აუდიო' : 'Audio', count: activeProject.stats.totalAudio },
+                    { id: 'fonts', icon: Type, label: NAV_LABELS.fonts[lang], count: activeProject.stats.totalFonts },
+                    { id: 'glossary', icon: BookOpen, label: NAV_LABELS.glossary[lang], count: activeGlossary.length },
+                    { id: 'archives', icon: Archive, label: lang === 'ka' ? 'არქივები' : 'Archives', count: null },
+                    { id: 'review', icon: ShieldCheck, label: NAV_LABELS.review[lang], count: activeProject.stats.errorStrings },
+                    { id: 'build', icon: PackageCheck, label: NAV_LABELS.build[lang], count: null },
+                  ] as Array<{ id: NavSection; icon: React.ComponentType<{ className?: string }>; label: string; count: number | null }>
+                ).map(({ id, icon: TabIcon, label, count }) => {
+                  const active = isNavItemActive(id);
                   return (
                     <button
-                      key={tab.id}
+                      key={id}
                       type="button"
-                      onClick={() => setSection(tab.id)}
-                      className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      onClick={() => setSection(id)}
+                      title={label}
+                      className={`inline-flex h-6.5 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         active
-                          ? 'bg-[var(--qg-elevated)] text-[var(--qg-accent-soft)]'
-                          : 'text-[var(--qg-text-secondary)] hover:bg-[var(--qg-elevated)]/60 hover:text-[var(--qg-text)]'
+                          ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)] shadow-[inset_0_0_0_1px_var(--qg-border-strong)]'
+                          : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-surface)] hover:text-[var(--qg-text)]'
                       }`}
                     >
-                      {tab.label}
+                      <TabIcon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-[var(--qg-accent-soft)]' : ''}`} />
+                      <span className={active ? 'inline' : 'hidden xl:inline'}>{label}</span>
+                      {active && count !== null && count > 0 && (
+                        <span
+                          className={`rounded px-1 py-0.2 font-mono text-[10px] tabular-nums ${
+                            id === 'review' && count > 0
+                              ? 'bg-[var(--qg-error)]/18 text-[var(--qg-error)]'
+                              : 'bg-[var(--qg-accent)]/15 text-[var(--qg-accent-soft)]'
+                          }`}
+                        >
+                          {count.toLocaleString()}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
-              </nav>
+              </div>
             </div>
 
-            {isDesktop && (
-              <button
-                type="button"
-                onClick={() => setTestBuildOpen(true)}
-                className="qg-btn-ghost hidden h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap md:inline-flex"
-              >
-                <Play className="h-3 w-3 text-[var(--qg-success)]" />
-                <span>{lang === 'ka' ? 'ტესტი / გაშვება' : 'Test & Launch'}</span>
-              </button>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              <div className="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--qg-text-muted)] md:flex">
+                <CircularProgress value={activePct} size={22} strokeWidth={2.5} />
+                <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
+              </div>
+              {isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => setTestBuildOpen(true)}
+                  className="qg-btn-ghost hidden h-6.5 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium whitespace-nowrap md:inline-flex"
+                >
+                  <Play className="h-3 w-3 text-[var(--qg-success)]" />
+                  <span>{lang === 'ka' ? 'გაშვება' : 'Test'}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -2992,6 +3181,7 @@ export default function App() {
                 </div>
               )}
               onUpdateSettings={updateSettings}
+              onPreviewThemeChange={setPreviewTheme}
               onNavigate={setSection}
               onClearBrowserData={handleClearBrowserData}
             />
@@ -3058,6 +3248,26 @@ export default function App() {
         onLater={() => void handleDeferUpdate()}
         onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}
         onOpenReleasePage={handleOpenReleasePage}
+      />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        lang={lang}
+        projects={projectsWithStats}
+        activeProjectId={activeProject?.id ?? ''}
+        onClose={() => setCommandPaletteOpen(false)}
+        onNavigate={setSection}
+        onOpenThemeStudio={() => {
+          setSettingsTab('theme');
+          setSectionRaw('settings');
+        }}
+        onSelectProject={handleSelectProject}
+        onOpenWizard={() => setWizardOpen(true)}
+        onOpenTestBuild={() => setTestBuildOpen(true)}
+        onRunDiagnostics={() => {
+          setSection('diagnostics');
+          void handleRunDiagnostics(false);
+        }}
       />
     </div>
   );
