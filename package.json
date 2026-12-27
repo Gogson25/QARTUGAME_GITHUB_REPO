@@ -2,7 +2,7 @@
   "name": "qartugame",
   "productName": "QartuGame",
   "private": true,
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Free, local-first Windows desktop game localization studio for translating Unreal Engine 4 & 5 games into Georgian.",
   "author": "Gogson25",
   "main": "dist-electron/electron/main.js",
