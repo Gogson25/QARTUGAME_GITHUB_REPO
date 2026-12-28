@@ -11,7 +11,7 @@ export const QARTUGAME_GITHUB_REPO = 'QartuGame-Releases';
 export const QARTUGAME_GITHUB_REPO_SLUG = `${QARTUGAME_GITHUB_OWNER}/${QARTUGAME_GITHUB_REPO}`;
 export const QARTUGAME_RELEASES_API_URL = `https://api.github.com/repos/${QARTUGAME_GITHUB_REPO_SLUG}/releases?per_page=100`;
 export const QARTUGAME_RELEASES_HTML_URL = `https://github.com/${QARTUGAME_GITHUB_REPO_SLUG}/releases`;
-export const QARTUGAME_FALLBACK_APP_VERSION = '1.0.10';
+export const QARTUGAME_FALLBACK_APP_VERSION = '1.0.11';
 
 export const QARTU_RELEASE_ASSETS = {
   SETUP_EXE: 'QartuGame-Setup.exe',
