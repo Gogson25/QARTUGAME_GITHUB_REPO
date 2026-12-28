@@ -600,9 +600,40 @@ export function computeFontCoveragePct(
 }
 
 export function determineProjectRootPrefix(project?: GameProject | null, fonts?: GameFontAsset[]): string {
+  const skipTop = new Set(['engine', 'content', 'localization', 'paks', 'game', 'plugins', 'binaries']);
+  const explicitRoot = project?.detectedProjectRoot?.trim();
+  if (explicitRoot && !skipTop.has(explicitRoot.toLowerCase())) {
+    return explicitRoot;
+  }
+
+  const fromPatchPath = inferUnrealRootFromModsPath(project?.patchInstallPath)?.projectSubfolder;
+  if (fromPatchPath && !skipTop.has(fromPatchPath.toLowerCase())) {
+    return fromPatchPath;
+  }
+
+  if (project?.lastExtractionResources) {
+    for (const r of project.lastExtractionResources) {
+      if (r.isEngineResource) continue;
+      const parts = (r.internalPath || '')
+        .replace(/\\/g, '/')
+        .replace(/^(?:\.\.\/)+/, '')
+        .replace(/^\/+/, '')
+        .split('/');
+      if (parts.length > 2 && (parts[1].toLowerCase() === 'content' || parts[1].toLowerCase() === 'plugins')) {
+        if (!skipTop.has(parts[0].toLowerCase())) {
+          return parts[0];
+        }
+      }
+    }
+  }
+
   if (fonts) {
     for (const f of fonts) {
-      const parts = (f.internalPath || '').replace(/\\/g, '/').replace(/^\/+/, '').split('/');
+      const parts = (f.internalPath || '')
+        .replace(/\\/g, '/')
+        .replace(/^(?:\.\.\/)+/, '')
+        .replace(/^\/+/, '')
+        .split('/');
       if (parts.length > 1) {
         const p0 = parts[0].toLowerCase();
         if (p0 !== 'engine' && p0 !== 'content' && p0 !== 'localization' && p0 !== 'paks') {
@@ -611,6 +642,7 @@ export function determineProjectRootPrefix(project?: GameProject | null, fonts?:
       }
     }
   }
+
   if (project?.name) {
     const safe = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
     if (safe && safe.toLowerCase() !== 'game' && safe.toLowerCase() !== 'content') {

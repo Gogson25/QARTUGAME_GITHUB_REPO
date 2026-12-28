@@ -150,6 +150,18 @@ export function validateArchiveEntryPath(baseDir: string, entryPath: string): st
   return assertPathInside(baseDir, path.join(baseDir, ...segments));
 }
 
+/**
+ * Strips leading Unreal Engine mount-point relative prefixes (e.g. ../../../Project/Content/...)
+ * while strictly validating that no remaining path traversal or unsafe drive segments exist.
+ */
+export function normalizeUnrealArchiveExtractPath(baseDir: string, entryPath: string): string {
+  const clean = entryPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const ueMountMatch = clean.match(/^(?:\.\.\/)+((?:Engine|[A-Za-z0-9_.-]+)\/(?:Content|Plugins)\/.+)$/i);
+  const candidateForSafetyCheck = ueMountMatch ? ueMountMatch[1] : clean;
+  validateArchiveEntryPath(baseDir, candidateForSafetyCheck);
+  return clean;
+}
+
 export function classifyArchiveEntryType(ext: string): ResourceType {
   switch (ext.toLowerCase()) {
     case '.locres':
@@ -860,11 +872,10 @@ export async function extractArchive(params: {
     return { ok: false, extractedCount: 0, outputDir: safeOutputDir, stdoutTail: '', stderrTail: '', error: err };
   }
 
-  // Validate every selected path against traversal before launching CLI
-  const safeSelected = (selectedPaths ?? []).map((entryPath) => {
-    validateArchiveEntryPath(safeOutputDir, entryPath);
-    return entryPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  });
+  // Validate every selected path against traversal before launching CLI (allowing UE ../../../ mount prefixes)
+  const safeSelected = (selectedPaths ?? []).map((entryPath) =>
+    normalizeUnrealArchiveExtractPath(safeOutputDir, entryPath),
+  );
 
   const isIoStore = ext === '.utoc' || ext === '.ucas';
   const toolId = isIoStore ? 'retoc' : 'repak';

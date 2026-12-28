@@ -234,15 +234,184 @@ internal static class Program
         });
     }
 
+    private static object? TryReadMemberObject(object target, string memberName)
+    {
+        var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase;
+        var type = target.GetType();
+        var prop = type.GetProperty(memberName, flags);
+        if (prop != null && prop.GetIndexParameters().Length == 0)
+        {
+            return prop.GetValue(target);
+        }
+        var field = type.GetField(memberName, flags);
+        if (field != null)
+        {
+            return field.GetValue(target);
+        }
+        return null;
+    }
+
     private static string? TryReadMemberString(object target, string memberName)
     {
-        var prop = target.GetType().GetProperty(memberName);
-        if (prop is null) return null;
-        object? val = prop.GetValue(target);
+        object? val = TryReadMemberObject(target, memberName);
         if (val is null) return null;
         if (val is string s) return s;
         if (val is FString fs) return fs.Value;
         return val.ToString();
+    }
+
+    private static string? TryExtractKismetStringExpr(object? expr)
+    {
+        if (expr is null) return null;
+        if (expr is string s) return s;
+        if (expr is FString fs) return fs.Value;
+        string typeName = expr.GetType().Name;
+        if (typeName.Contains("StringConst", StringComparison.OrdinalIgnoreCase))
+        {
+            object? raw = TryReadMemberObject(expr, "Value");
+            if (raw is string sv) return sv;
+            if (raw is FString fsv) return fsv.Value;
+            return raw?.ToString();
+        }
+        // Handle EX_NoObject / EX_Nothing / unexpected expressions gracefully
+        return null;
+    }
+
+    private static bool IsBlueprintPackagePath(string relPath)
+    {
+        string p = relPath.Replace('\\', '/').ToLowerInvariant();
+        while (p.StartsWith("../", StringComparison.Ordinal)) p = p[3..];
+        p = p.TrimStart('/');
+        string file = Path.GetFileNameWithoutExtension(p);
+        return p.Contains("/blueprints/")
+            || p.StartsWith("blueprints/")
+            || p.Contains("/bp/")
+            || p.StartsWith("bp/")
+            || p.Contains("/widgets/")
+            || p.Contains("/umg/")
+            || p.Contains("/hud/")
+            || p.Contains("/menus/")
+            || file.StartsWith("bp_")
+            || file.StartsWith("wbp_")
+            || file.StartsWith("w_");
+    }
+
+    private static bool IsScriptObjectOrCollectionType(Type t)
+    {
+        string ns = t.Namespace ?? string.Empty;
+        return ns.StartsWith("UAssetAPI.Kismet", StringComparison.Ordinal);
+    }
+
+    private static void WalkKismetNodeForTextConsts(
+        object? node,
+        string fileNs,
+        string funcPrefix,
+        string relPath,
+        string? expClass,
+        string? objName,
+        string? ueVer,
+        List<ExtractedEntryDto> results,
+        HashSet<string> dedupe,
+        HashSet<object> visited,
+        ref int textConstIndex,
+        ref int ftextFound,
+        ref int kismetTextFound,
+        int depth
+    )
+    {
+        if (node is null || depth > 48) return;
+        Type nodeType = node.GetType();
+        if (nodeType.IsPrimitive || node is string || node is decimal || nodeType.IsEnum) return;
+        if (!visited.Add(node)) return;
+
+        if (node is System.Collections.IEnumerable enumerable && nodeType != typeof(string))
+        {
+            foreach (object? item in enumerable)
+            {
+                WalkKismetNodeForTextConsts(item, fileNs, funcPrefix, relPath, expClass, objName, ueVer, results, dedupe, visited, ref textConstIndex, ref ftextFound, ref kismetTextFound, depth + 1);
+            }
+            return;
+        }
+
+        string typeName = nodeType.Name;
+        if (string.Equals(typeName, "EX_TextConst", StringComparison.Ordinal))
+        {
+            object? scriptText = TryReadMemberObject(node, "Value");
+            if (scriptText != null)
+            {
+                string literalType = TryReadMemberString(scriptText, "TextLiteralType") ?? "Unknown";
+                if (!string.Equals(literalType, "Empty", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(literalType, "StringTableEntry", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? rawNs = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LocalizedNamespace"));
+                    string? rawKey = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LocalizedKey"));
+                    string? locSrc = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LocalizedSource"));
+                    string? invSrc = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "InvariantLiteralString"));
+                    string? litSrc = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LiteralString"));
+
+                    string? text = !string.IsNullOrWhiteSpace(locSrc)
+                        ? locSrc
+                        : !string.IsNullOrWhiteSpace(invSrc)
+                            ? invSrc
+                            : litSrc;
+
+                    if (!string.IsNullOrWhiteSpace(text) && LooksLikeReadableSentence(text))
+                    {
+                        string effectiveNs = !string.IsNullOrWhiteSpace(rawNs) ? rawNs! : fileNs;
+                        string baseKey = $"{funcPrefix}.EX_TextConst[{textConstIndex}]";
+                        string effectiveKey = !string.IsNullOrWhiteSpace(rawKey)
+                            ? $"{baseKey}::{rawKey.Trim()}"
+                            : baseKey;
+                        textConstIndex++;
+                        ftextFound++;
+                        kismetTextFound++;
+                        AddIfValid(
+                            effectiveNs,
+                            effectiveKey,
+                            text,
+                            "NormalExport",
+                            relPath,
+                            results,
+                            dedupe,
+                            sourceKind: "ftext",
+                            historyType: $"ScriptText:{literalType}",
+                            exportClass: expClass,
+                            objectPath: objName,
+                            owningPackage: relPath,
+                            namespaceRaw: rawNs,
+                            cultureInvariant: string.Equals(literalType, "InvariantText", StringComparison.OrdinalIgnoreCase),
+                            ueVersion: ueVer
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        if (!IsScriptObjectOrCollectionType(nodeType)) return;
+
+        var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+        foreach (var field in nodeType.GetFields(flags))
+        {
+            if (field.FieldType.IsPrimitive || field.FieldType == typeof(string) || field.FieldType.IsEnum) continue;
+            object? val = null;
+            try { val = field.GetValue(node); } catch { }
+            if (val != null)
+            {
+                WalkKismetNodeForTextConsts(val, fileNs, funcPrefix, relPath, expClass, objName, ueVer, results, dedupe, visited, ref textConstIndex, ref ftextFound, ref kismetTextFound, depth + 1);
+            }
+        }
+        foreach (var prop in nodeType.GetProperties(flags))
+        {
+            if (prop.GetIndexParameters().Length > 0) continue;
+            if (prop.PropertyType.IsPrimitive || prop.PropertyType == typeof(string) || prop.PropertyType.IsEnum) continue;
+            object? val = null;
+            try { val = prop.GetValue(node); } catch { }
+            if (val != null)
+            {
+                WalkKismetNodeForTextConsts(val, fileNs, funcPrefix, relPath, expClass, objName, ueVer, results, dedupe, visited, ref textConstIndex, ref ftextFound, ref kismetTextFound, depth + 1);
+            }
+        }
     }
 
     private static bool LooksLikeHexKeyOnly(string value)
@@ -265,7 +434,26 @@ internal static class Program
         HashSet<string> dedupe,
         string? exportClass = null,
         string? objectPath = null,
-        string? ueVersion = null
+        string? ueVersion = null,
+        int ftextCounter = 0
+    )
+    {
+        int _dummy = ftextCounter;
+        CollectPropertiesInternal(prop, ns, pathPrefix, assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref _dummy);
+    }
+
+    private static void CollectPropertiesInternal(
+        PropertyData prop,
+        string ns,
+        string pathPrefix,
+        string assetClass,
+        string relPath,
+        List<ExtractedEntryDto> results,
+        HashSet<string> dedupe,
+        string? exportClass,
+        string? objectPath,
+        string? ueVersion,
+        ref int ftextFound
     )
     {
         string propName = prop.Name?.ToString() ?? "Prop";
@@ -315,7 +503,11 @@ internal static class Program
             }
             else if (textProp.HistoryType == TextHistoryType.None)
             {
-                extractedText = !string.IsNullOrWhiteSpace(cultureInv) ? cultureInv : rawVal;
+                extractedText = !string.IsNullOrWhiteSpace(cultureInv)
+                    ? cultureInv
+                    : !string.IsNullOrWhiteSpace(sourceStr)
+                        ? sourceStr
+                        : (!string.IsNullOrWhiteSpace(rawVal) && !LooksLikeHexKeyOnly(rawVal) ? rawVal : null);
             }
             else
             {
@@ -329,16 +521,41 @@ internal static class Program
                 // Inspect nested SourceFmt / SourceValue TextPropertyData if exposed by this UAssetAPI version
                 foreach (string nestedMember in new[] { "SourceFmt", "SourceValue" })
                 {
-                    var nestedProp = textProp.GetType().GetProperty(nestedMember);
-                    if (nestedProp?.GetValue(textProp) is TextPropertyData nestedText)
+                    if (TryReadMemberObject(textProp, nestedMember) is TextPropertyData nestedText)
                     {
-                        CollectProperties(nestedText, effectiveNs, $"{nextKey}.{nestedMember}", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
+                        CollectPropertiesInternal(nestedText, effectiveNs, $"{nextKey}.{nestedMember}", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
+                    }
+                }
+
+                // Inspect format Arguments array/dictionary for nested TextPropertyData values
+                object? argsObj = TryReadMemberObject(textProp, "Arguments");
+                if (argsObj is System.Collections.IEnumerable argsEnum && argsObj is not string)
+                {
+                    int argIdx = 0;
+                    foreach (object? argItem in argsEnum)
+                    {
+                        if (argItem is null) { argIdx++; continue; }
+                        if (argItem is TextPropertyData argText)
+                        {
+                            CollectPropertiesInternal(argText, effectiveNs, $"{nextKey}.Arg[{argIdx}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
+                        }
+                        else
+                        {
+                            object? argVal = TryReadMemberObject(argItem, "ArgumentValue") ?? TryReadMemberObject(argItem, "Value");
+                            if (argVal is TextPropertyData innerText)
+                            {
+                                string argName = TryReadMemberString(argItem, "Name") ?? argIdx.ToString();
+                                CollectPropertiesInternal(innerText, effectiveNs, $"{nextKey}.Arg[{argName}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
+                            }
+                        }
+                        argIdx++;
                     }
                 }
             }
 
             if (!string.IsNullOrWhiteSpace(extractedText) && LooksLikeReadableSentence(extractedText))
             {
+                ftextFound++;
                 AddIfValid(
                     effectiveNs,
                     effectiveKey,
@@ -388,7 +605,7 @@ internal static class Program
         {
             foreach (var child in structProp.Value)
             {
-                CollectProperties(child, ns, nextKey, assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
+                CollectPropertiesInternal(child, ns, nextKey, assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
             }
             return;
         }
@@ -397,7 +614,7 @@ internal static class Program
         {
             for (int i = 0; i < arrProp.Value.Length; i++)
             {
-                CollectProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
+                CollectPropertiesInternal(arrProp.Value[i], ns, $"{nextKey}[{i}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
             }
             return;
         }
@@ -409,10 +626,18 @@ internal static class Program
             {
                 if (kv.Value != null)
                 {
-                    CollectProperties(kv.Value, ns, $"{nextKey}[{idx}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
+                    CollectPropertiesInternal(kv.Value, ns, $"{nextKey}[{idx}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
                 }
                 idx++;
             }
+            return;
+        }
+
+        // Handle UE5 OptionalPropertyData or custom wrapper properties exposing a nested PropertyData
+        object? nestedPropData = TryReadMemberObject(prop, "Value");
+        if (nestedPropData is PropertyData innerProp && !ReferenceEquals(innerProp, prop))
+        {
+            CollectPropertiesInternal(innerProp, ns, nextKey, assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
         }
     }
 
@@ -487,26 +712,53 @@ internal static class Program
 
         var entries = new List<ExtractedEntryDto>();
         var warnings = new List<string>();
+        var failedPackages = new List<object>();
         var dedupe = new HashSet<string>(StringComparer.Ordinal);
         int parsedAssets = 0;
+        int uexpFilesFound = 0;
+        int exportsInspected = 0;
+        int ftextValuesDiscovered = 0;
+        int kismetTextConstantsFound = 0;
+        int blueprintPackagesDiscovered = 0;
+        int blueprintPackagesParsed = 0;
 
         foreach (string file in files)
         {
             string relPath = Path.GetRelativePath(rootDir, file).Replace('\\', '/');
+            string companionUexp = Path.ChangeExtension(file, ".uexp");
+            if (File.Exists(companionUexp)) uexpFilesFound++;
+            bool isBpPath = IsBlueprintPackagePath(relPath);
+            if (isBpPath) blueprintPackagesDiscovered++;
+
             var (asset, ver, err) = TryLoadUAsset(file);
             if (asset is null)
             {
-                warnings.Add($"{relPath}: {err}");
+                string reason = err ?? "Unable to parse cooked .uasset package.";
+                if (!File.Exists(companionUexp))
+                {
+                    reason += " (companion .uexp file missing)";
+                }
+                warnings.Add($"{relPath}: {reason}");
+                failedPackages.Add(new { path = relPath, reason });
                 continue;
             }
 
             parsedAssets++;
+            bool isBpPackage = isBpPath;
             string? ueVer = ver?.ToString();
             string fileNs = Path.GetFileNameWithoutExtension(file);
+            var visitedKismet = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            int kismetIdx = 0;
+
             foreach (var export in asset.Exports)
             {
+                exportsInspected++;
                 string? expClass = export.GetExportClassType()?.ToString();
                 string? objName = export.ObjectName?.ToString();
+                if (!isBpPackage && expClass != null && (expClass.Contains("Blueprint", StringComparison.OrdinalIgnoreCase) || expClass.Contains("Widget", StringComparison.OrdinalIgnoreCase) || string.Equals(expClass, "Function", StringComparison.OrdinalIgnoreCase)))
+                {
+                    isBpPackage = true;
+                }
 
                 if (export is StringTableExport st && st.Table != null)
                 {
@@ -526,18 +778,35 @@ internal static class Program
                         if (row.Value is null) continue;
                         foreach (var col in row.Value)
                         {
-                            CollectProperties(col, fileNs, rowKey, "DataTable", relPath, entries, dedupe, expClass, objName, ueVer);
+                            CollectPropertiesInternal(col, fileNs, rowKey, "DataTable", relPath, entries, dedupe, expClass, objName, ueVer, ref ftextValuesDiscovered);
                         }
                     }
                 }
-                else if (includeNormalExports && export is NormalExport norm && norm.Data != null)
+                else if (includeNormalExports)
                 {
-                    string exportPrefix = norm.ObjectName?.ToString() ?? string.Empty;
-                    foreach (var prop in norm.Data)
+                    if (export is NormalExport norm && norm.Data != null)
                     {
-                        CollectProperties(prop, fileNs, exportPrefix, "NormalExport", relPath, entries, dedupe, expClass, objName, ueVer);
+                        string exportPrefix = norm.ObjectName?.ToString() ?? string.Empty;
+                        foreach (var prop in norm.Data)
+                        {
+                            CollectPropertiesInternal(prop, fileNs, exportPrefix, "NormalExport", relPath, entries, dedupe, expClass, objName, ueVer, ref ftextValuesDiscovered);
+                        }
+                    }
+
+                    // Inspect Blueprint Kismet bytecode (FunctionExport.ScriptBytecode) for EX_TextConst literals
+                    object? bytecode = TryReadMemberObject(export, "ScriptBytecode");
+                    if (bytecode != null)
+                    {
+                        string funcPrefix = objName ?? "Function";
+                        WalkKismetNodeForTextConsts(bytecode, fileNs, funcPrefix, relPath, expClass ?? export.GetType().Name, objName, ueVer, entries, dedupe, visitedKismet, ref kismetIdx, ref ftextValuesDiscovered, ref kismetTextConstantsFound, 0);
                     }
                 }
+            }
+
+            if (isBpPackage)
+            {
+                if (!isBpPath) blueprintPackagesDiscovered++;
+                blueprintPackagesParsed++;
             }
         }
 
@@ -548,9 +817,16 @@ internal static class Program
             ok = true,
             examinedAssets = files.Length,
             parsedAssets,
+            uexpFilesFound,
+            exportsInspected,
+            ftextValuesDiscovered,
+            kismetTextConstantsFound,
+            blueprintPackagesDiscovered,
+            blueprintPackagesParsed,
             entryCount = entries.Count,
             entries,
             warnings,
+            failedPackages,
         }, JsonOpts));
 
         return WriteJson(new
@@ -558,9 +834,16 @@ internal static class Program
             ok = true,
             examinedAssets = files.Length,
             parsedAssets,
+            uexpFilesFound,
+            exportsInspected,
+            ftextValuesDiscovered,
+            kismetTextConstantsFound,
+            blueprintPackagesDiscovered,
+            blueprintPackagesParsed,
             entryCount = entries.Count,
             outputJson,
             warningCount = warnings.Count,
+            failedPackageCount = failedPackages.Count,
         });
     }
 
@@ -819,23 +1102,43 @@ internal static class Program
         }
         if (p.EndsWith(".uasset") || p.EndsWith(".uexp") || p.EndsWith(".ubulk") || p.EndsWith(".uptnl"))
         {
+            while (p.StartsWith("../", StringComparison.Ordinal)) p = p[3..];
+            p = p.TrimStart('/');
             // Skip heavy non-text binary assets and Engine/ assets unless fonts/localization
-            bool isEngine = p.StartsWith("engine/") || p.Contains("/engine/");
+            bool isEngine = p.StartsWith("engine/") || p.Contains("/engine/content/") || p.Contains("/engine/plugins/");
             if (isEngine && !p.Contains("/localization/") && !p.Contains("/fonts/") && !p.Contains("/font/"))
             {
                 return false;
             }
-            if (p.Contains("/textures/") || p.Contains("/materials/") || p.Contains("/meshes/")
-                || p.Contains("/staticmeshes/") || p.Contains("/skeletalmeshes/") || p.Contains("/animations/")
-                || p.Contains("/sounds/") || p.Contains("/soundwaves/") || p.Contains("/vfx/") || p.Contains("/particles/"))
+            if (p.Contains("/textures/") || p.Contains("/materials/") || p.Contains("/materialinstances/")
+                || p.Contains("/meshes/") || p.Contains("/staticmeshes/") || p.Contains("/skeletalmeshes/")
+                || p.Contains("/animations/") || p.Contains("/animsequences/") || p.Contains("/montages/")
+                || p.Contains("/sounds/") || p.Contains("/soundwaves/") || p.Contains("/soundcues/")
+                || p.Contains("/vfx/") || p.Contains("/particles/") || p.Contains("/niagara/")
+                || p.Contains("/shaders/") || p.Contains("/movies/") || p.Contains("/videos/"))
             {
                 return false;
             }
             string fileName = Path.GetFileName(p);
-            if (fileName.StartsWith("t_") || fileName.StartsWith("m_") || fileName.StartsWith("mi_")
-                || fileName.StartsWith("sm_") || fileName.StartsWith("sk_") || fileName.StartsWith("a_")
-                || fileName.StartsWith("am_") || fileName.StartsWith("s_") || fileName.StartsWith("sfx_")
-                || fileName.StartsWith("cue_") || fileName.StartsWith("vfx_") || fileName.StartsWith("ns_"))
+            bool inTextBearingFolder = p.Contains("/blueprints/") || p.StartsWith("blueprints/")
+                || p.Contains("/bp/") || p.StartsWith("bp/")
+                || p.Contains("/widgets/") || p.Contains("/umg/") || p.Contains("/hud/")
+                || p.Contains("/menus/") || p.Contains("/ui/") || p.Contains("/5_ui/")
+                || p.Contains("/story/") || p.Contains("/narrative/") || p.Contains("/notes/")
+                || p.Contains("/diary/") || p.Contains("/journal/") || p.Contains("/dialogue/")
+                || p.Contains("/subtitles/") || p.Contains("/localization/") || p.Contains("/data/");
+
+            if (fileName.StartsWith("tex_") || fileName.StartsWith("mat_") || fileName.StartsWith("mi_")
+                || fileName.StartsWith("sm_") || fileName.StartsWith("sk_") || fileName.StartsWith("mesh_")
+                || fileName.StartsWith("anim_") || fileName.StartsWith("am_") || fileName.StartsWith("sfx_")
+                || fileName.StartsWith("snd_") || fileName.StartsWith("wav_") || fileName.StartsWith("cue_")
+                || fileName.StartsWith("vfx_") || fileName.StartsWith("ns_") || fileName.StartsWith("ps_"))
+            {
+                return false;
+            }
+            // Only apply ambiguous single-letter asset prefixes outside Blueprint/UI/Story/Data folders
+            if (!inTextBearingFolder && (fileName.StartsWith("t_") || fileName.StartsWith("m_")
+                || fileName.StartsWith("a_") || fileName.StartsWith("s_") || fileName.StartsWith("p_")))
             {
                 return false;
             }

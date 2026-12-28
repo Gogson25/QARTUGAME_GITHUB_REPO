@@ -7,6 +7,7 @@ import {
   normalizeCultureCode,
   type WritingScript,
 } from '../../src/shared/languageCatalog.js';
+import { parseLocmeta } from '../../src/shared/parsers/locmetaParser.js';
 
 export interface DetectedLanguageCandidate {
   code: string;
@@ -55,10 +56,26 @@ export function parseIniCultures(iniText: string): string[] {
 }
 
 /**
- * Best-effort extraction of ASCII culture identifiers embedded inside binary .locmeta files.
+ * Parses binary .locmeta headers first (NativeCulture + CompiledCultures) and falls back
+ * to strict ASCII catalog scanning only if the binary header is truncated or custom.
  */
 export function parseLocmetaCultures(buf: Buffer): string[] {
   const found = new Set<string>();
+  try {
+    const parsed = parseLocmeta(buf);
+    for (const raw of [parsed.nativeCulture, ...parsed.compiledCultures]) {
+      const norm = normalizeCultureCode(raw);
+      if (norm && lookupLanguageEntry(norm)) {
+        found.add(norm);
+      }
+    }
+    if (found.size > 0) {
+      return Array.from(found);
+    }
+  } catch {
+    // Fallback below for truncated/non-standard header snippets
+  }
+
   const ascii = buf.toString('latin1');
   const matches = ascii.match(/\b([a-z]{2,3}(?:-[A-Za-z]{2,4})?)\b/g) ?? [];
   for (const m of matches) {
@@ -187,8 +204,15 @@ export function detectGameLanguages(params: {
     rec.entryCount += r.validEntriesCount;
     const sourceTag = r.parserUsed === 'parseManifest' ? 'manifest' : r.parserUsed === 'parseLocmeta' ? 'locmeta' : 'locres_path';
     rec.sources.add(sourceTag);
-    rec.score += sourceTag === 'locres_path' ? 45 : sourceTag === 'manifest' ? 35 : 20;
+    rec.score += sourceTag === 'locres_path' ? 60 : sourceTag === 'manifest' ? 40 : 28;
     if (r.validEntriesCount > 0) rec.score += Math.min(35, Math.log10(r.validEntriesCount + 1) * 12);
+    for (const cc of r.locmetaCompiledCultures ?? []) {
+      const cRec = ensure(cc);
+      if (cRec) {
+        cRec.sources.add('locmeta');
+        cRec.score += 18;
+      }
+    }
   }
 
   const diskEvidence = params.gameDir
@@ -206,10 +230,14 @@ export function detectGameLanguages(params: {
     const rec = ensure(c);
     if (!rec) continue;
     rec.sources.add('locmeta');
-    rec.score += 22;
+    rec.score += 24;
   }
 
-  // Script-level heuristic check from extracted text sample (catches non-English games stored under unknown folders)
+  // Script-level heuristic check from extracted text sample (catches non-English games stored under unknown folders).
+  // Never let script detection override an explicit .locres/.locmeta folder culture (e.g. a translated en/Game.locres).
+  const hasExplicitFolderOrMetaCulture = Array.from(byCode.values()).some(
+    (rec) => rec.sources.has('locres_path') || rec.sources.has('locmeta') || rec.sources.has('manifest'),
+  );
   const samplePieces: string[] = [];
   let charBudget = 0;
   for (const e of params.entries) {
@@ -224,7 +252,9 @@ export function detectGameLanguages(params: {
     const rec = ensure(scriptGuess.suggestedLang);
     if (rec) {
       rec.sources.add('text_script');
-      rec.score += Math.round(scriptGuess.confidence * 35);
+      rec.score += hasExplicitFolderOrMetaCulture
+        ? Math.round(scriptGuess.confidence * 12)
+        : Math.round(scriptGuess.confidence * 35);
     }
   }
 

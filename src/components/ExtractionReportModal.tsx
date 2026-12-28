@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { Archive, CheckCircle2, XCircle } from 'lucide-react';
 import type {
+  BlueprintExtractionDiagnostics,
   ExtractionOutcome,
   ExtractionOwnershipBreakdown,
   ExtractionResourceReport,
   ExtractionScanCounts,
   InterfaceLang,
+  UeAdaptiveExtractionPlan,
 } from '../shared/types';
 import { Button, InlineNotice, ModalShell, SearchInput, SegmentedControl, StatusText } from './ui/Primitives';
 
@@ -20,6 +22,8 @@ interface ExtractionReportModalProps {
   detectedCultures: string[];
   extractionOutcome?: ExtractionOutcome;
   ownershipBreakdown?: ExtractionOwnershipBreakdown;
+  blueprintDiagnostics?: BlueprintExtractionDiagnostics;
+  adaptivePlan?: UeAdaptiveExtractionPlan;
   nextRecommendedAction?: string;
   counts?: ExtractionScanCounts;
   resources: ExtractionResourceReport[];
@@ -38,6 +42,8 @@ export function ExtractionReportModal({
   detectedCultures,
   extractionOutcome,
   ownershipBreakdown,
+  blueprintDiagnostics,
+  adaptivePlan,
   nextRecommendedAction,
   counts,
   resources,
@@ -168,6 +174,133 @@ export function ExtractionReportModal({
                 <div className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${item.tone}`}>{item.value}</div>
               </div>
             ))}
+          </div>
+        )}
+
+        {adaptivePlan && (
+          <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--qg-text)]">
+                {isKa ? 'ადაპტური Unreal ექსტრაქციის გეგმა' : 'Adaptive Unreal Discovery & Plan'}
+              </div>
+              <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
+                {adaptivePlan.ueVersionHint} · {adaptivePlan.primaryStrategy}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+              <div className="rounded-lg border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/40 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--qg-text-muted)]">
+                  {isKa ? 'პროექტის ძირი' : 'Project Root'}
+                </div>
+                <div className="mt-0.5 truncate font-mono font-semibold text-[var(--qg-text)]" title={adaptivePlan.projectRootEvidence.join(', ')}>
+                  {adaptivePlan.detectedProjectRoot}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/40 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--qg-text-muted)]">
+                  {isKa ? 'ჩანაწერი / უნიკალური' : 'Records / Unique Text'}
+                </div>
+                <div className="mt-0.5 font-mono font-semibold tabular-nums text-[var(--qg-success)]">
+                  {adaptivePlan.recordCount.toLocaleString()} / {adaptivePlan.uniqueTextCount.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/40 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--qg-text-muted)]">
+                  {isKa ? 'საქაღალდე vs LocMeta' : 'Folder / LocMeta'}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[var(--qg-text-secondary)]">
+                  {adaptivePlan.cultureContext.physicalFolderCultures.join(', ') || 'none'} /{' '}
+                  {adaptivePlan.cultureContext.locmetaNativeCultures.join(', ') || 'none'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/40 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--qg-text-muted)]">
+                  {isKa ? 'სტრატეგიები' : 'Strategies'}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[var(--qg-text-secondary)]" title={adaptivePlan.selectedStrategies.join(', ')}>
+                  {adaptivePlan.selectedStrategies.join(', ')}
+                </div>
+              </div>
+            </div>
+            {adaptivePlan.locmetaAssociations.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                {adaptivePlan.locmetaAssociations.map((lm) => (
+                  <span key={lm.internalPath}>
+                    LocMeta v{lm.version} ({lm.targetName}): native={lm.nativeCulture || 'none'}, compiled=[{lm.compiledCultures.join(', ')}] → {lm.associatedLocresPaths.length} .locres
+                  </span>
+                ))}
+              </div>
+            )}
+            {adaptivePlan.incompleteCoverageWarning && (
+              <div className="mt-2 rounded-lg border border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/10 px-2.5 py-1.5 text-[11px] text-[var(--qg-warning)]">
+                {adaptivePlan.incompleteCoverageWarning}
+              </div>
+            )}
+          </div>
+        )}
+
+        {blueprintDiagnostics && (
+          <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--qg-text)]">
+                {isKa ? 'Blueprint / UEXP ექსტრაქციის დიაგნოსტიკა' : 'Blueprint / UEXP Extraction Diagnostics'}
+              </div>
+              {blueprintDiagnostics.kismetTextConstantsFound > 0 && (
+                <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
+                  EX_TextConst: {blueprintDiagnostics.kismetTextConstantsFound.toLocaleString()}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+              {[
+                { label: isKa ? 'BP პაკეტები' : 'BP Packages', value: blueprintDiagnostics.blueprintPackagesDiscovered },
+                { label: '.uasset ნაპოვნი', value: blueprintDiagnostics.uassetFilesFound },
+                { label: '.uexp ნაპოვნი', value: blueprintDiagnostics.uexpFilesFound },
+                { label: isKa ? 'დამუშავებული' : 'Parsed', value: blueprintDiagnostics.packagesParsed },
+                { label: isKa ? 'ექსპორტები' : 'Exports', value: blueprintDiagnostics.exportsInspected },
+                { label: isKa ? 'FText ნაპოვნი' : 'FText Found', value: blueprintDiagnostics.ftextValuesDiscovered },
+                { label: isKa ? 'მიღებული' : 'Accepted', value: blueprintDiagnostics.validGameStringsAccepted },
+                { label: isKa ? 'უარყოფილი' : 'Rejected', value: blueprintDiagnostics.rejectedCount },
+                { label: isKa ? 'დუბლიკატი' : 'Deduplicated', value: blueprintDiagnostics.deduplicatedCount },
+                { label: isKa ? 'ვერ გაიხსნა' : 'Failed', value: blueprintDiagnostics.failedPackages.length },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-lg border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/50 px-2.5 py-2 text-center"
+                >
+                  <div className="text-[10px] text-[var(--qg-text-muted)]">{stat.label}</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--qg-text)]">
+                    {stat.value.toLocaleString()}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {Object.keys(blueprintDiagnostics.rejectionReasons).length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                <span className="text-[var(--qg-text-muted)]">
+                  {isKa ? 'უარყოფის მიზეზები:' : 'Rejection reasons:'}
+                </span>
+                {Object.entries(blueprintDiagnostics.rejectionReasons).map(([reason, count]) => (
+                  <span key={reason}>
+                    {reason}: {count.toLocaleString()}
+                  </span>
+                ))}
+              </div>
+            )}
+            {blueprintDiagnostics.failedPackages.length > 0 && (
+              <div className="mt-2.5 rounded-lg border border-[var(--qg-error)]/30 bg-[var(--qg-error)]/5 p-2.5">
+                <div className="mb-1 text-[10px] font-medium text-[var(--qg-error)]">
+                  {isKa ? 'პაკეტები, რომლებიც ვერ დამუშავდა:' : 'Resources that could not be parsed:'}
+                </div>
+                <ul className="max-h-32 space-y-0.5 overflow-y-auto font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                  {blueprintDiagnostics.failedPackages.slice(0, 50).map((fp) => (
+                    <li key={fp.path} className="truncate" title={`${fp.path}: ${fp.reason}`}>
+                      {fp.path} — {fp.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
 

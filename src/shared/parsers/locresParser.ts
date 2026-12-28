@@ -33,6 +33,9 @@ export interface LocresEntry {
 
 export interface LocresFile {
   version: 0 | 1 | 2 | 3;
+  headerVersionLabel: string;
+  namespaceCount: number;
+  uniqueValueCount: number;
   entries: LocresEntry[];
   warnings: string[];
 }
@@ -345,7 +348,25 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
     }
   }
 
-  return { version, entries, warnings };
+  const uniqueValues = new Set<string>();
+  for (const item of entries) {
+    uniqueValues.add(item.value);
+  }
+  const versionLabels: Record<0 | 1 | 2 | 3, string> = {
+    0: 'Legacy (v0)',
+    1: 'Compact (v1)',
+    2: 'Optimized (v2)',
+    3: 'Optimized_CityHash64_UTF16 (v3)',
+  };
+
+  return {
+    version,
+    headerVersionLabel: versionLabels[version],
+    namespaceCount,
+    uniqueValueCount: uniqueValues.size,
+    entries,
+    warnings,
+  };
 }
 
 /**
@@ -514,6 +535,86 @@ export function writeLocresOptimizedV3(entries: LocresEntry[]): Uint8Array {
   const out = new BinaryWriter();
   out.writeBytes(LOCRES_MAGIC);
   out.writeUInt8(3); // Optimized_CityHash64_UTF16 (v3)
+  out.writeBigInt64(stringTableOffset);
+  out.writeBytes(bodyBytes);
+
+  out.writeInt32(uniqueStrings.length);
+  for (const s of uniqueStrings) {
+    out.writeFString(s.text);
+    out.writeInt32(s.refCount);
+  }
+
+  return out.toUint8Array();
+}
+
+export function writeLocresLegacyV0(entries: LocresEntry[]): Uint8Array {
+  const finalEntries = deduplicateLocresEntries(entries);
+  const byNamespace = new Map<string, LocresEntry[]>();
+  for (const e of finalEntries) {
+    const list = byNamespace.get(e.namespace) ?? [];
+    list.push(e);
+    byNamespace.set(e.namespace, list);
+  }
+
+  const out = new BinaryWriter();
+  out.writeUInt32(byNamespace.size);
+  for (const [ns, list] of byNamespace.entries()) {
+    out.writeFString(ns);
+    out.writeUInt32(list.length);
+    for (const item of list) {
+      out.writeFString(item.key);
+      out.writeUInt32(resolveLocresSourceHash(item));
+      out.writeFString(item.value);
+    }
+  }
+  return out.toUint8Array();
+}
+
+export function writeLocresOptimizedV2(entries: LocresEntry[]): Uint8Array {
+  const finalEntries = deduplicateLocresEntries(entries);
+  const stringToIndex = new Map<string, number>();
+  const uniqueStrings: { text: string; refCount: number }[] = [];
+
+  for (const e of finalEntries) {
+    const existingIdx = stringToIndex.get(e.value);
+    if (existingIdx !== undefined) {
+      uniqueStrings[existingIdx].refCount += 1;
+    } else {
+      stringToIndex.set(e.value, uniqueStrings.length);
+      uniqueStrings.push({ text: e.value, refCount: 1 });
+    }
+  }
+
+  const byNamespace = new Map<string, LocresEntry[]>();
+  for (const e of finalEntries) {
+    const list = byNamespace.get(e.namespace) ?? [];
+    list.push(e);
+    byNamespace.set(e.namespace, list);
+  }
+
+  const body = new BinaryWriter();
+  body.writeUInt32(finalEntries.length);
+  body.writeUInt32(byNamespace.size);
+
+  for (const [ns, list] of byNamespace.entries()) {
+    body.writeUInt32(ueStrCrc32(ns));
+    body.writeFString(ns);
+    body.writeUInt32(list.length);
+    for (const item of list) {
+      body.writeUInt32(ueStrCrc32(item.key));
+      body.writeFString(item.key);
+      body.writeUInt32(resolveLocresSourceHash(item));
+      body.writeInt32(stringToIndex.get(item.value) ?? 0);
+    }
+  }
+
+  const headerSize = 16 + 1 + 8;
+  const bodyBytes = body.toUint8Array();
+  const stringTableOffset = BigInt(headerSize + bodyBytes.byteLength);
+
+  const out = new BinaryWriter();
+  out.writeBytes(LOCRES_MAGIC);
+  out.writeUInt8(2); // Optimized v2
   out.writeBigInt64(stringTableOffset);
   out.writeBytes(bodyBytes);
 

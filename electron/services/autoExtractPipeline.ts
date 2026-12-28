@@ -4,6 +4,8 @@ import type {
   ArchiveEntry,
   AudioAsset,
   AutoExtractionSummary,
+  BlueprintExtractionDiagnostics,
+  BlueprintFailedPackage,
   DiscoveredAsset,
   ExtractionProfile,
   ExtractionResourceReport,
@@ -40,6 +42,10 @@ import {
   isEngineOwnedOwnership,
 } from './locresTargetDiscovery.js';
 import type { UeHelperStringEntry } from './locToolService.js';
+import { inspectPakFooter } from './aesKeyService.js';
+import { buildUeAdaptiveExtractionPlan } from './ueAdaptivePlanner.js';
+import { detectScriptFromTextSample } from '../../src/shared/languageCatalog.js';
+import type { UeContainerInspection } from '../../src/shared/types.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
   /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
@@ -52,12 +58,66 @@ const FONT_COMPANION_ASSET_RE =
 
 const ADVANCED_UI_FOLDER_RE = /(\/5_ui\/|\/ui\/|_ui\/|\/2_gameplay\/)/i;
 const BROAD_GAME_TEXT_FOLDER_RE =
-  /(\/(?:blueprints?|bp|widgets?|umg|hud|menus?|ui|5_ui|2_gameplay|story|narrative|notes?|diary|journal|letters?|items?|interact(?:ables?)?|quests?|objectives?|tutorials?|credits?|subtitles?|dialogue|conversations?|cutscenes?|levels?|maps?|data|gameplay|core|game)\/)/i;
+  /((?:^|\/)(?:blueprints?|bp|widgets?|umg|hud|menus?|ui|5_ui|2_gameplay|story|narrative|notes?|diary|journal|letters?|items?|interact(?:ables?)?|quests?|objectives?|tutorials?|credits?|subtitles?|dialogue|conversations?|cutscenes?|levels?|maps?|data|gameplay|core|game)\/)/i;
+const BLUEPRINT_PACKAGE_FOLDER_RE = /(?:^|\/)(?:blueprints?|bp|widgets?|umg|hud|menus?)\//i;
+const BLUEPRINT_PACKAGE_NAME_RE = /(?:^|\/)(?:wbp_|w_|bp_)/i;
 const BROAD_GAME_TEXT_NAME_RE = /(?:^|\/)(?:wbp_|w_|bp_|da_|dlg_|sub_|ui_|hud_|menu_|note_|diary_|item_|quest_|obj_|tut_|chr_|npc_)/i;
+const SKIP_UNAMBIGUOUS_BINARY_UASSET_RE =
+  /(?:^|\/)(?:mi_|sm_|sk_|am_|sfx_|cue_|vfx_|ns_|ps_|tex_|mat_|mesh_|anim_|snd_|wav_|mp_)/i;
+const SKIP_SINGLE_LETTER_PREFIX_RE = /(?:^|\/)(?:t_|m_|a_|s_|p_)/i;
 const SKIP_HEAVY_NON_TEXT_UASSET_RE =
   /(?:^|\/)(?:t_|m_|mi_|sm_|sk_|a_|am_|s_|sfx_|cue_|vfx_|ns_|p_|ps_|tex_|mat_|mesh_|anim_|snd_|wav_|mp_)/i;
 const SKIP_HEAVY_NON_TEXT_FOLDER_RE =
-  /\/(?:textures?|materials?|materialinstances?|meshes?|staticmeshes?|skeletalmeshes?|animations?|animsequences?|montages?|sounds?|soundwaves?|soundcues?|audio\/waves|vfx|particles?|niagara|shaders?|lighting|cubemaps?|hdri|movies?|videos?)\//i;
+  /(?:^|\/)(?:textures?|materials?|materialinstances?|meshes?|staticmeshes?|skeletalmeshes?|animations?|animsequences?|montages?|sounds?|soundwaves?|soundcues?|audio\/waves|vfx|particles?|niagara|shaders?|lighting|cubemaps?|hdri|movies?|videos?)\//i;
+
+/**
+ * Normalizes virtual archive paths and mount points before classification or .uasset/.uexp pairing.
+ * Strips backslashes, leading ../ mount prefixes, and duplicate slashes without losing ownership info.
+ */
+export function normalizeVirtualArchivePath(rawPath: string, mountPoint?: string): string {
+  const cleanRaw = (rawPath ?? '').replace(/\\/g, '/').trim();
+  const cleanMount = (mountPoint ?? '').replace(/\\/g, '/').trim();
+  let combined = cleanRaw;
+  if (
+    cleanMount &&
+    !cleanRaw.startsWith('/') &&
+    !cleanRaw.startsWith('../') &&
+    !/^engine\//i.test(cleanRaw)
+  ) {
+    const trimmedMount = cleanMount.replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '').replace(/\/+$/, '');
+    const lowerRaw = cleanRaw.replace(/^\/+/, '').toLowerCase();
+    const lowerMount = trimmedMount.toLowerCase();
+    if (trimmedMount && !lowerRaw.startsWith(`${lowerMount}/`) && lowerRaw !== lowerMount) {
+      combined = `${trimmedMount}/${cleanRaw.replace(/^\/+/, '')}`;
+    }
+  }
+  return combined
+    .replace(/^(?:\.\.\/)+/, '')
+    .replace(/^\/+/, '')
+    .replace(/\/{2,}/g, '/');
+}
+
+const UNREAL_PACKAGE_EXTENSIONS = new Set(['.uasset', '.uexp', '.umap']);
+
+export function isBlueprintPackagePath(rawPath: string, mountPoint?: string): boolean {
+  const norm = normalizeVirtualArchivePath(rawPath, mountPoint).toLowerCase();
+  const ext = path.posix.extname(norm);
+  // Font assets (.ufont/.ttf/.otf) or media/loc files sitting under Blueprints/UI/... are NOT Blueprint packages!
+  if (ext && !UNREAL_PACKAGE_EXTENSIONS.has(ext)) {
+    return false;
+  }
+  return BLUEPRINT_PACKAGE_FOLDER_RE.test(norm) || BLUEPRINT_PACKAGE_NAME_RE.test(norm);
+}
+
+function isHeavyNonTextAsset(lowerNormPath: string): boolean {
+  if (SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lowerNormPath)) return true;
+  if (SKIP_UNAMBIGUOUS_BINARY_UASSET_RE.test(lowerNormPath)) return true;
+  // Never reject single-letter prefixes (t_, m_, a_, s_, p_) inside Blueprint/UI/Story/Data folders
+  if (BROAD_GAME_TEXT_FOLDER_RE.test(lowerNormPath) || LOCALIZATION_ASSET_NAME_RE.test(lowerNormPath)) {
+    return false;
+  }
+  return SKIP_SINGLE_LETTER_PREFIX_RE.test(lowerNormPath);
+}
 
 export interface ArchiveTargetSelectionResult {
   selected: string[];
@@ -67,12 +127,11 @@ export interface ArchiveTargetSelectionResult {
 
 export interface ArchiveTargetSelectionOptions {
   /**
-   * When true, expands archive selection beyond filename keywords to include broad
-   * game-owned text-bearing Blueprint/Widget/Data/Story/Level .uasset/.uexp files
-   * while excluding heavy binary non-text assets and Engine/ boilerplate.
+   * When true, expands archive selection beyond Blueprint/UI/Localization folders to include
+   * generic game-owned .uasset/.uexp files while excluding heavy binary non-text assets and Engine/.
    */
   includeGameAssets?: boolean;
-  /** Optional archive mount point retained for accurate ownership classification. */
+  /** Optional archive mount point retained for accurate ownership classification & path normalization. */
   mountPoint?: string;
 }
 
@@ -84,7 +143,7 @@ export interface ArchiveEntryClassification {
 
 /**
  * Classifies a single archive entry for localization extraction without relying solely
- * on narrow filename keywords when adaptive game-asset scanning is enabled.
+ * on narrow filename keywords (Localization/Dialogue/Subtitle/Text).
  */
 export function classifyArchiveEntryForExtraction(
   entry: ArchiveEntry,
@@ -93,8 +152,9 @@ export function classifyArchiveEntryForExtraction(
   matchedUassetBases: Set<string>,
   options?: ArchiveTargetSelectionOptions,
 ): ArchiveEntryClassification {
-  const cleanPath = entry.path.replace(/\\/g, '/');
-  const lower = cleanPath.toLowerCase();
+  const rawClean = entry.path.replace(/\\/g, '/');
+  const normalizedPath = normalizeVirtualArchivePath(rawClean, options?.mountPoint);
+  const lower = normalizedPath.toLowerCase();
   const ext = entry.extension.toLowerCase();
 
   // Skip engine boilerplate unless explicitly localization or font assets (Slate/Settings UI relies on Engine fonts)
@@ -102,10 +162,10 @@ export function classifyArchiveEntryForExtraction(
     profile !== 'localization_only' &&
     (ext === '.ttf' || ext === '.otf' || ext === '.ufont' || lower.includes('/fonts/'));
   const ownership = classifyAssetOwnership({
-    internalPath: cleanPath,
+    internalPath: normalizedPath,
     mountPoint: options?.mountPoint,
   });
-  const isEnginePath = lower.startsWith('engine/') || ownership.ownership === 'engine';
+  const isEnginePath = lower.startsWith('engine/') || ownership.ownership === 'engine' || ownership.ownership === 'engine_plugin';
   if (isEnginePath && !lower.includes('/localization/') && ext !== '.locres' && !isEngineFont) {
     return { include: false, score: 0, reason: 'engine_non_localization_asset' };
   }
@@ -124,7 +184,7 @@ export function classifyArchiveEntryForExtraction(
   if (ext === '.srt' || ext === '.vtt') {
     return { include: true, score: 90, reason: 'subtitle_resource' };
   }
-  if (TEXT_SUBFOLDER_EXTENSIONS.has(ext) && isGenuineLocalizationTextFile(cleanPath)) {
+  if (TEXT_SUBFOLDER_EXTENSIONS.has(ext) && isGenuineLocalizationTextFile(normalizedPath)) {
     return { include: true, score: 75, reason: 'structured_text_file' };
   }
   if (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') {
@@ -145,16 +205,20 @@ export function classifyArchiveEntryForExtraction(
       const isDialogueOrTable = DIALOGUE_TABLE_RE.test(lower);
       return {
         include: true,
-        score: isFontCompanion ? 92 : isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 60,
+        score: isFontCompanion ? 92 : isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 62,
         reason: isFontCompanion ? 'font_companion_uasset' : isDialogueOrTable ? 'table_or_dialogue_uasset' : 'loc_or_ui_uasset',
       };
     }
 
     if (options?.includeGameAssets && !ownership.isEngineFamily) {
-      const isHeavyNonText =
-        SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower) || SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lower);
-      if (isHeavyNonText) {
+      if (isHeavyNonTextAsset(lower)) {
         return { include: false, score: 0, reason: 'heavy_non_text_binary_asset' };
+      }
+      // In adaptive localization_and_fonts Pass 2 (triggered whenever game .locres < 50 entries),
+      // include Blueprint/Widget/UI/Story/Narrative/Data packages directly — never require filenames
+      // to contain Localization/Dialogue/Subtitle/Text, and never require full_advanced!
+      if (BLUEPRINT_PACKAGE_FOLDER_RE.test(lower) || BLUEPRINT_PACKAGE_NAME_RE.test(lower)) {
+        return { include: true, score: 58, reason: 'blueprint_package_uasset' };
       }
       if (BROAD_GAME_TEXT_FOLDER_RE.test(lower) || BROAD_GAME_TEXT_NAME_RE.test(lower)) {
         return { include: true, score: 52, reason: 'game_text_candidate_uasset' };
@@ -169,8 +233,8 @@ export function classifyArchiveEntryForExtraction(
 }
 
 /**
- * Selects archive localization, font, subtitle, dialogue DataTable, and text targets without silent truncation.
- * Returns both selected targets and any matched targets skipped due to maxFiles limit.
+ * Selects archive localization, font, subtitle, dialogue DataTable, Blueprint, and text targets
+ * without silent truncation and keeping .uasset/.uexp package pairs atomically together.
  */
 export function selectArchiveLocalizationTargetsDetailed(
   entries: ArchiveEntry[],
@@ -178,25 +242,22 @@ export function selectArchiveLocalizationTargetsDetailed(
   profile: ExtractionProfile = 'localization_and_fonts',
   options?: ArchiveTargetSelectionOptions,
 ): ArchiveTargetSelectionResult {
-  const prioritized: Array<{ path: string; score: number }> = [];
   const ufontBases = new Set<string>();
   const matchedUassetBases = new Set<string>();
 
   if (profile !== 'localization_only') {
     for (const entry of entries) {
-      const cleanPath = entry.path.replace(/\\/g, '/');
-      const lower = cleanPath.toLowerCase();
+      const normalized = normalizeVirtualArchivePath(entry.path, options?.mountPoint).toLowerCase();
       const ext = entry.extension.toLowerCase();
       if (ext === '.ufont') {
-        ufontBases.add(lower.slice(0, -6));
+        ufontBases.add(normalized.slice(0, -6));
       } else if (ext === '.uasset') {
-        const base = lower.slice(0, -7);
-        const matchesLocOrFont = LOCALIZATION_ASSET_NAME_RE.test(lower);
+        const base = normalized.slice(0, -7);
+        const matchesLocOrFont = LOCALIZATION_ASSET_NAME_RE.test(normalized);
         const matchesAdvancedFolder =
           profile === 'full_advanced' &&
-          ADVANCED_UI_FOLDER_RE.test(lower) &&
-          !SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower) &&
-          !SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lower);
+          ADVANCED_UI_FOLDER_RE.test(normalized) &&
+          !isHeavyNonTextAsset(normalized);
         if (matchesLocOrFont || matchesAdvancedFolder) {
           matchedUassetBases.add(base);
         }
@@ -204,19 +265,49 @@ export function selectArchiveLocalizationTargetsDetailed(
     }
   }
 
+  // Group .uasset/.uexp pairs atomically by normalized base path so limits never split a package pair
+  const groups = new Map<string, { score: number; paths: string[] }>();
   for (const entry of entries) {
-    const cleanPath = entry.path.replace(/\\/g, '/');
+    const rawClean = entry.path.replace(/\\/g, '/');
+    const normalized = normalizeVirtualArchivePath(rawClean, options?.mountPoint).toLowerCase();
+    const ext = entry.extension.toLowerCase();
     const cls = classifyArchiveEntryForExtraction(entry, profile, ufontBases, matchedUassetBases, options);
-    if (cls.include) {
-      prioritized.push({ path: cleanPath, score: cls.score });
+    if (!cls.include) continue;
+
+    const groupKey =
+      ext === '.uasset' || ext === '.uexp'
+        ? `pkg::${normalized.slice(0, normalized.length - ext.length)}`
+        : `file::${normalized}`;
+    const existing = groups.get(groupKey);
+    if (existing) {
+      if (cls.score > existing.score) existing.score = cls.score;
+      existing.paths.push(rawClean);
+    } else {
+      groups.set(groupKey, { score: cls.score, paths: [rawClean] });
     }
   }
 
-  prioritized.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  const limit = maxFiles > 0 ? maxFiles : prioritized.length;
-  const selected = prioritized.slice(0, limit).map((item) => item.path);
-  const skipped = prioritized.slice(limit).map((item) => item.path);
-  return { selected, skipped, totalMatched: prioritized.length };
+  const sortedGroups = Array.from(groups.values()).sort(
+    (a, b) => b.score - a.score || a.paths[0].localeCompare(b.paths[0]),
+  );
+
+  const selected: string[] = [];
+  const skipped: string[] = [];
+  let totalMatched = 0;
+  const limit = maxFiles > 0 ? maxFiles : Number.POSITIVE_INFINITY;
+
+  for (const group of sortedGroups) {
+    // Keep .uasset before .uexp inside each atomic package group
+    group.paths.sort((a, b) => a.localeCompare(b));
+    totalMatched += group.paths.length;
+    if (selected.length + group.paths.length <= limit) {
+      appendAll(selected, group.paths);
+    } else {
+      appendAll(skipped, group.paths);
+    }
+  }
+
+  return { selected, skipped, totalMatched };
 }
 
 /**
@@ -400,6 +491,66 @@ export async function autoAnalyzeAndExtractGame(params: {
   let fstringEntriesCount = 0;
   let adaptiveEscalationTriggered = false;
 
+  // Blueprint / .uexp extraction diagnostic accumulators
+  let bpPackagesDiscovered = 0;
+  let bpUassetFilesFound = 0;
+  let bpUexpFilesFound = 0;
+  let bpPackagesParsed = 0;
+  let bpExportsInspected = 0;
+  let bpFtextValuesDiscovered = 0;
+  let bpKismetTextConstantsFound = 0;
+  const bpFailedPackages: BlueprintFailedPackage[] = [];
+  const bpFailedPathSet = new Set<string>();
+  const bpDiscoveredPackageBases = new Set<string>();
+  const bpDiscoveredUexpBases = new Set<string>();
+
+  const recordUeHelperDiagnostics = (
+    ueRes: Awaited<ReturnType<typeof extractStringsWithUeHelper>>,
+    archiveLabel: string,
+    reportPrefix: string,
+  ) => {
+    if (typeof ueRes.exportsInspected === 'number') bpExportsInspected += ueRes.exportsInspected;
+    if (typeof ueRes.ftextValuesDiscovered === 'number') bpFtextValuesDiscovered += ueRes.ftextValuesDiscovered;
+    if (typeof ueRes.kismetTextConstantsFound === 'number') bpKismetTextConstantsFound += ueRes.kismetTextConstantsFound;
+    if (typeof ueRes.blueprintPackagesDiscovered === 'number') bpPackagesDiscovered = Math.max(bpPackagesDiscovered, ueRes.blueprintPackagesDiscovered);
+    if (typeof ueRes.blueprintPackagesParsed === 'number') bpPackagesParsed += ueRes.blueprintPackagesParsed;
+    if (typeof ueRes.uexpFilesFound === 'number') bpUexpFilesFound = Math.max(bpUexpFilesFound, ueRes.uexpFilesFound);
+
+    if (Array.isArray(ueRes.warnings) && ueRes.warnings.length > 0) {
+      for (const w of ueRes.warnings) {
+        if (w && w.trim()) warnings.push(`${archiveLabel} (QartuUeHelper): ${w.trim()}`);
+      }
+    }
+    if (Array.isArray(ueRes.failedPackages)) {
+      for (const fp of ueRes.failedPackages) {
+        if (!fp?.path) continue;
+        const cleanFp = fp.path.replace(/\\/g, '/');
+        const key = `${archiveLabel}::${cleanFp}`.toLowerCase();
+        if (bpFailedPathSet.has(key)) continue;
+        bpFailedPathSet.add(key);
+        bpFailedPackages.push({ path: cleanFp, reason: fp.reason || 'Failed to parse package' });
+        resourceReports.push({
+          id: `${reportPrefix}_err_${resourceReports.length}`,
+          archivePath: archiveLabel,
+          internalPath: cleanFp,
+          detectedLanguage: 'unknown',
+          isEngineResource: cleanFp.toLowerCase().startsWith('engine/'),
+          resourceType: 'UNREAL_ASSET',
+          extractionCategory: 'unreal_asset_text',
+          parserUsed: 'QartuUeHelper',
+          rawEntriesFound: 0,
+          validEntriesCount: 0,
+          duplicateCount: 0,
+          invalidCount: 0,
+          status: 'error',
+          includedInMainTable: false,
+          warnings: [],
+          errors: [fp.reason || 'Failed to parse package'],
+        });
+      }
+    }
+  };
+
   const ingestUeHelperEntries = (
     ueEntries: UeHelperStringEntry[],
     archiveLabel: string,
@@ -528,16 +679,23 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
   };
 
-  // 1b. Also inspect loose game-owned .uasset files on disk (previously skipped completely!)
+  // 1b. Also inspect loose game-owned .uasset/.uexp files on disk (including Blueprints without keyword filenames)
   if (profile !== 'localization_only') {
     const looseUassetRels = assets
       .filter((a) => {
         if (a.isEngineBuiltIn || a.format.toLowerCase() !== '.uasset') return false;
-        const lower = a.relativePath.replace(/\\/g, '/').toLowerCase();
+        const lower = normalizeVirtualArchivePath(a.relativePath).toLowerCase();
         if (lower.startsWith('engine/')) return false;
-        return !SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower) && !SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lower);
+        return !isHeavyNonTextAsset(lower);
       })
       .map((a) => a.relativePath);
+    for (const rel of looseUassetRels) {
+      const normLower = normalizeVirtualArchivePath(rel).toLowerCase();
+      const base = normLower.slice(0, -7);
+      bpDiscoveredPackageBases.add(base);
+      const absUexp = path.join(safeGameDir, rel.replace(/\.uasset$/i, '.uexp'));
+      if (fs.existsSync(absUexp)) bpDiscoveredUexpBases.add(base);
+    }
     if (looseUassetRels.length > 0) {
       const looseUeJson = path.join(projectExtractRoot, '_qartu_loose_uasset_strings.json');
       const looseUeRes = await runExtractStrings({
@@ -549,9 +707,12 @@ export async function autoAnalyzeAndExtractGame(params: {
       if (looseUeRes.ok) {
         ueHelperUsed = true;
         examinedAssetsCount += looseUeRes.examinedAssets ?? looseUeRes.parsedAssets ?? looseUassetRels.length;
+        recordUeHelperDiagnostics(looseUeRes, 'Loose File', 'res_loose_ue');
         if (looseUeRes.entries.length > 0) {
           ingestUeHelperEntries(looseUeRes.entries, 'Loose File', undefined, 'res_loose_ue');
         }
+      } else if (looseUeRes.error) {
+        warnings.push(`Loose .uasset extraction failed: ${looseUeRes.error}`);
       }
     }
   }
@@ -569,6 +730,7 @@ export async function autoAnalyzeAndExtractGame(params: {
   let skippedByCapCount = 0;
   const allSkippedTargets: string[] = [];
   const cueFallbackRanForDirs = new Set<string>();
+  const containerInspections: UeContainerInspection[] = [];
   const archiveListings: Array<{
     index: number;
     arch: DiscoveredAsset;
@@ -583,6 +745,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     const arch = archiveAssets[i];
     archivesInspectedCount += 1;
     const absArch = assertPathInside(safeGameDir, path.join(safeGameDir, arch.relativePath));
+    const footerInfo = arch.format === '.pak' ? inspectPakFooter(absArch) : null;
 
     params.onProgress?.({
       projectId: params.projectId,
@@ -610,6 +773,25 @@ export async function autoAnalyzeAndExtractGame(params: {
       { spawnEnv: params.spawnEnv, oodleState: params.oodleState },
     );
 
+    const hasSiblingIoStore =
+      arch.format === '.utoc' ||
+      arch.format === '.ucas' ||
+      fs.existsSync(absArch.replace(/\.(pak|utoc|ucas)$/i, '.utoc')) ||
+      fs.existsSync(absArch.replace(/\.(pak|utoc|ucas)$/i, '.ucas'));
+    containerInspections.push({
+      relativePath: arch.relativePath,
+      format: arch.format === '.pak' ? 'pak' : 'iostore',
+      pakVersion: listRes.info.pakVersion ?? footerInfo?.version,
+      encrypted: Boolean(listRes.info.encrypted || footerInfo?.hasEncryptionFlag || listRes.info.requiresAesKey),
+      encryptionKeyGuid: footerInfo?.encryptionKeyGuid,
+      compressionMethods:
+        footerInfo?.compressionMethods ??
+        (listRes.info.compression ? [listRes.info.compression] : undefined),
+      mountPoint: listRes.info.mountPoint,
+      companionUtocUcas: hasSiblingIoStore,
+      entryCount: listRes.entries.length > 0 ? listRes.entries.length : listRes.info.entryCount,
+    });
+
     if (listRes.info.warnings.length > 0 && listRes.entries.length === 0) {
       warnings.push(`${arch.relativePath}: ${listRes.info.diagnosticReason ?? listRes.info.warnings[0]}`);
       resourceReports.push({
@@ -632,7 +814,18 @@ export async function autoAnalyzeAndExtractGame(params: {
       continue;
     }
 
-    const primaryCap = 2500;
+    // Track Blueprint/.uasset/.uexp package inventory across the complete virtual archive tree
+    for (const entry of listRes.entries) {
+      const ext = entry.extension.toLowerCase();
+      if (ext !== '.uasset' && ext !== '.uexp') continue;
+      const normLower = normalizeVirtualArchivePath(entry.path, listRes.info.mountPoint).toLowerCase();
+      if (normLower.startsWith('engine/')) continue;
+      const base = normLower.slice(0, normLower.length - ext.length);
+      if (ext === '.uasset') bpDiscoveredPackageBases.add(base);
+      else bpDiscoveredUexpBases.add(base);
+    }
+
+    const primaryCap = 4000;
     const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, primaryCap, profile, {
       mountPoint: listRes.info.mountPoint,
     });
@@ -737,7 +930,7 @@ export async function autoAnalyzeAndExtractGame(params: {
 
     if (!extractionOk || !fs.existsSync(archOutDir)) continue;
 
-    const directExts = new Set(['.locres', '.po', '.pot', '.manifest', '.csv', '.json', '.xml', '.ini', '.srt', '.vtt', '.ttf', '.otf']);
+    const directExts = new Set(['.locres', '.locmeta', '.po', '.pot', '.manifest', '.csv', '.json', '.xml', '.ini', '.srt', '.vtt', '.ttf', '.otf']);
     const extractedRels = collectFilesRecursively(archOutDir, directExts).filter((rel) => {
       const ext = path.extname(rel).toLowerCase();
       if (TEXT_SUBFOLDER_EXTENSIONS.has(ext)) return isGenuineLocalizationTextFile(rel);
@@ -850,9 +1043,12 @@ export async function autoAnalyzeAndExtractGame(params: {
         }
       }
     }
-    // Extract structured DataTable / StringTable AND NormalExport FText strings in localization_and_fonts & full_advanced
+    // Extract structured DataTable / StringTable, NormalExport FText, AND Blueprint FunctionExport EX_TextConst strings
     if (profile !== 'localization_only') {
       const extractedUassets = collectFilesRecursively(archOutDir, new Set(['.uasset']));
+      const extractedUexps = collectFilesRecursively(archOutDir, new Set(['.uexp']));
+      bpUassetFilesFound += extractedUassets.length;
+      bpUexpFilesFound += extractedUexps.length;
       if (extractedUassets.length > 0) {
         const ueJson = path.join(archOutDir, '_qartu_uasset_strings.json');
         const ueRes = await runExtractStrings({
@@ -864,22 +1060,28 @@ export async function autoAnalyzeAndExtractGame(params: {
         if (ueRes.ok) {
           ueHelperUsed = true;
           examinedAssetsCount += ueRes.examinedAssets ?? ueRes.parsedAssets ?? extractedUassets.length;
+          recordUeHelperDiagnostics(ueRes, arch.relativePath, `res_ue_${i}`);
           if (ueRes.entries.length > 0) {
             ingestUeHelperEntries(ueRes.entries, arch.relativePath, listRes.info.mountPoint, `res_ue_${i}`);
           }
+        } else if (ueRes.error) {
+          warnings.push(`${arch.relativePath} (QartuUeHelper): ${ueRes.error}`);
         }
       }
     }
   }
 
-  // 2a. Adaptive Pass 2: if no game-owned localization entries were extracted (e.g. only Engine/engine_plugin .locres
-  // or no .locres at all), automatically expand to broad game-owned Blueprint/Widget/Story/Data/Level .uasset/.uexp files
-  // and extract FText properties via QartuUeHelper — without requiring full_advanced!
-  const hasNonEngineEntriesAfterPass1 = allEntriesRaw.some(
-    (e) => !isEngineOwnedOwnership(e.ownership) && !e.filePath.toLowerCase().startsWith('engine/'),
-  );
-  if (profile !== 'localization_only' && !hasNonEngineEntriesAfterPass1 && archiveListings.length > 0) {
-    const adaptiveCap = 5000;
+  // 2a. Adaptive Pass 2: if no substantial game-owned .locres (50+ entries) was found, automatically expand
+  // to ALL non-heavy game-owned .uasset/.uexp files (never skip just because Pass 1 found 3 stray strings!)
+  const gameLocresEntryCount = allEntriesRaw.filter(
+    (e) =>
+      e.assetType === 'locres' &&
+      !isEngineOwnedOwnership(e.ownership) &&
+      !e.filePath.toLowerCase().startsWith('engine/'),
+  ).length;
+  const shouldRunAdaptivePass2 = profile !== 'localization_only' && gameLocresEntryCount < 50 && archiveListings.length > 0;
+  if (shouldRunAdaptivePass2) {
+    const adaptiveCap = 6000;
     for (const listing of archiveListings) {
       const expanded = selectArchiveLocalizationTargetsDetailed(listing.entries, adaptiveCap, profile, {
         includeGameAssets: true,
@@ -915,6 +1117,10 @@ export async function autoAnalyzeAndExtractGame(params: {
       }
 
       if (extraOk && fs.existsSync(listing.archOutDir)) {
+        const extraUassets = collectFilesRecursively(listing.archOutDir, new Set(['.uasset']));
+        const extraUexps = collectFilesRecursively(listing.archOutDir, new Set(['.uexp']));
+        bpUassetFilesFound = Math.max(bpUassetFilesFound, extraUassets.length);
+        bpUexpFilesFound = Math.max(bpUexpFilesFound, extraUexps.length);
         const extraUeJson = path.join(listing.archOutDir, '_qartu_uasset_strings_pass2.json');
         const extraUeRes = await runExtractStrings({
           toolsDir: params.toolsDir,
@@ -925,6 +1131,7 @@ export async function autoAnalyzeAndExtractGame(params: {
         if (extraUeRes.ok) {
           ueHelperUsed = true;
           examinedAssetsCount += extraUeRes.examinedAssets ?? extraUeRes.parsedAssets ?? additionalTargets.length;
+          recordUeHelperDiagnostics(extraUeRes, listing.arch.relativePath, `res_ue_p2_${listing.index}`);
           if (extraUeRes.entries.length > 0) {
             ingestUeHelperEntries(
               extraUeRes.entries,
@@ -933,6 +1140,8 @@ export async function autoAnalyzeAndExtractGame(params: {
               `res_ue_p2_${listing.index}`,
             );
           }
+        } else if (extraUeRes.error) {
+          warnings.push(`${listing.arch.relativePath} (adaptive QartuUeHelper): ${extraUeRes.error}`);
         }
       }
       if (expanded.skipped.length > 0) {
@@ -944,7 +1153,9 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
     if (adaptiveEscalationTriggered) {
       warnings.push(
-        'No game-owned .locres entries were found in Pass 1; automatically escalated to scan game-owned Blueprint/Widget/Data/Story .uasset files for FText strings.',
+        gameLocresEntryCount === 0
+          ? 'No game-owned .locres entries were found in Pass 1; automatically escalated to scan game-owned Blueprint/Widget/Data/Story .uasset/.uexp packages for FText and EX_TextConst strings.'
+          : `Only ${gameLocresEntryCount} game-owned .locres entries were found; automatically escalated to scan remaining game-owned Blueprint/Widget/Data/Story .uasset/.uexp packages.`,
       );
     }
   }
@@ -1146,7 +1357,19 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
   }
 
+  const bpRejectionReasons: Record<string, number> = {};
+  let bpRejectedCount = 0;
+  let bpDeduplicatedCount = 0;
+  let bpValidGameStringsAccepted = 0;
+  let secondaryCultureExcludedCount = 0;
+  let nonTextExcludedCount = 0;
+  const bumpBpRejection = (reason: string) => {
+    bpRejectedCount += 1;
+    bpRejectionReasons[reason] = (bpRejectionReasons[reason] ?? 0) + 1;
+  };
+
   for (const entry of allEntriesRaw) {
+    const isUePackageEntry = entry.parserUsed === 'QartuUeHelper' || entry.assetType === 'uasset';
     if (entry.assetType === 'locres') locresEntriesCount += 1;
     else if (entry.assetType === 'string_table') stringTableEntriesCount += 1;
     else if (entry.assetType === 'data_table') dataTableEntriesCount += 1;
@@ -1155,9 +1378,13 @@ export async function autoAnalyzeAndExtractGame(params: {
     const inclusion = shouldIncludeEntryInPrimaryQueue(entry, selectedPrimaryCulture, profile);
     if (!inclusion.include) {
       excludedEntriesCount += 1;
+      if (isUePackageEntry) bumpBpRejection(inclusion.reason ?? 'excluded');
       if (inclusion.reason === 'engine_plugin_resource') ownershipBreakdown.enginePluginExcluded += 1;
       else if (inclusion.reason === 'engine_builtin_resource') ownershipBreakdown.engineExcluded += 1;
-      else if (entry.ownership === 'third_party_plugin' || entry.ownership === 'plugin') {
+      else if (inclusion.reason?.startsWith('secondary_culture_')) secondaryCultureExcludedCount += 1;
+      else if (inclusion.reason === 'unverified_uasset_fstring' || inclusion.reason === 'raw_diagnostic_candidate') {
+        nonTextExcludedCount += 1;
+      } else if (entry.ownership === 'third_party_plugin' || entry.ownership === 'plugin') {
         ownershipBreakdown.thirdPartyPluginExcluded += 1;
       } else if (entry.ownership === 'unknown') {
         ownershipBreakdown.unknownCount += 1;
@@ -1174,6 +1401,7 @@ export async function autoAnalyzeAndExtractGame(params: {
 
     if (!check.valid) {
       invalidCount += 1;
+      if (isUePackageEntry) bumpBpRejection(`invalid:${check.reason ?? 'unknown'}`);
       continue;
     }
 
@@ -1182,10 +1410,15 @@ export async function autoAnalyzeAndExtractGame(params: {
     const sig = `${entryCulture}::${entry.namespace}::${entry.sourceKey}::${entry.sourceText}`;
     if (globalSig.has(sig)) {
       duplicateCount += 1;
+      if (isUePackageEntry) bpDeduplicatedCount += 1;
       continue;
     }
     globalSig.add(sig);
     filteredEntries.push(entry);
+
+    if (isUePackageEntry && !isEngineOwnedOwnership(entry.ownership)) {
+      bpValidGameStringsAccepted += 1;
+    }
 
     if (entry.ownership === 'third_party_plugin' || entry.ownership === 'plugin') {
       ownershipBreakdown.thirdPartyPluginAccepted += 1;
@@ -1199,12 +1432,46 @@ export async function autoAnalyzeAndExtractGame(params: {
   for (const cand of advancedCandidates) {
     if (cand.assetType === 'string_table') stringTableEntriesCount += 1;
     else if (cand.assetType === 'data_table') dataTableEntriesCount += 1;
+    if (cand.parserUsed === 'QartuUeHelper' || cand.assetType === 'uasset') {
+      const reason =
+        cand.ownership === 'engine_plugin'
+          ? 'engine_plugin_resource'
+          : cand.ownership === 'engine'
+            ? 'engine_builtin_resource'
+            : cand.sourceKind === 'fstring'
+              ? 'unverified_uasset_fstring'
+              : 'advanced_candidate_excluded';
+      bumpBpRejection(reason);
+    }
     if (cand.ownership === 'engine_plugin') ownershipBreakdown.enginePluginExcluded += 1;
     else if (cand.ownership === 'engine') ownershipBreakdown.engineExcluded += 1;
     else if (cand.ownership === 'third_party_plugin' || cand.ownership === 'plugin') {
       ownershipBreakdown.thirdPartyPluginExcluded += 1;
     }
+    if (cand.sourceKind === 'fstring' || cand.tags?.includes('unstructured_candidate')) {
+      nonTextExcludedCount += 1;
+    }
   }
+
+  let bpDiscoveredCount = 0;
+  for (const base of bpDiscoveredPackageBases) {
+    if (isBlueprintPackagePath(`${base}.uasset`)) bpDiscoveredCount += 1;
+  }
+  const blueprintDiagnostics: BlueprintExtractionDiagnostics = {
+    blueprintPackagesDiscovered: Math.max(bpPackagesDiscovered, bpDiscoveredCount),
+    uassetFilesFound: Math.max(bpUassetFilesFound, bpDiscoveredPackageBases.size),
+    uexpFilesFound: Math.max(bpUexpFilesFound, bpDiscoveredUexpBases.size),
+    packagesParsed: bpPackagesParsed > 0 ? bpPackagesParsed : examinedAssetsCount,
+    exportsInspected: bpExportsInspected,
+    ftextValuesDiscovered: Math.max(bpFtextValuesDiscovered, ftextEntriesCount),
+    kismetTextConstantsFound: bpKismetTextConstantsFound,
+    validGameStringsAccepted: bpValidGameStringsAccepted,
+    rejectedCount: bpRejectedCount,
+    rejectionReasons: bpRejectionReasons,
+    deduplicatedCount: bpDeduplicatedCount,
+    failedPackages: bpFailedPackages,
+    failedPaths: bpFailedPackages.map((fp) => fp.path),
+  };
 
   const elapsedSeconds = Math.round((Date.now() - startMs) / 1000);
 
@@ -1240,6 +1507,38 @@ export async function autoAnalyzeAndExtractGame(params: {
     appendAll(warnings, targetInventory.diagnosticWarnings);
   }
 
+  const sampleForScript = filteredEntries
+    .slice(0, 80)
+    .map((e) => e.sourceText)
+    .join(' ');
+  const detectedScriptInfo = sampleForScript.trim() ? detectScriptFromTextSample(sampleForScript) : null;
+
+  const adaptivePlan = buildUeAdaptiveExtractionPlan({
+    gameDir: safeGameDir,
+    gameName: inspected.name ?? path.basename(safeGameDir),
+    sourceLanguage: selectedPrimaryCulture !== 'unknown' ? selectedPrimaryCulture : undefined,
+    targetLanguage: targetLang,
+    detectedTextScript: detectedScriptInfo?.script,
+    containers: containerInspections,
+    resourceReports,
+    entries: filteredEntries,
+    assetPaths: assets.map((a) => a.relativePath),
+    blueprintDiagnostics,
+    exclusionBreakdown: {
+      engineExcluded: ownershipBreakdown.engineExcluded,
+      enginePluginExcluded: ownershipBreakdown.enginePluginExcluded,
+      secondaryCultureExcluded: secondaryCultureExcludedCount,
+      nonTextExcluded: nonTextExcludedCount,
+      invalidExcluded: invalidCount,
+      duplicateExcluded: duplicateCount,
+    },
+    adaptiveEscalationTriggered,
+  });
+
+  if (adaptivePlan.incompleteCoverageWarning) {
+    warnings.push(adaptivePlan.incompleteCoverageWarning);
+  }
+
   const totalEngineExcluded = ownershipBreakdown.engineExcluded + ownershipBreakdown.enginePluginExcluded;
   const extractionOutcome: AutoExtractionSummary['extractionOutcome'] =
     filteredEntries.length > 0
@@ -1249,11 +1548,13 @@ export async function autoAnalyzeAndExtractGame(params: {
         : 'no_localization_found';
 
   let nextRecommendedAction: string;
-  if (extractionOutcome === 'game_text_extracted') {
+  if (adaptivePlan.incompleteCoverageWarning) {
+    nextRecommendedAction = adaptivePlan.incompleteCoverageWarning;
+  } else if (extractionOutcome === 'game_text_extracted') {
     nextRecommendedAction =
       totalEngineExcluded > 0
-        ? `Game localization extracted successfully (${filteredEntries.length} unique entries). ${totalEngineExcluded} Engine/plugin entries remain excluded from the translation queue.`
-        : `Game localization extracted successfully (${filteredEntries.length} unique entries).`;
+        ? `Game localization extracted successfully (${filteredEntries.length} records / ${adaptivePlan.uniqueTextCount} unique texts; ${adaptivePlan.primaryStrategy}). ${totalEngineExcluded} Engine/plugin entries remain excluded from the translation queue.`
+        : `Game localization extracted successfully (${filteredEntries.length} records / ${adaptivePlan.uniqueTextCount} unique texts; ${adaptivePlan.primaryStrategy}).`;
   } else if (extractionOutcome === 'engine_only_no_game_text') {
     nextRecommendedAction = !ueHelperUsed
       ? 'Only Engine/plugin .locres resources were found and QartuUeHelper is unavailable. Install QartuUeHelper (or verify AES key / archive access) to extract game-owned FText properties from .uasset Blueprints, Widgets, StringTables, and DataTables.'
@@ -1273,6 +1574,8 @@ export async function autoAnalyzeAndExtractGame(params: {
     extractedFontFiles: fonts.length,
     extractedAudioFiles: audioAssets.length,
     extractedTextStrings: filteredEntries.length,
+    recordCount: adaptivePlan.recordCount,
+    uniqueTextCount: adaptivePlan.uniqueTextCount,
     unstructuredCandidateStrings: rawCandidatesCount,
     ueHelperUsed,
     selectedPrimaryCulture,
@@ -1281,6 +1584,9 @@ export async function autoAnalyzeAndExtractGame(params: {
     advancedCandidatesCount: advancedCandidates.length,
     extractionOutcome,
     ownershipBreakdown,
+    blueprintDiagnostics,
+    adaptivePlan,
+    locmetaFiles: adaptivePlan.locmetaAssociations.length > 0 ? adaptivePlan.locmetaAssociations : undefined,
     nextRecommendedAction,
     adaptiveEscalationTriggered,
     counts,
@@ -1320,6 +1626,8 @@ export async function autoAnalyzeAndExtractGame(params: {
       steamAppId,
       platform: steamAppId ? 'steam' : inspected.platform,
       extractionProfile: profile,
+      detectedProjectRoot: adaptivePlan.detectedProjectRoot,
+      adaptivePlan,
       lastExtractionCounts: counts,
       lastExtractionResources: resourceReports,
     },

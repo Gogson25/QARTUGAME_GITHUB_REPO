@@ -20,6 +20,8 @@ import {
   verifyLocresRoundTrip,
   writeLocresOptimizedV3,
 } from '../../src/shared/parsers/locresParser.js';
+import { parseLocmeta, writeLocmetaV1 } from '../../src/shared/parsers/locmetaParser.js';
+import { detectUnrealProjectRootAdaptive } from './ueAdaptivePlanner.js';
 import { serializeSubtitles } from '../../src/shared/parsers/textFormats.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
 import {
@@ -286,6 +288,14 @@ export function detectUnrealProjectRootFromGameDir(gameDir?: string): string | n
       if (fs.existsSync(paksDir) && fs.statSync(paksDir).isDirectory()) {
         return d.name;
       }
+    }
+    const adaptive = detectUnrealProjectRootAdaptive({ gameDir });
+    if (
+      adaptive.projectRoot &&
+      adaptive.projectRoot !== 'Game' &&
+      adaptive.evidence.some((e) => e.startsWith('uproject:') || e.startsWith('dir:') || e.startsWith('shipping_exe:'))
+    ) {
+      return adaptive.projectRoot;
     }
   } catch {
     return null;
@@ -579,13 +589,13 @@ function findOriginalCultureLocresPath(params: {
   return null;
 }
 
-function detectLocmetaPresence(params: {
+function findOriginalLocmetaPath(params: {
   dataDir?: string;
   projectId?: string;
   gameDir?: string;
   projectRoot: string;
   targetName: string;
-}): boolean {
+}): string | null {
   const metaName = `${params.targetName}.locmeta`;
   const directCandidates: string[] = [];
   if (params.gameDir) {
@@ -595,13 +605,19 @@ function detectLocmetaPresence(params: {
     );
   }
   for (const c of directCandidates) {
-    if (fs.existsSync(c)) return true;
+    if (fs.existsSync(c)) {
+      try {
+        if (fs.statSync(c).isFile()) return c;
+      } catch {
+        // ignore unreadable
+      }
+    }
   }
 
   for (const extractRoot of getProjectExtractSearchRoots(params.dataDir, params.projectId)) {
     if (fs.existsSync(extractRoot)) {
       const metaLower = metaName.toLowerCase();
-      let found = false;
+      let found: string | null = null;
       const walk = (dir: string, depth: number) => {
         if (found || depth > 7) return;
         try {
@@ -611,7 +627,7 @@ function detectLocmetaPresence(params: {
             if (entry.isDirectory()) {
               walk(full, depth + 1);
             } else if (entry.isFile() && entry.name.toLowerCase() === metaLower) {
-              found = true;
+              found = full;
             }
           }
         } catch {
@@ -619,10 +635,20 @@ function detectLocmetaPresence(params: {
         }
       };
       walk(extractRoot, 0);
-      if (found) return true;
+      if (found) return found;
     }
   }
-  return false;
+  return null;
+}
+
+function detectLocmetaPresence(params: {
+  dataDir?: string;
+  projectId?: string;
+  gameDir?: string;
+  projectRoot: string;
+  targetName: string;
+}): boolean {
+  return findOriginalLocmetaPath(params) !== null;
 }
 
 async function verifyPackedArchiveIndex(params: {
@@ -1221,7 +1247,7 @@ function stageSubtitleFilesToDir(params: {
   return { stagedRelativePaths, warnings, stagedCount };
 }
 
-function stageLocalizationTargetsToDir(params: {
+export function stageLocalizationTargetsToDir(params: {
   stageRoot: string;
   entries: TranslationEntry[];
   project?: GameProject | null;
@@ -1473,6 +1499,56 @@ function stageLocalizationTargetsToDir(params: {
       stagedRelativePaths.push(relPosix);
       totalBytesWritten += locresBin.byteLength;
       wroteAny = true;
+    }
+
+    // If a new culture (e.g. ka) was emitted alongside an existing .locmeta, ensure CompiledCultures includes it
+    if (
+      !target.isEngineResource &&
+      (params.strategy === 'new_culture' || params.strategy === 'both') &&
+      params.targetLang?.trim()
+    ) {
+      const origLocmeta = findOriginalLocmetaPath({
+        dataDir: params.dataDir,
+        projectId: params.projectId,
+        gameDir: params.gameDir,
+        projectRoot: effectiveRoot,
+        targetName: target.targetName,
+      });
+      if (origLocmeta) {
+        try {
+          const parsedMeta = parseLocmeta(fs.readFileSync(origLocmeta));
+          const mergedCultures = Array.from(
+            new Set([...parsedMeta.compiledCultures, ...culturesToWrite, params.targetLang.trim()]),
+          );
+          const alreadyCompiled = parsedMeta.compiledCultures.some(
+            (c) => c.toLowerCase() === params.targetLang.trim().toLowerCase(),
+          );
+          if (!alreadyCompiled) {
+            const updatedMetaBin = Buffer.from(
+              writeLocmetaV1({
+                nativeCulture: parsedMeta.nativeCulture || target.sourceCulture || 'en',
+                nativeLocRes:
+                  parsedMeta.nativeLocRes ||
+                  `${parsedMeta.nativeCulture || target.sourceCulture || 'en'}/${target.fileName}`,
+                compiledCultures: mergedCultures,
+              }),
+            );
+            const relMetaPosix = path.posix.join(
+              effectiveRoot,
+              'Content',
+              'Localization',
+              target.targetName,
+              `${target.targetName}.locmeta`,
+            );
+            const absMetaOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relMetaPosix));
+            fs.mkdirSync(path.dirname(absMetaOut), { recursive: true });
+            fs.writeFileSync(absMetaOut, updatedMetaBin);
+            stagedRelativePaths.push(relMetaPosix);
+          }
+        } catch {
+          // Non-fatal if original .locmeta cannot be parsed cleanly
+        }
+      }
     }
 
     totalEntriesWritten += target.entries.length;

@@ -278,6 +278,13 @@ export async function extractStringsWithUeHelper(params: {
   warnings: string[];
   parsedAssets?: number;
   examinedAssets?: number;
+  uexpFilesFound?: number;
+  exportsInspected?: number;
+  ftextValuesDiscovered?: number;
+  kismetTextConstantsFound?: number;
+  blueprintPackagesDiscovered?: number;
+  blueprintPackagesParsed?: number;
+  failedPackages?: Array<{ path: string; reason: string }>;
   error?: string;
 }> {
   const res = await runUeHelper({
@@ -299,6 +306,13 @@ export async function extractStringsWithUeHelper(params: {
       warnings?: string[];
       parsedAssets?: number;
       examinedAssets?: number;
+      uexpFilesFound?: number;
+      exportsInspected?: number;
+      ftextValuesDiscovered?: number;
+      kismetTextConstantsFound?: number;
+      blueprintPackagesDiscovered?: number;
+      blueprintPackagesParsed?: number;
+      failedPackages?: Array<{ path: string; reason: string }>;
     };
     return {
       ok: true,
@@ -306,6 +320,13 @@ export async function extractStringsWithUeHelper(params: {
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
       parsedAssets: typeof parsed.parsedAssets === 'number' ? parsed.parsedAssets : undefined,
       examinedAssets: typeof parsed.examinedAssets === 'number' ? parsed.examinedAssets : undefined,
+      uexpFilesFound: typeof parsed.uexpFilesFound === 'number' ? parsed.uexpFilesFound : undefined,
+      exportsInspected: typeof parsed.exportsInspected === 'number' ? parsed.exportsInspected : undefined,
+      ftextValuesDiscovered: typeof parsed.ftextValuesDiscovered === 'number' ? parsed.ftextValuesDiscovered : undefined,
+      kismetTextConstantsFound: typeof parsed.kismetTextConstantsFound === 'number' ? parsed.kismetTextConstantsFound : undefined,
+      blueprintPackagesDiscovered: typeof parsed.blueprintPackagesDiscovered === 'number' ? parsed.blueprintPackagesDiscovered : undefined,
+      blueprintPackagesParsed: typeof parsed.blueprintPackagesParsed === 'number' ? parsed.blueprintPackagesParsed : undefined,
+      failedPackages: Array.isArray(parsed.failedPackages) ? parsed.failedPackages : undefined,
     };
   } catch (err) {
     return {

@@ -719,6 +719,8 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
             gameDir,
             engine,
             archiveFormats,
+            detectedProjectRoot: autoSummary?.adaptivePlan?.detectedProjectRoot,
+            lastExtractionResources: autoSummary?.resources,
           } as GameProject)
         : '',
       patchPathVerified: false,
@@ -726,6 +728,10 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       aiInstructions: 'თარგმნე ბუნებრივ ქართულ ენაზე, შეინარჩუნე პერსონაჟების ხასიათი და ყველა ტექნიკური ცვლადი.',
       lastModified: now,
       createdAt: now,
+      detectedProjectRoot: autoSummary?.adaptivePlan?.detectedProjectRoot,
+      adaptivePlan: autoSummary?.adaptivePlan,
+      lastExtractionCounts: autoSummary?.counts,
+      lastExtractionResources: autoSummary?.resources,
       stats: {
         totalStrings: finalEntries.length,
         translatedStrings: finalEntries.filter((e) => e.status === 'translated' || e.status === 'verified').length,
@@ -1462,6 +1468,36 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     <span>FText: {(autoSummary.counts.ftextEntries ?? 0).toLocaleString()}</span>
                     {autoSummary.adaptiveEscalationTriggered && (
                       <span>{isKa ? 'ადაპტური UAsset სკანირება ჩაირთო' : 'Adaptive UAsset scan active'}</span>
+                    )}
+                  </div>
+                )}
+                {autoSummary.blueprintDiagnostics && (
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                    <span>BP: {autoSummary.blueprintDiagnostics.blueprintPackagesDiscovered.toLocaleString()}</span>
+                    <span>.uasset/.uexp: {autoSummary.blueprintDiagnostics.uassetFilesFound.toLocaleString()}/{autoSummary.blueprintDiagnostics.uexpFilesFound.toLocaleString()}</span>
+                    <span>{isKa ? 'ექსპორტები' : 'Exports'}: {autoSummary.blueprintDiagnostics.exportsInspected.toLocaleString()}</span>
+                    {autoSummary.blueprintDiagnostics.kismetTextConstantsFound > 0 && (
+                      <span>EX_TextConst: {autoSummary.blueprintDiagnostics.kismetTextConstantsFound.toLocaleString()}</span>
+                    )}
+                    {autoSummary.blueprintDiagnostics.failedPackages.length > 0 && (
+                      <span className="text-[var(--qg-error)]">
+                        {isKa ? 'ვერ გაიხსნა' : 'Failed'}: {autoSummary.blueprintDiagnostics.failedPackages.length.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {autoSummary.adaptivePlan && (
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                    <span>Root: {autoSummary.adaptivePlan.detectedProjectRoot}</span>
+                    <span>Strategy: {autoSummary.adaptivePlan.primaryStrategy}</span>
+                    <span>
+                      Records/Unique: {autoSummary.adaptivePlan.recordCount.toLocaleString()}/
+                      {autoSummary.adaptivePlan.uniqueTextCount.toLocaleString()}
+                    </span>
+                    {autoSummary.adaptivePlan.locmetaAssociations.length > 0 && (
+                      <span>
+                        LocMeta: {autoSummary.adaptivePlan.locmetaAssociations.map((m) => `${m.targetName}(v${m.version}:${m.nativeCulture})`).join(', ')}
+                      </span>
                     )}
                   </div>
                 )}

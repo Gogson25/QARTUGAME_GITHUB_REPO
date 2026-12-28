@@ -9,6 +9,7 @@ import type {
   TranslationEntry,
 } from '../../src/shared/types.js';
 import { parseLocres } from '../../src/shared/parsers/locresParser.js';
+import { parseLocmeta } from '../../src/shared/parsers/locmetaParser.js';
 import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
 import {
   classifyExtractionCategory,
@@ -109,6 +110,7 @@ export function extractAssetsFromDisk(
     let fileSizeBytes = 0;
     let sha256: string | undefined;
     let locresVersion: number | undefined;
+    let uniqueValueCount: number | undefined;
     let parserUsed: ExtractionResourceReport['parserUsed'] = 'none';
     let resourceType: ResourceType = 'TEXT_RESOURCE';
 
@@ -153,6 +155,7 @@ export function extractAssetsFromDisk(
         const buf = fs.readFileSync(absPath);
         const parsed = parseLocres(buf);
         locresVersion = parsed.version;
+        uniqueValueCount = parsed.uniqueValueCount;
         const pw = parsed.warnings.map((w) => `${fileName}: ${w}`);
         appendAll(warnings, pw);
         appendAll(fileWarnings, pw);
@@ -183,28 +186,68 @@ export function extractAssetsFromDisk(
       } else if (ext === '.locmeta') {
         parserUsed = 'parseLocmeta';
         resourceType = 'LOCALIZATION_RESOURCE';
-        resourceReports.push({
-          id: `res_${pathIdx}_${entries.length}`,
-          archivePath: archiveLabel,
-          internalPath: cleanRel,
-          detectedLanguage: cultureInfo.culture,
-          isEngineResource: isEngine,
-          isModResource: isMod,
-          localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
-          ownership: ownershipInfo.ownership,
-          ownershipReason: ownershipInfo.reason,
-          pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
-          resourceType,
-          parserUsed,
-          rawEntriesFound: 0,
-          validEntriesCount: 0,
-          duplicateCount: 0,
-          invalidCount: 0,
-          status: 'parsed',
-          includedInMainTable: false,
-          warnings: ['Metadata header (.locmeta) referencing companion .locres targets.'],
-          errors: [],
-        });
+        try {
+          const parsedMeta = parseLocmeta(fs.readFileSync(absPath));
+          const resolvedLang = parsedMeta.nativeCulture || (cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'unknown');
+          resourceReports.push({
+            id: `res_${pathIdx}_${entries.length}`,
+            archivePath: archiveLabel,
+            internalPath: cleanRel,
+            detectedLanguage: resolvedLang,
+            isEngineResource: isEngine,
+            isModResource: isMod,
+            localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
+            locmetaVersion: parsedMeta.version,
+            locmetaNativeCulture: parsedMeta.nativeCulture,
+            locmetaNativeLocRes: parsedMeta.nativeLocRes,
+            locmetaCompiledCultures: parsedMeta.compiledCultures,
+            ownership: ownershipInfo.ownership,
+            ownershipReason: ownershipInfo.reason,
+            pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
+            resourceType,
+            parserUsed,
+            rawEntriesFound: 0,
+            validEntriesCount: 0,
+            duplicateCount: 0,
+            invalidCount: 0,
+            fileSizeBytes,
+            sha256,
+            status: 'parsed',
+            includedInMainTable: false,
+            warnings: [
+              `LocMeta v${parsedMeta.version}: NativeCulture=${parsedMeta.nativeCulture || 'none'}, NativeLocRes=${parsedMeta.nativeLocRes || 'none'}, CompiledCultures=[${parsedMeta.compiledCultures.join(', ')}]`,
+              ...parsedMeta.warnings,
+            ],
+            errors: [],
+          });
+        } catch (metaErr) {
+          const metaMsg = metaErr instanceof Error ? metaErr.message : String(metaErr);
+          warnings.push(`${fileName}: ${metaMsg}`);
+          resourceReports.push({
+            id: `res_${pathIdx}_${entries.length}`,
+            archivePath: archiveLabel,
+            internalPath: cleanRel,
+            detectedLanguage: cultureInfo.culture,
+            isEngineResource: isEngine,
+            isModResource: isMod,
+            localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
+            ownership: ownershipInfo.ownership,
+            ownershipReason: ownershipInfo.reason,
+            pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
+            resourceType,
+            parserUsed,
+            rawEntriesFound: 0,
+            validEntriesCount: 0,
+            duplicateCount: 0,
+            invalidCount: 0,
+            fileSizeBytes,
+            sha256,
+            status: 'error',
+            includedInMainTable: false,
+            warnings: [],
+            errors: [metaMsg],
+          });
+        }
         continue;
       } else if (ext === '.po' || ext === '.pot') {
         parserUsed = 'parsePo';
@@ -487,6 +530,7 @@ export function extractAssetsFromDisk(
           isModResource: isMod,
           localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
           locresVersion,
+          uniqueValueCount,
           ownership: ownershipInfo.ownership,
           ownershipReason: ownershipInfo.reason,
           pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,

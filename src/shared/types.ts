@@ -151,6 +151,8 @@ export interface GameProject {
   lastExtractionCounts?: ExtractionScanCounts;
   lastExtractionResources?: ExtractionResourceReport[];
   extractionHistory?: ExtractionRunHistoryEntry[];
+  detectedProjectRoot?: string;
+  adaptivePlan?: UeAdaptiveExtractionPlan;
 }
 
 export interface ProjectStats {
@@ -246,6 +248,11 @@ export interface ExtractionResourceReport {
   isModResource?: boolean;
   localizationTarget?: string;
   locresVersion?: number;
+  uniqueValueCount?: number;
+  locmetaVersion?: number;
+  locmetaNativeCulture?: string;
+  locmetaNativeLocRes?: string;
+  locmetaCompiledCultures?: string[];
   ownership?: LocalizationTargetOwnership;
   ownershipReason?: string;
   pluginName?: string;
@@ -1568,6 +1575,104 @@ export interface ExtractionOwnershipBreakdown {
   unknownCount: number;
 }
 
+export interface BlueprintFailedPackage {
+  path: string;
+  reason: string;
+}
+
+export interface BlueprintExtractionDiagnostics {
+  blueprintPackagesDiscovered: number;
+  uassetFilesFound: number;
+  uexpFilesFound: number;
+  packagesParsed: number;
+  exportsInspected: number;
+  ftextValuesDiscovered: number;
+  kismetTextConstantsFound: number;
+  validGameStringsAccepted: number;
+  rejectedCount: number;
+  rejectionReasons: Record<string, number>;
+  deduplicatedCount: number;
+  failedPackages: BlueprintFailedPackage[];
+  /** Unparsed/failed resource paths for quick diagnostic inspection. */
+  failedPaths: string[];
+}
+
+export type UeExtractionStrategy =
+  | 'localization_target_first'
+  | 'asset_ftext_first'
+  | 'string_table_datatable_assisted'
+  | 'blueprint_umg_assisted'
+  | 'plugin_target_aware'
+  | 'polyglot_custom_source_aware'
+  | 'hybrid';
+
+export interface UeContainerInspection {
+  relativePath: string;
+  format: 'pak' | 'iostore' | 'loose';
+  pakVersion?: number;
+  encrypted: boolean;
+  encryptionKeyGuid?: string;
+  compressionMethods?: string[];
+  mountPoint?: string;
+  companionUtocUcas?: boolean;
+  entryCount?: number;
+}
+
+export interface LocmetaInspectionRecord {
+  internalPath: string;
+  archivePath: string;
+  targetName: string;
+  projectRoot: string;
+  ownership: LocalizationTargetOwnership;
+  version: number;
+  nativeCulture: string;
+  nativeLocRes: string;
+  compiledCultures: string[];
+  associatedLocresPaths: string[];
+  warnings: string[];
+}
+
+export interface UeCultureContext {
+  physicalFolderCultures: string[];
+  locmetaNativeCultures: string[];
+  compiledCultures: string[];
+  userSourceLanguage?: string;
+  userTargetLanguage: string;
+  detectedTextScript?: string;
+}
+
+export interface UeAdaptiveExtractionPlan {
+  detectedProjectRoot: string;
+  projectRootEvidence: string[];
+  ueVersionHint: string;
+  containers: UeContainerInspection[];
+  locmetaAssociations: LocmetaInspectionRecord[];
+  locresVersionSummary: Array<{
+    path: string;
+    targetName: string;
+    culture: string;
+    version: number;
+    ownership: LocalizationTargetOwnership;
+    recordCount: number;
+    uniqueValueCount: number;
+  }>;
+  cultureContext: UeCultureContext;
+  primaryStrategy: UeExtractionStrategy;
+  selectedStrategies: UeExtractionStrategy[];
+  strategyReasons: string[];
+  incompleteCoverageWarning?: string;
+  recordCount: number;
+  uniqueTextCount: number;
+  exclusionBreakdown: {
+    engineExcluded: number;
+    enginePluginExcluded: number;
+    secondaryCultureExcluded: number;
+    nonTextExcluded: number;
+    invalidExcluded: number;
+    duplicateExcluded: number;
+  };
+}
+
 export interface AutoExtractionSummary {
   gameName: string;
   engine: GameEngineType;
@@ -1578,6 +1683,8 @@ export interface AutoExtractionSummary {
   extractedFontFiles: number;
   extractedAudioFiles: number;
   extractedTextStrings: number;
+  recordCount?: number;
+  uniqueTextCount?: number;
   unstructuredCandidateStrings: number;
   ueHelperUsed: boolean;
   selectedPrimaryCulture?: string;
@@ -1586,6 +1693,9 @@ export interface AutoExtractionSummary {
   advancedCandidatesCount: number;
   extractionOutcome?: ExtractionOutcome;
   ownershipBreakdown?: ExtractionOwnershipBreakdown;
+  blueprintDiagnostics?: BlueprintExtractionDiagnostics;
+  adaptivePlan?: UeAdaptiveExtractionPlan;
+  locmetaFiles?: LocmetaInspectionRecord[];
   nextRecommendedAction?: string;
   adaptiveEscalationTriggered?: boolean;
   counts: ExtractionScanCounts;
