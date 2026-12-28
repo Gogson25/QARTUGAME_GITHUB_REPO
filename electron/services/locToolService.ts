@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { appendAll } from '../../src/shared/arrayUtils.js';
 import { getInstalledToolExecutable } from './dependencyManager.js';
 
 export interface ToolRunResult {
@@ -225,7 +226,7 @@ export async function runUeHelper(params: {
         try {
           const parsed = JSON.parse(bRes.stdout.trim()) as { files?: string[] };
           if (Array.isArray(parsed.files)) {
-            allFiles.push(...parsed.files);
+            appendAll(allFiles, parsed.files);
           }
         } catch {
           // ignore parsing error if output had non-json logs

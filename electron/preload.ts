@@ -323,6 +323,29 @@ const api: ElectronQartuAPI = {
   clipboardReadText: () => ipcRenderer.invoke('clipboard:readText') as Promise<string>,
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:writeText', text) as Promise<boolean>,
   contextMenuClaimCustom: () => ipcRenderer.sendSync('context-menu:claim') as boolean,
+  cancelAnalysisJob: (jobId) => ipcRenderer.invoke('game:cancelJob', jobId) as Promise<boolean>,
+  getLauncherInstallShortcuts: () =>
+    ipcRenderer.invoke('game:getLauncherShortcuts') as ReturnType<NonNullable<ElectronQartuAPI['getLauncherInstallShortcuts']>>,
+  fontsGetGoogleCatalog: () =>
+    ipcRenderer.invoke('fonts:getGoogleCatalog') as ReturnType<NonNullable<ElectronQartuAPI['fontsGetGoogleCatalog']>>,
+  fontsSyncGoogleCatalog: (apiKey) =>
+    ipcRenderer.invoke('fonts:syncGoogleCatalog', apiKey) as ReturnType<NonNullable<ElectronQartuAPI['fontsSyncGoogleCatalog']>>,
+  fontsDownloadGoogleFont: (params) =>
+    ipcRenderer.invoke('fonts:downloadGoogleFont', params) as ReturnType<NonNullable<ElectronQartuAPI['fontsDownloadGoogleFont']>>,
+  diagExportZip: (projectId) =>
+    ipcRenderer.invoke('diag:exportZip', projectId) as ReturnType<NonNullable<ElectronQartuAPI['diagExportZip']>>,
+  diagGetLogsInfo: () =>
+    ipcRenderer.invoke('diag:getLogsInfo') as ReturnType<NonNullable<ElectronQartuAPI['diagGetLogsInfo']>>,
+  diagOpenLogsDir: () => ipcRenderer.invoke('diag:openLogsDir') as Promise<boolean>,
+  windowMinimize: () => ipcRenderer.invoke('window:minimize') as Promise<boolean>,
+  windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize') as Promise<boolean>,
+  windowClose: () => ipcRenderer.invoke('window:close') as Promise<boolean>,
+  windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized') as Promise<boolean>,
+  onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => {
+    const listener = (_event: unknown, payload: unknown) => callback(Boolean(payload));
+    ipcRenderer.on('window:maximizedChanged', listener);
+    return () => ipcRenderer.removeListener('window:maximizedChanged', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('qartuAPI', api);

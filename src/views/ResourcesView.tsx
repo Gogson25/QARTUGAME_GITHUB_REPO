@@ -44,6 +44,7 @@ interface ResourcesViewProps {
   onImportUserFonts: (
     files?: File[],
   ) => Promise<{ importedCount: number; skippedDuplicates: string[]; rejected: Array<{ fileName: string; reason: string }> }>;
+  onUserFontInstalled?: (font: UserFontItem) => void;
   onRenameUserFont: (fontId: string, newName: string) => Promise<void> | void;
   onUpdateUserFontLicense?: (fontId: string, license: string, redistributable: boolean) => Promise<void> | void;
   onDeleteUserFont: (fontId: string) => Promise<void> | void;
@@ -130,6 +131,7 @@ export function ResourcesView(props: ResourcesViewProps) {
             onSaveFontAssignments={props.onSaveFontAssignments}
             onScanGameFonts={props.onScanGameFonts}
             onImportUserFonts={props.onImportUserFonts}
+            onUserFontInstalled={props.onUserFontInstalled}
             onRenameUserFont={props.onRenameUserFont}
             onUpdateUserFontLicense={props.onUpdateUserFontLicense}
             onDeleteUserFont={props.onDeleteUserFont}

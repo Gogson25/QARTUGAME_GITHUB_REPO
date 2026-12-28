@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { ArtworkCandidate, ArtworkMetadata } from '../../src/shared/types.js';
 import type { QartuDatabase } from './database.js';
+import { getAppLogger } from './loggerService.js';
 
 export const ALLOWED_ARTWORK_API_HOSTS = new Set([
   'store.steampowered.com',
@@ -38,26 +39,49 @@ export function isAllowedArtworkHost(
 
 export function normalizeGameTitleForSearch(rawTitle: string): string {
   return rawTitle
+    .replace(/[’‘`´]/g, "'")
     .replace(/\b(win64|win32|shipping|retail|edition|definitive|goty|remastered|build\s*\d+)\b/gi, ' ')
     .replace(/[_.-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2') // split CamelCase folders like MariesRoom -> Maries Room
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function titleSimilarityScore(query: string, candidate: string): number {
+export function titleSimilarityScore(query: string, candidate: string): number {
   const q = normalizeGameTitleForSearch(query).toLowerCase();
   const c = normalizeGameTitleForSearch(candidate).toLowerCase();
   if (!q || !c) return 0;
   if (q === c) return 100;
-  if (c.includes(q) || q.includes(c)) return 85;
-  const qTokens = new Set(q.split(' ').filter((t) => t.length >= 2));
-  const cTokens = new Set(c.split(' ').filter((t) => t.length >= 2));
+  const qStrip = q.replace(/['":!?&()[\],]/g, '').replace(/\s+/g, ' ').trim();
+  const cStrip = c.replace(/['":!?&()[\],]/g, '').replace(/\s+/g, ' ').trim();
+  if (qStrip && qStrip === cStrip) return 96;
+  const qCompact = qStrip.replace(/\s+/g, '');
+  const cCompact = cStrip.replace(/\s+/g, '');
+  if (qCompact && qCompact === cCompact) return 95;
+  if (cStrip.includes(qStrip) || qStrip.includes(cStrip)) return 85;
+  const qTokens = new Set(qStrip.split(' ').filter((t) => t.length >= 2));
+  const cTokens = new Set(cStrip.split(' ').filter((t) => t.length >= 2));
   if (qTokens.size === 0 || cTokens.size === 0) return 20;
   let overlap = 0;
   for (const t of qTokens) {
     if (cTokens.has(t)) overlap += 1;
   }
   return Math.round((overlap / Math.max(qTokens.size, cTokens.size)) * 80);
+}
+
+export function buildSteamCoverFallbackUrls(appId: string, headerImageHint?: string): string[] {
+  const urls: string[] = [
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900_2x.jpg`,
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900.jpg`,
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`,
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/capsule_616x353.jpg`,
+  ];
+  if (headerImageHint && isAllowedArtworkHost(headerImageHint, 'image')) {
+    urls.push(headerImageHint);
+  }
+  return Array.from(new Set(urls));
 }
 
 async function fetchAllowlistedWithRedirects(
@@ -438,17 +462,26 @@ async function downloadAndCacheImage(params: {
     };
   }
 
-  const urlsToTry = [params.candidate.imageUrl];
+  const urlsToTry: string[] = [params.candidate.imageUrl];
   if (params.candidate.thumbnailUrl && params.candidate.thumbnailUrl !== params.candidate.imageUrl) {
     urlsToTry.push(params.candidate.thumbnailUrl);
   }
+  if (params.candidate.source === 'steam' && params.candidate.steamAppId && /^\d+$/.test(params.candidate.steamAppId)) {
+    for (const fallbackUrl of buildSteamCoverFallbackUrls(params.candidate.steamAppId, params.candidate.thumbnailUrl)) {
+      if (!urlsToTry.includes(fallbackUrl)) {
+        urlsToTry.push(fallbackUrl);
+      }
+    }
+  }
 
+  const logger = getAppLogger();
   let lastErr = 'Unable to download cover image.';
   for (const targetUrl of urlsToTry) {
     try {
       const res = await fetchAllowlistedWithRedirects(targetUrl, { method: 'GET' }, 'image', 12000);
       if (!res.ok) {
         lastErr = `HTTP ${res.status} fetching cover`;
+        logger?.warn('artwork:download', `${lastErr} (${targetUrl})`, { projectId: params.projectId });
         continue;
       }
       const contentType = res.headers.get('content-type') || '';
@@ -465,6 +498,10 @@ async function downloadAndCacheImage(params: {
       const { mime, ext } = guessMimeAndExt(targetUrl, contentType);
       const localPath = path.join(params.cacheRoot, `${safeId}${ext}`);
       fs.writeFileSync(localPath, buf);
+      logger?.info('artwork:download', `Cached cover for ${params.candidate.title}`, {
+        projectId: params.projectId,
+        meta: { source: params.candidate.source, url: targetUrl, sizeBytes: buf.byteLength },
+      });
       return {
         projectId: params.projectId,
         source: params.candidate.source,
@@ -479,6 +516,7 @@ async function downloadAndCacheImage(params: {
       };
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
+      logger?.warn('artwork:download', `Cover fetch error (${targetUrl}): ${lastErr}`, { projectId: params.projectId });
     }
   }
 

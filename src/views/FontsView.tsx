@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   FolderSearch,
+  Globe,
   GripVertical,
   Info,
   Layers,
@@ -67,6 +68,8 @@ import { readBrowserFontBinary, registerFontFaceFromBytes } from '../shared/brow
 import { FontDiagnosticsModal } from '../components/FontDiagnosticsModal';
 import { FontPickerModal } from '../components/FontPickerModal';
 import { FontComparisonModal } from '../components/FontComparisonModal';
+import { GoogleFontsPanel } from '../components/GoogleFontsPanel';
+import { InfoPopover } from '../components/ui/InfoPopover';
 
 export interface GlobalUserFontUsageEntry {
   totalAssignments: number;
@@ -89,6 +92,7 @@ export interface FontsViewProps {
   onImportUserFonts: (
     files?: File[],
   ) => Promise<{ importedCount: number; skippedDuplicates: string[]; rejected: Array<{ fileName: string; reason: string }> }>;
+  onUserFontInstalled?: (font: UserFontItem) => void;
   onRenameUserFont: (fontId: string, newName: string) => Promise<void> | void;
   onUpdateUserFontLicense?: (fontId: string, license: string, redistributable: boolean) => Promise<void> | void;
   onDeleteUserFont: (fontId: string) => Promise<void> | void;
@@ -198,6 +202,7 @@ export function FontsView({
   onSaveFontAssignments,
   onScanGameFonts,
   onImportUserFonts,
+  onUserFontInstalled,
   onRenameUserFont,
   onUpdateUserFontLicense,
   onDeleteUserFont,
@@ -225,6 +230,7 @@ export function FontsView({
   const [comparisonModalFontId, setComparisonModalFontId] = useState<string | null>(null);
   const [diagnosticsModalOpen, setDiagnosticsModalOpen] = useState(false);
   const [diagnosticsInitialTab, setDiagnosticsInitialTab] = useState<'issues' | 'screens' | 'subtitle'>('issues');
+  const [googleFontsOpen, setGoogleFontsOpen] = useState(false);
 
   // Live Preview Controls
   const [specimenText, setSpecimenText] = useState(DEFAULT_SPECIMEN);
@@ -1017,6 +1023,27 @@ export function FontsView({
           >
             {importing ? (isKa ? 'იმპორტი…' : 'Importing…') : isKa ? 'ფონტის ატვირთვა' : 'Upload a font'}
           </Button>
+
+          <span className="inline-flex items-center gap-1">
+            <Button
+              type="button"
+              variant="subtle"
+              size="sm"
+              leftIcon={<Globe className="h-3.5 w-3.5" />}
+              onClick={() => setGoogleFontsOpen(true)}
+            >
+              Google Fonts
+            </Button>
+            <InfoPopover
+              lang={lang}
+              titleKa="Google Fonts ბიბლიოთეკა"
+              titleEn="Google Fonts Library"
+              whatKa="ოფლაინ კატალოგიდან და Google Fonts-დან TTF/OTF ფონტების ჩამოტვირთვა."
+              whatEn="Browse and download open-license TTF/OTF fonts directly into your local library."
+              whyKa="ჩამოტვირთული ფონტები ინახება ლოკალურად და მუშაობს ინტერნეტის გარეშე ყველა პროექტში."
+              whyEn="Downloaded fonts are SFNT-validated, saved offline, and reusable across all projects."
+            />
+          </span>
 
           <Button
             type="button"
@@ -1898,6 +1925,41 @@ export function FontsView({
           setGameFilter('all');
         }}
       />
+
+      <ModalShell
+        open={googleFontsOpen}
+        onClose={() => setGoogleFontsOpen(false)}
+        maxWidth="max-w-4xl"
+        icon={<Globe className="h-4 w-4" />}
+        title={isKa ? 'Google Fonts ბიბლიოთეკა' : 'Google Fonts Library'}
+        subtitle={
+          isKa
+            ? 'ჩამოტვირთეთ ოფლაინ-თავისებადი ფონტები ლოკალურ ბიბლიოთეკაში ყველა პროექტისთვის'
+            : 'Download open-license fonts into your local library for offline reuse across projects'
+        }
+        footer={
+          <Button variant="secondary" size="sm" onClick={() => setGoogleFontsOpen(false)}>
+            {isKa ? 'დახურვა' : 'Close'}
+          </Button>
+        }
+      >
+        <GoogleFontsPanel
+          lang={lang}
+          isDesktop={isDesktop}
+          targetLanguage={project?.targetLanguage}
+          sampleGameLine={entries.find((e) => e.translatedText.trim())?.translatedText || entries[0]?.sourceText}
+          userFonts={userFonts}
+          onFontInstalled={(font) => {
+            onUserFontInstalled?.(font);
+            setBannerMsg({
+              kind: 'ok',
+              text: isKa
+                ? `ფონტი „${font.name}“ დაემატა ლოკალურ ბიბლიოთეკაში.`
+                : `Font "${font.name}" downloaded and added to your local library.`,
+            });
+          }}
+        />
+      </ModalShell>
 
       <FontPickerModal
         open={Boolean(pickerTargetFont)}

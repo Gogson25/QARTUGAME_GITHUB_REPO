@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
+  FileArchive,
+  FolderOpen,
   HelpCircle,
   Play,
   Sparkles,
@@ -31,6 +33,7 @@ import {
   SegmentedControl,
   StatusText,
 } from '../components/ui/Primitives';
+import { InfoPopover } from '../components/ui/InfoPopover';
 
 interface DiagnosticsViewProps {
   lang: InterfaceLang;
@@ -57,6 +60,21 @@ export function DiagnosticsView({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [repairConfirm, setRepairConfirm] = useState<{ actionId: string; label: string } | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [logsInfo, setLogsInfo] = useState<{ logsDir: string; fileCount: number; totalBytes: number } | null>(null);
+
+  useEffect(() => {
+    if (!isDesktop || !window.qartuAPI?.diagGetLogsInfo) return;
+    let mounted = true;
+    void window.qartuAPI
+      .diagGetLogsInfo()
+      .then((info) => {
+        if (mounted) setLogsInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [isDesktop]);
 
   const handleRun = async (testLiveGemini: boolean) => {
     setBusy(true);
@@ -99,6 +117,34 @@ export function DiagnosticsView({
         'application/json',
       );
     }
+  };
+
+  const handleExportZip = async () => {
+    if (!isDesktop || !window.qartuAPI?.diagExportZip) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await window.qartuAPI.diagExportZip(project?.id);
+      if (!res.filePath) return;
+      setNotice({
+        ok: true,
+        text: isKa
+          ? `დიაგნოსტიკის ZIP არქივი შენახულია (საიდუმლოებები გასუფთავებულია): ${res.filePath}`
+          : `Diagnostic ZIP exported (secrets redacted): ${res.filePath}`,
+      });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : isKa ? 'ZIP ექსპორტი ვერ მოხერხდა.' : 'Failed to export diagnostic ZIP.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenLogsDir = async () => {
+    if (!isDesktop || !window.qartuAPI?.diagOpenLogsDir) return;
+    await window.qartuAPI.diagOpenLogsDir();
   };
 
   const toggleExpand = (id: string) => {
@@ -154,6 +200,38 @@ export function DiagnosticsView({
         }
         actions={
           <>
+            {isDesktop && (
+              <span className="inline-flex items-center gap-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leftIcon={<FileArchive className="h-3.5 w-3.5" />}
+                  onClick={() => void handleExportZip()}
+                  disabled={busy}
+                >
+                  {isKa ? 'დიაგნოსტიკის ZIP' : 'Export ZIP Report'}
+                </Button>
+                <InfoPopover
+                  lang={lang}
+                  titleKa="დიაგნოსტიკის ZIP რეპორტი"
+                  titleEn="Diagnostic ZIP Report"
+                  whatKa="ქმნის ZIP არქივს ბოლო სესიის სტრუქტურირებული ჟურნალებით და სისტემის ინფორმაციით."
+                  whatEn="Bundles recent structured session logs and system info into a shareable ZIP."
+                  whyKa="API გასაღებები, AES გასაღებები და მომხმარებლის საქაღალდის სახელები ავტომატურად იშლება."
+                  whyEn="API keys, AES keys, tokens, and home paths are automatically redacted."
+                />
+              </span>
+            )}
+            {isDesktop && (
+              <Button
+                variant="ghost"
+                size="sm"
+                leftIcon={<FolderOpen className="h-3.5 w-3.5" />}
+                onClick={() => void handleOpenLogsDir()}
+              >
+                {isKa ? 'ჟურნალები' : 'Logs Folder'}
+              </Button>
+            )}
             {report && (
               <Button variant="secondary" size="sm" leftIcon={<Download className="h-3.5 w-3.5" />} onClick={() => void handleExport()}>
                 {isKa ? 'რეპორტის ექსპორტი' : 'Export JSON'}
@@ -180,6 +258,17 @@ export function DiagnosticsView({
           </>
         }
       />
+
+      {isDesktop && logsInfo && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)]/70 px-3.5 py-2 text-[11px] text-[var(--qg-text-muted)]">
+          <span>
+            {isKa
+              ? `სტრუქტურირებული ჟურნალები: ${logsInfo.fileCount} ფაილი (${(logsInfo.totalBytes / 1024).toFixed(1)} KB)`
+              : `Structured session logs: ${logsInfo.fileCount} file(s) (${(logsInfo.totalBytes / 1024).toFixed(1)} KB)`}
+          </span>
+          <span className="truncate font-mono text-[10.5px]">{logsInfo.logsDir}</span>
+        </div>
+      )}
 
       {notice && <InlineNotice tone={notice.ok ? 'success' : 'error'}>{notice.text}</InlineNotice>}
 

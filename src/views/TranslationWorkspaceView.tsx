@@ -326,6 +326,8 @@ export function TranslationWorkspaceView({
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
   const [sortBy, setSortBy] = useState<'key' | 'status' | 'source'>('key');
   const [page, setPage] = useState(1);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const [selectedId, setSelectedId] = useState<string>(entries[0]?.id ?? '');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [translationMode, setTranslationMode] = useState<TranslationMode>(settings.defaultTranslationMode);
@@ -470,6 +472,7 @@ export function TranslationWorkspaceView({
 
   useEffect(() => {
     setPage(1);
+    setVisibleCount(PAGE_SIZE);
   }, [searchQuery, statusFilter, categoryFilter, fileFilter, sortBy, project?.id]);
 
   // Live ticker for real-time batch speed (str/s) and ETA
@@ -624,6 +627,27 @@ export function TranslationWorkspaceView({
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
   const pagedEntries = filteredEntries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleCount),
+    [filteredEntries, visibleCount],
+  );
+  const hasMoreVisible = visibleCount < filteredEntries.length;
+
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !hasMoreVisible) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (obsEntries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(filteredEntries.length, prev + PAGE_SIZE));
+        }
+      },
+      { rootMargin: '280px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreVisible, filteredEntries.length]);
 
   const activeEntry = useMemo(
     () => entries.find((e) => e.id === selectedId) ?? filteredEntries[0] ?? null,
@@ -767,6 +791,7 @@ export function TranslationWorkspaceView({
     const nextIdx = Math.max(0, Math.min(filteredEntries.length - 1, activeIndex + delta));
     setSelectedId(filteredEntries[nextIdx].id);
     setPage(Math.floor(nextIdx / PAGE_SIZE) + 1);
+    setVisibleCount((c) => Math.max(c, nextIdx + 1));
   };
 
   const handleGoToLine = () => {
@@ -776,6 +801,7 @@ export function TranslationWorkspaceView({
     const target = filteredEntries[clampedIdx];
     setSelectedId(target.id);
     setPage(Math.floor(clampedIdx / PAGE_SIZE) + 1);
+    setVisibleCount((c) => Math.max(c, clampedIdx + 1));
     setGoToLineInput('');
   };
 
@@ -787,6 +813,7 @@ export function TranslationWorkspaceView({
       if (predicate(filteredEntries[idx])) {
         setSelectedId(filteredEntries[idx].id);
         setPage(Math.floor(idx / PAGE_SIZE) + 1);
+        setVisibleCount((c) => Math.max(c, idx + 1));
         return;
       }
     }
@@ -2906,7 +2933,7 @@ export function TranslationWorkspaceView({
                     </div>
                   )}
 
-                  {pagedEntries.length === 0 ? (
+                  {visibleEntries.length === 0 ? (
                     <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--qg-border)] p-8 text-center text-xs text-[var(--qg-text-muted)]">
                       <span>
                         {entries.length === 0
@@ -2933,13 +2960,13 @@ export function TranslationWorkspaceView({
                       )}
                     </div>
                   ) : (
-                    pagedEntries.map((entry, idx) => {
-                      const prevEntry = idx > 0 ? pagedEntries[idx - 1] : null;
+                    visibleEntries.map((entry, idx) => {
+                      const prevEntry = idx > 0 ? visibleEntries[idx - 1] : null;
                       const showCategoryDivider = !prevEntry || prevEntry.category !== entry.category;
                       const catGroupCount = showCategoryDivider
-                        ? pagedEntries.filter((e) => e.category === entry.category).length
+                        ? filteredEntries.filter((e) => e.category === entry.category).length
                         : 0;
-                      const rowNum = (page - 1) * PAGE_SIZE + idx + 1;
+                      const rowNum = idx + 1;
                       const isSel = activeEntry?.id === entry.id;
                       const st = statusStyle(entry);
                       const tokens = extractProtectedTokens(entry.sourceText);
@@ -3151,15 +3178,41 @@ export function TranslationWorkspaceView({
                       );
                     })
                   )}
+                  {filteredEntries.length > 0 && (
+                    <div ref={loadMoreSentinelRef} className="flex flex-col items-center justify-center gap-2 py-4 text-[11px] text-[var(--qg-text-muted)]">
+                      <span className="font-mono tabular-nums">
+                        {hasMoreVisible
+                          ? isKa
+                            ? `ნაჩვენებია ${visibleEntries.length.toLocaleString()} / ${filteredEntries.length.toLocaleString()} სტრიქონი`
+                            : `Showing ${visibleEntries.length.toLocaleString()} of ${filteredEntries.length.toLocaleString()} entries`
+                          : isKa
+                            ? `ყველა ${filteredEntries.length.toLocaleString()} სტრიქონი ჩატვირთულია`
+                            : `Showing ${filteredEntries.length.toLocaleString()} of ${filteredEntries.length.toLocaleString()} · All entries loaded`}
+                      </span>
+                      {hasMoreVisible && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleCount((prev) => Math.min(filteredEntries.length, prev + PAGE_SIZE))}
+                          className="rounded-md border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--qg-accent-soft)] transition-colors hover:border-[var(--qg-border-strong)] hover:bg-[var(--qg-hover)]"
+                        >
+                          {isKa
+                            ? `კიდევ ${Math.min(PAGE_SIZE, filteredEntries.length - visibleEntries.length)} სტრიქონის ჩატვირთვა`
+                            : `Load ${Math.min(PAGE_SIZE, filteredEntries.length - visibleEntries.length)} more`}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {/* Floating Back to Line 1 pill when scrolled deep or on page > 1 */}
-                {(page > 1 || activeIndex > 4) && filteredEntries.length > 0 && (
+                {/* Floating Back to Line 1 pill when scrolled deep */}
+                {(activeIndex > 4 || visibleCount > PAGE_SIZE) && filteredEntries.length > 0 && (
                   <button
                     type="button"
                     onClick={() => {
                       setPage(1);
                       setSelectedId(filteredEntries[0].id);
+                      const scrollContainer = loadMoreSentinelRef.current?.parentElement;
+                      scrollContainer?.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     className="absolute bottom-4 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full bg-[var(--qg-accent)] px-3.5 py-1.5 text-[11.5px] font-semibold text-[var(--qg-accent-contrast)] shadow-lg transition-transform hover:scale-[1.02]"
                   >

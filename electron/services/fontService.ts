@@ -32,6 +32,7 @@ import { listArchiveEntries } from './archiveService.js';
 import type { QartuDatabase } from './database.js';
 import { runUeHelper } from './locToolService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
+import { appendAll } from '../../src/shared/arrayUtils.js';
 
 interface UeHelperDiscoveredFontDto {
   path: string;
@@ -927,7 +928,7 @@ export async function scanAndExtractProjectFonts(params: {
         sawArchive = true;
         registerDto(dto, 'CUE4Parse');
       }
-      if (parsed.warnings?.length) warnings.push(...parsed.warnings);
+      if (parsed.warnings?.length) appendAll(warnings, parsed.warnings);
     } catch {
       warnings.push('Failed to read archive font scan JSON produced by QartuUeHelper.');
     }

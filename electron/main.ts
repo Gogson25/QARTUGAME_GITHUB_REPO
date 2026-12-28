@@ -86,6 +86,13 @@ import {
 } from './services/archiveService.js';
 import { extractAssetsFromDisk } from './services/assetExtractor.js';
 import { autoAnalyzeAndExtractGame } from './services/autoExtractPipeline.js';
+import { cancelAnalysisJob, runAutoAnalyzeInWorker } from './services/workerPool.js';
+import {
+  downloadAndInstallGoogleFont,
+  loadCachedGoogleFontsCatalog,
+  syncGoogleFontsCatalogFromApi,
+} from './services/googleFontsService.js';
+import { getAppLogger, initAppLogger } from './services/loggerService.js';
 import { QartuDatabase } from './services/database.js';
 import {
   cancelDependencyInstall,
@@ -108,6 +115,7 @@ import {
   detectEpicInstallations,
   detectGameExecutables,
   detectSteamInstallations,
+  getLauncherInstallShortcuts,
   inspectGameDirectory,
   launchGameExecutableSafe,
 } from './services/gameDetector.js';
@@ -236,6 +244,9 @@ function createWindow() {
     height: 900,
     minWidth: 1080,
     minHeight: 700,
+    frame: false,
+    thickFrame: true,
+    resizable: true,
     backgroundColor: '#0B0F17',
     title: 'QartuGame — თამაშების ლოკალიზაციის სტუდია',
     autoHideMenuBar: true,
@@ -247,6 +258,16 @@ function createWindow() {
       sandbox: true,
     },
   });
+
+  const emitMaxState = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:maximizedChanged', mainWindow.isMaximized() || mainWindow.isFullScreen());
+    }
+  };
+  mainWindow.on('maximize', emitMaxState);
+  mainWindow.on('unmaximize', emitMaxState);
+  mainWindow.on('enter-full-screen', emitMaxState);
+  mainWindow.on('leave-full-screen', emitMaxState);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
@@ -381,25 +402,98 @@ function registerIpcHandlers() {
     },
   );
 
+  ipcMain.handle('game:getLauncherShortcuts', async () => {
+    return getLauncherInstallShortcuts();
+  });
+
+  ipcMain.handle('game:cancelJob', async (_event, jobId: unknown) => {
+    if (typeof jobId !== 'string') return false;
+    return cancelAnalysisJob(jobId);
+  });
+
   ipcMain.handle('game:autoAnalyzeAndExtract', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') throw new Error('Invalid auto-extract params');
-    const p = params as { projectId: string; gameDir: string; aesKey?: string; targetLanguage?: string };
+    const p = params as {
+      projectId: string;
+      gameDir: string;
+      aesKey?: string;
+      sourceLanguage?: string;
+      targetLanguage?: string;
+      profile?: 'localization_only' | 'localization_and_fonts' | 'full_advanced';
+      jobId?: string;
+    };
     if (typeof p.projectId !== 'string' || typeof p.gameDir !== 'string') {
       throw new Error('projectId and gameDir are required.');
     }
     const workspaceRoot = path.join(dataDir, 'workspaces');
     const oodleState = getOodleConfigState(toolsDir, db);
     const spawnEnv = buildRepakSpawnEnv(toolsDir, oodleState);
-    return autoAnalyzeAndExtractGame({
+    return runAutoAnalyzeInWorker({
+      jobId: typeof p.jobId === 'string' ? p.jobId : undefined,
       projectId: p.projectId,
       gameDir: p.gameDir,
       toolsDir,
       workspaceRoot,
       aesKey: typeof p.aesKey === 'string' ? p.aesKey : undefined,
+      sourceLanguage: typeof p.sourceLanguage === 'string' ? p.sourceLanguage : undefined,
       targetLanguage: typeof p.targetLanguage === 'string' ? p.targetLanguage : 'ka',
+      profile: p.profile,
       spawnEnv,
       oodleState,
       onProgress: (progress) => mainWindow?.webContents.send('game:scanProgress', progress),
+    });
+  });
+
+  ipcMain.handle('window:minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.minimize();
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('window:toggleMaximize', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    return mainWindow.isMaximized();
+  });
+
+  ipcMain.handle('window:close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('window:isMaximized', () => {
+    return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized());
+  });
+
+  ipcMain.handle('fonts:getGoogleCatalog', async () => {
+    return loadCachedGoogleFontsCatalog(dataDir);
+  });
+
+  ipcMain.handle('fonts:syncGoogleCatalog', async (_event, apiKey: unknown) => {
+    return syncGoogleFontsCatalogFromApi({
+      dataDir,
+      apiKey: typeof apiKey === 'string' ? apiKey : undefined,
+    });
+  });
+
+  ipcMain.handle('fonts:downloadGoogleFont', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') throw new Error('Invalid font download params');
+    const p = params as { fontId: string; variantIndex?: number; projectTexts?: string[] };
+    if (typeof p.fontId !== 'string') throw new Error('fontId is required');
+    return downloadAndInstallGoogleFont({
+      dataDir,
+      db,
+      fontId: p.fontId,
+      variantIndex: typeof p.variantIndex === 'number' ? p.variantIndex : 0,
+      projectTexts: Array.isArray(p.projectTexts)
+        ? p.projectTexts.filter((x): x is string => typeof x === 'string')
+        : undefined,
     });
   });
 
@@ -1293,6 +1387,69 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle('diag:exportZip', async (_event, projectId: unknown) => {
+    const logger = getAppLogger();
+    if (!logger) return { filePath: null };
+    const stamp = new Date().toISOString().slice(0, 10);
+    const save = await dialog.showSaveDialog({
+      defaultPath: `qartugame-diagnostics-${stamp}.zip`,
+      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+    });
+    if (save.canceled || !save.filePath) return { filePath: null };
+
+    const pid = typeof projectId === 'string' ? projectId : undefined;
+    const project = pid ? db.getProjects().find((p) => p.id === pid) ?? null : null;
+    const diagReport = await runFullSystemDiagnostics({
+      db,
+      toolsDir,
+      projectBackupsRoot,
+      geminiCreds,
+      projectId: pid,
+      testLiveGemini: false,
+      appVersion: app.getVersion(),
+    });
+    const rawSettings = db.getAppSettings();
+    const res = logger.exportDiagnosticReportZip({
+      outputPath: save.filePath,
+      systemSummary: {
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        hardware: detectSystemHardware(),
+        tools: detectInstalledTools(toolsDir).map((t) => ({ id: t.id, installed: t.installed, version: t.version })),
+        projectsCount: db.getProjects().length,
+      },
+      sanitizedSettings: rawSettings as Record<string, unknown>,
+      projectMetadata: project
+        ? {
+            id: project.id,
+            name: project.name,
+            engine: project.engine,
+            engineVersion: project.engineVersion,
+            platform: project.platform,
+            sourceLanguage: project.sourceLanguage,
+            targetLanguage: project.targetLanguage,
+            availableLanguages: project.availableLanguages,
+            stats: project.stats,
+          }
+        : null,
+      diagnosticReport: diagReport,
+      dbDiagnosticLogs: db.getLogs(pid),
+    });
+    return res;
+  });
+
+  ipcMain.handle('diag:getLogsInfo', async () => {
+    return getAppLogger()?.getLogsInfo() ?? null;
+  });
+
+  ipcMain.handle('diag:openLogsDir', async () => {
+    const info = getAppLogger()?.getLogsInfo();
+    if (!info?.logsDir) return false;
+    await shell.openPath(info.logsDir);
+    return true;
+  });
+
   ipcMain.handle('diag:export', async (_event, projectId: unknown) => {
     const save = await dialog.showSaveDialog({
       defaultPath: 'qartugame-diagnostics.json',
@@ -2040,6 +2197,21 @@ if (!hasSingleInstanceLock) {
       onExit: () => {
         requestFullExit();
       },
+    });
+
+    initAppLogger({
+      logsDir: path.join(dataDir, 'logs'),
+      appVersion: app.getVersion(),
+    });
+    getAppLogger()?.info('app:startup', `QartuGame v${app.getVersion()} initialized`, {
+      meta: { isPackaged: app.isPackaged, platform: process.platform, arch: process.arch },
+    });
+
+    process.on('uncaughtException', (err) => {
+      getAppLogger()?.error('process:uncaughtException', err, { level: 'fatal' });
+    });
+    process.on('unhandledRejection', (reason) => {
+      getAppLogger()?.error('process:unhandledRejection', reason, { level: 'error' });
     });
 
     registerIpcHandlers();

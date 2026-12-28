@@ -26,6 +26,7 @@ import {
   parseXmlLocalization,
 } from '../../src/shared/parsers/textFormats.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
+import { appendAll } from '../../src/shared/arrayUtils.js';
 
 export function extractAssetsFromDisk(
   projectId: string,
@@ -144,8 +145,8 @@ export function extractAssetsFromDisk(
         const buf = fs.readFileSync(absPath);
         const parsed = parseLocres(buf);
         const pw = parsed.warnings.map((w) => `${fileName}: ${w}`);
-        warnings.push(...pw);
-        fileWarnings.push(...pw);
+        appendAll(warnings, pw);
+        appendAll(fileWarnings, pw);
         const detectedSourceLang = cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en';
         for (const item of parsed.entries) {
           pushValidated({
@@ -349,7 +350,7 @@ export function extractAssetsFromDisk(
         parserUsed = 'parseSubtitle';
         const text = fs.readFileSync(absPath, 'utf-8');
         const parsedCues = parseSubtitles(text, ext === '.srt' ? 'srt' : 'vtt');
-        subtitles.push(...parsedCues);
+        appendAll(subtitles, parsedCues);
         for (const cue of parsedCues) {
           pushValidated({
             id: `${projectId}_sub_${entries.length + fileEntries.length + 1}`,
@@ -457,7 +458,7 @@ export function extractAssetsFromDisk(
 
       if (parserUsed !== 'none') {
         const { unique, duplicateCount } = deduplicateLocEntries(fileEntries);
-        entries.push(...unique);
+        appendAll(entries, unique);
         const category = unique[0]
           ? classifyExtractionCategory(unique[0].assetType, unique[0].tags)
           : resourceType === 'LOCALIZATION_RESOURCE'

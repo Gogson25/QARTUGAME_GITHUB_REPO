@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -23,22 +23,154 @@ const ANTI_CHEAT_SIGNATURES: Array<{ name: string; markers: string[] }> = [
   { name: 'Riot Vanguard', markers: ['vgk.sys', 'vgc.exe'] },
 ];
 
+export interface LauncherInstallShortcuts {
+  steamRoots: string[];
+  steamLibraries: string[];
+  epicManifestDirs: string[];
+  epicGameCount: number;
+  steamGameCount: number;
+}
+
+function queryWindowsRegistryValue(keyPath: string, valueName: string): string | null {
+  if (process.platform !== 'win32') return null;
+  try {
+    const output = execFileSync('reg', ['query', keyPath, '/v', valueName], {
+      encoding: 'utf-8',
+      shell: false,
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const re = new RegExp(`^\\s*${valueName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+REG_\\w+\\s+(.+)$`, 'im');
+    const match = re.exec(output);
+    return match ? match[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseSteamLibraryFoldersVdf(vdfText: string): string[] {
+  const libs = new Set<string>();
+  // New VDF format ("path" "D:\\SteamLibrary")
+  for (const m of vdfText.matchAll(/"path"\s+"([^"]+)"/gi)) {
+    const normalized = m[1].replace(/\\\\/g, '\\').trim();
+    if (normalized) libs.add(normalized);
+  }
+  // Legacy VDF format ("1" "D:\\SteamLibrary")
+  for (const m of vdfText.matchAll(/"\d+"\s+"([A-Za-z]:\\[^"]+)"/g)) {
+    const normalized = m[1].replace(/\\\\/g, '\\').trim();
+    if (normalized) libs.add(normalized);
+  }
+  return Array.from(libs);
+}
+
+export function parseSteamAppManifestAcf(acfText: string): {
+  appId?: string;
+  name?: string;
+  installDir?: string;
+} {
+  const appId = acfText.match(/"appid"\s+"(\d+)"/i)?.[1];
+  const name = acfText.match(/"name"\s+"([^"]+)"/i)?.[1];
+  const installDir = acfText.match(/"installdir"\s+"([^"]+)"/i)?.[1];
+  return { appId, name, installDir };
+}
+
+export function parseEpicManifestItem(jsonText: string): {
+  displayName?: string;
+  installLocation?: string;
+  appName?: string;
+  catalogItemId?: string;
+} | null {
+  try {
+    const raw = JSON.parse(jsonText) as {
+      DisplayName?: string;
+      InstallLocation?: string;
+      AppName?: string;
+      CatalogItemId?: string;
+      bIsIncompleteInstall?: boolean;
+    };
+    if (!raw.DisplayName || !raw.InstallLocation) return null;
+    if (raw.bIsIncompleteInstall === true) return null;
+    return {
+      displayName: raw.DisplayName,
+      installLocation: raw.InstallLocation,
+      appName: raw.AppName,
+      catalogItemId: raw.CatalogItemId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function discoverSteamRoots(): string[] {
+  const roots = new Set<string>();
+  if (process.platform === 'win32') {
+    const regPaths = [
+      queryWindowsRegistryValue('HKCU\\Software\\Valve\\Steam', 'SteamPath'),
+      queryWindowsRegistryValue('HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam', 'InstallPath'),
+      queryWindowsRegistryValue('HKLM\\SOFTWARE\\Valve\\Steam', 'InstallPath'),
+    ];
+    for (const rp of regPaths) {
+      if (rp) {
+        const norm = rp.replace(/\//g, '\\').trim();
+        if (norm) roots.add(norm);
+      }
+    }
+    const defaults = [
+      'C:\\Program Files (x86)\\Steam',
+      'C:\\Program Files\\Steam',
+      'D:\\Steam',
+      'D:\\SteamLibrary',
+      'E:\\SteamLibrary',
+      'F:\\SteamLibrary',
+    ];
+    for (const d of defaults) {
+      if (fs.existsSync(d)) roots.add(d);
+    }
+  }
+  return Array.from(roots);
+}
+
+export function discoverEpicManifestDirs(): string[] {
+  const dirs = new Set<string>();
+  if (process.platform === 'win32') {
+    const programData = process.env.PROGRAMDATA || 'C:\\ProgramData';
+    const candidates = [
+      path.join(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests'),
+      'C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests',
+    ];
+    const regAppData = queryWindowsRegistryValue(
+      'HKLM\\SOFTWARE\\WOW6432Node\\Epic Games\\EpicGamesLauncher',
+      'AppDataPath',
+    );
+    if (regAppData) {
+      candidates.push(path.join(regAppData, 'Manifests'));
+    }
+    for (const c of candidates) {
+      if (fs.existsSync(c)) dirs.add(c);
+    }
+  }
+  return Array.from(dirs);
+}
+
 export function detectSteamInstallations(): DetectedGameCandidate[] {
   const candidates: DetectedGameCandidate[] = [];
-  const defaultSteamRoots =
-    process.platform === 'win32'
-      ? ['C:\\Program Files (x86)\\Steam', 'D:\\SteamLibrary', 'E:\\SteamLibrary']
-      : [];
-
+  const seenDirs = new Set<string>();
+  const roots = discoverSteamRoots();
   const libraryPaths = new Set<string>();
-  for (const root of defaultSteamRoots) {
+
+  for (const root of roots) {
     if (fs.existsSync(root)) libraryPaths.add(root);
-    const vdf = path.join(root, 'steamapps', 'libraryfolders.vdf');
-    if (fs.existsSync(vdf)) {
-      const text = fs.readFileSync(vdf, 'utf-8');
-      const matches = text.matchAll(/"path"\s+"([^"]+)"/g);
-      for (const m of matches) {
-        libraryPaths.add(m[1].replace(/\\\\/g, '\\'));
+    const vdfCandidates = [
+      path.join(root, 'steamapps', 'libraryfolders.vdf'),
+      path.join(root, 'config', 'libraryfolders.vdf'),
+    ];
+    for (const vdf of vdfCandidates) {
+      if (!fs.existsSync(vdf)) continue;
+      try {
+        const parsedLibs = parseSteamLibraryFoldersVdf(fs.readFileSync(vdf, 'utf-8'));
+        for (const lib of parsedLibs) libraryPaths.add(lib);
+      } catch {
+        // Skip unreadable VDF
       }
     }
   }
@@ -46,21 +178,27 @@ export function detectSteamInstallations(): DetectedGameCandidate[] {
   for (const lib of libraryPaths) {
     const steamapps = path.join(lib, 'steamapps');
     if (!fs.existsSync(steamapps)) continue;
-    for (const file of fs.readdirSync(steamapps)) {
+    let files: string[];
+    try {
+      files = fs.readdirSync(steamapps);
+    } catch {
+      continue;
+    }
+    for (const file of files) {
       if (!file.startsWith('appmanifest_') || !file.endsWith('.acf')) continue;
       try {
         const content = fs.readFileSync(path.join(steamapps, file), 'utf-8');
-        const nameMatch = content.match(/"name"\s+"([^"]+)"/);
-        const dirMatch = content.match(/"installdir"\s+"([^"]+)"/);
-        const appIdMatch = content.match(/"appid"\s+"(\d+)"/);
-        if (nameMatch && dirMatch) {
-          const gameDir = path.join(steamapps, 'common', dirMatch[1]);
-          if (fs.existsSync(gameDir)) {
+        const parsed = parseSteamAppManifestAcf(content);
+        if (parsed.name && parsed.installDir) {
+          const gameDir = path.join(steamapps, 'common', parsed.installDir);
+          const normKey = gameDir.toLowerCase();
+          if (fs.existsSync(gameDir) && !seenDirs.has(normKey)) {
+            seenDirs.add(normKey);
             candidates.push({
-              name: nameMatch[1],
+              name: parsed.name,
               gameDir,
               platform: 'steam',
-              steamAppId: appIdMatch?.[1],
+              steamAppId: parsed.appId,
             });
           }
         }
@@ -69,35 +207,74 @@ export function detectSteamInstallations(): DetectedGameCandidate[] {
       }
     }
   }
-  return candidates;
+  return candidates.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function detectEpicInstallations(): DetectedGameCandidate[] {
   const candidates: DetectedGameCandidate[] = [];
-  if (process.platform !== 'win32') return candidates;
+  const seenDirs = new Set<string>();
+  const manifestDirs = discoverEpicManifestDirs();
 
-  const manifestDir = 'C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests';
-  if (!fs.existsSync(manifestDir)) return candidates;
-
-  for (const file of fs.readdirSync(manifestDir)) {
-    if (!file.endsWith('.item')) continue;
+  for (const manifestDir of manifestDirs) {
+    let files: string[];
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(manifestDir, file), 'utf-8')) as {
-        DisplayName?: string;
-        InstallLocation?: string;
-      };
-      if (raw.DisplayName && raw.InstallLocation && fs.existsSync(raw.InstallLocation)) {
-        candidates.push({
-          name: raw.DisplayName,
-          gameDir: raw.InstallLocation,
-          platform: 'epic',
-        });
-      }
+      files = fs.readdirSync(manifestDir);
     } catch {
-      // Skip malformed manifest
+      continue;
+    }
+    for (const file of files) {
+      if (!file.endsWith('.item')) continue;
+      try {
+        const parsed = parseEpicManifestItem(
+          fs.readFileSync(path.join(manifestDir, file), 'utf-8'),
+        );
+        if (!parsed?.displayName || !parsed.installLocation) continue;
+        const normKey = parsed.installLocation.toLowerCase();
+        if (fs.existsSync(parsed.installLocation) && !seenDirs.has(normKey)) {
+          seenDirs.add(normKey);
+          candidates.push({
+            name: parsed.displayName,
+            gameDir: parsed.installLocation,
+            platform: 'epic',
+          });
+        }
+      } catch {
+        // Skip malformed manifest
+      }
     }
   }
-  return candidates;
+  return candidates.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getLauncherInstallShortcuts(): LauncherInstallShortcuts {
+  const steamRoots = discoverSteamRoots();
+  const steamLibs = new Set<string>();
+  for (const root of steamRoots) {
+    if (fs.existsSync(path.join(root, 'steamapps', 'common'))) {
+      steamLibs.add(path.join(root, 'steamapps', 'common'));
+    }
+    const vdf = path.join(root, 'steamapps', 'libraryfolders.vdf');
+    if (fs.existsSync(vdf)) {
+      try {
+        for (const lib of parseSteamLibraryFoldersVdf(fs.readFileSync(vdf, 'utf-8'))) {
+          const commonDir = path.join(lib, 'steamapps', 'common');
+          if (fs.existsSync(commonDir)) steamLibs.add(commonDir);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const epicManifestDirs = discoverEpicManifestDirs();
+  const steamGames = detectSteamInstallations();
+  const epicGames = detectEpicInstallations();
+  return {
+    steamRoots,
+    steamLibraries: Array.from(steamLibs),
+    epicManifestDirs,
+    steamGameCount: steamGames.length,
+    epicGameCount: epicGames.length,
+  };
 }
 
 export function inspectGameDirectory(rawDir: string): Partial<GameProject> {
@@ -219,19 +396,21 @@ export function detectGameExecutables(rawDir: string): GameExecutableCandidate[]
   const gameDir = assertExistingDirectory(rawDir);
   const found: GameExecutableCandidate[] = [];
 
-  const scanDir = (dir: string, depth: number) => {
-    if (depth > 4) return;
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: gameDir, depth: 0 }];
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop()!;
+    if (depth > 4) continue;
     let items: fs.Dirent[];
     try {
       items = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
     for (const item of items) {
       const fullPath = path.join(dir, item.name);
       if (item.isDirectory()) {
         if (item.name === 'Engine' || item.name === '_CommonRedist' || item.name === 'Content') continue;
-        scanDir(fullPath, depth + 1);
+        stack.push({ dir: fullPath, depth: depth + 1 });
         continue;
       }
       if (!item.isFile() || !item.name.toLowerCase().endsWith('.exe')) continue;
@@ -252,9 +431,7 @@ export function detectGameExecutables(rawDir: string): GameExecutableCandidate[]
             : 'Discovered binary executable',
       });
     }
-  };
-
-  scanDir(gameDir, 0);
+  }
 
   return found.sort((a, b) => {
     if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;

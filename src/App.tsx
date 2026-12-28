@@ -94,6 +94,7 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ThemeEnvironment } from './components/themes/ThemeEnvironment';
 import { WelcomeOnboardingModal } from './components/WelcomeOnboardingModal';
 import { GuidedTourOverlay } from './components/GuidedTourOverlay';
+import { WindowTitleBarControls } from './components/WindowTitleBar';
 import {
   advanceOnboardingStep,
   advanceTourStep,
@@ -2786,8 +2787,19 @@ export default function App() {
       {/* Main Content */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Sleek Top Navigation Bar with Real Ctrl+K Command Palette */}
-        <header className="qg-rail-surface relative z-20 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--qg-border)] px-4">
-          <div className="flex min-w-0 shrink-0 max-w-[240px] items-center gap-2.5">
+        <header
+          className="qg-rail-surface relative z-20 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--qg-border)] px-4"
+          style={isDesktop ? ({ WebkitAppRegion: 'drag' } as React.CSSProperties) : undefined}
+          onDoubleClick={(e) => {
+            if (isDesktop && e.target === e.currentTarget) {
+              void window.qartuAPI?.windowToggleMaximize?.();
+            }
+          }}
+        >
+          <div
+            className="flex min-w-0 shrink-0 max-w-[240px] items-center gap-2.5"
+            style={isDesktop ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
+          >
             <button
               onClick={() => setSidebarOpen(true)}
               className="rounded-md p-1.5 text-[var(--qg-text-secondary)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)] lg:hidden"
@@ -2805,6 +2817,7 @@ export default function App() {
             type="button"
             data-tour="global-search"
             onClick={() => setCommandPaletteOpen(true)}
+            style={isDesktop ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
             title={
               lang === 'ka'
                 ? 'მოძებნე თამაში, სექცია ან ხელსაწყო… (Ctrl+K)'
@@ -2826,7 +2839,10 @@ export default function App() {
             </span>
           </button>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            className="flex shrink-0 items-center gap-1.5"
+            style={isDesktop ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
+          >
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
@@ -2915,6 +2931,8 @@ export default function App() {
             >
               {t('addGame', lang)}
             </button>
+
+            <WindowTitleBarControls lang={lang} isDesktop={isDesktop} />
           </div>
         </header>
 
@@ -3150,6 +3168,15 @@ export default function App() {
               onSaveFontAssignments={handleSaveFontAssignments}
               onScanGameFonts={handleScanGameFonts}
               onImportUserFonts={handleImportUserFonts}
+              onUserFontInstalled={(font) => {
+                setUserFonts((prev) => [font, ...prev.filter((f) => f.id !== font.id)]);
+                if (isDesktop && window.qartuAPI?.fontsGetUserLibrary) {
+                  void window.qartuAPI
+                    .fontsGetUserLibrary(activeProject?.id ?? BROWSER_GLOBAL_FONTS_KEY)
+                    .then(setUserFonts)
+                    .catch(() => {});
+                }
+              }}
               onRenameUserFont={handleRenameUserFont}
               onUpdateUserFontLicense={handleUpdateUserFontLicense}
               onDeleteUserFont={handleDeleteUserFont}

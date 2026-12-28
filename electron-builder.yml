@@ -14,6 +14,13 @@ files:
   - dist/**/*
   - dist-electron/**/*
   - package.json
+  - "!tests/**/*"
+  - "!**/fixtures/**/*"
+  - "!**/*.test.*"
+  - "!**/*.spec.*"
+electronLanguages:
+  - en-US
+  - ru
 npmRebuild: true
 asarUnpack:
   - "**/*.node"

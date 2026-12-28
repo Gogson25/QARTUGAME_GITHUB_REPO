@@ -21,6 +21,7 @@ import {
   writeLocresOptimizedV3,
 } from '../../src/shared/parsers/locresParser.js';
 import { serializeSubtitles } from '../../src/shared/parsers/textFormats.js';
+import { appendAll } from '../../src/shared/arrayUtils.js';
 import {
   findUnresolvedMaskPlaceholders,
   hasUnbalancedRichTextTags,
@@ -1281,8 +1282,8 @@ function stageLocalizationTargetsToDir(params: {
       subtitleEntries: subtitleFileEntries,
       projectRoot: resolvedProjectRoot,
     });
-    stagedRelativePaths.push(...subStage.stagedRelativePaths);
-    warnings.push(...subStage.warnings);
+    appendAll(stagedRelativePaths, subStage.stagedRelativePaths);
+    appendAll(warnings, subStage.warnings);
   }
 
   const nonLocresGeorgianCount = uassetEntries.filter((e) => georgianRe.test(e.translatedText)).length;
@@ -1432,7 +1433,7 @@ function stageLocalizationTargetsToDir(params: {
 
       const validation = validateCompiledBuildOutput('locres', locresBin, expectedForRoundTrip.length);
       if (!validation.valid) primaryLocresValid = false;
-      warnings.push(...validation.warnings);
+      appendAll(warnings, validation.warnings);
 
       const rt = verifyLocresRoundTrip(new Uint8Array(locresBin), expectedForRoundTrip);
       if (!rt.ok) {
@@ -1582,7 +1583,7 @@ export function buildRealPatchToDisk(params: {
   const { fileName, bytes } = compilePatchPayloadBytes(params.entries, params.format, params.targetLang);
   const outputBuffer = Buffer.from(bytes);
   const validation = validateCompiledBuildOutput(params.format, outputBuffer, params.entries.length);
-  warnings.push(...validation.warnings);
+  appendAll(warnings, validation.warnings);
 
   const fonts = params.fonts ?? [];
   const userFonts = params.userFonts ?? [];
@@ -1743,7 +1744,7 @@ export async function createTestBuildToDisk(params: {
       strategy,
       overrideCulture: overrideCult,
     });
-    warnings.push(...stagedLoc.warnings);
+    appendAll(warnings, stagedLoc.warnings);
 
     const { uassetEntries: testUassetEntries } = partitionEntriesByBuildTarget(effectiveCompiledEntries);
     const stagedUassets = await stageNonLocresUassetTargetsToDir({
@@ -1758,7 +1759,7 @@ export async function createTestBuildToDisk(params: {
       aesKey: (params.project as { aesKey?: string } | null | undefined)?.aesKey,
       spawnEnv: params.spawnEnv,
     });
-    warnings.push(...stagedUassets.warnings);
+    appendAll(warnings, stagedUassets.warnings);
 
     const testProjectTexts = plan.compiledEntries
       .map((e) => (e.translatedText || '').trim())
@@ -1782,7 +1783,7 @@ export async function createTestBuildToDisk(params: {
       });
       fontReplacements = rebuilt.replacements;
       stagedFontFiles = rebuilt.stagedRelativeFiles;
-      warnings.push(...rebuilt.warnings);
+      appendAll(warnings, rebuilt.warnings);
     }
 
     const runningProc = await detectRunningGameProcess(effectiveGameDir);
@@ -1866,8 +1867,8 @@ export async function createTestBuildToDisk(params: {
     } catch {
       // Non-fatal if report file cannot be persisted
     }
-    warnings.push(...pakParity.warnings);
-    warnings.push(...pakParity.failureReasons);
+    appendAll(warnings, pakParity.warnings);
+    appendAll(warnings, pakParity.failureReasons);
     if (pakVerification.duplicatePaths.length > 0) {
       warnings.push(`PAK index contains ${pakVerification.duplicatePaths.length} duplicate path(s).`);
     }
@@ -1921,7 +1922,7 @@ export async function createTestBuildToDisk(params: {
       pakVerification,
       dryRun: false,
     });
-    warnings.push(...fontDiagnosis.warningsEn);
+    appendAll(warnings, fontDiagnosis.warningsEn);
 
     const translatedUassetCount = testUassetEntries.filter(
       (e) =>
@@ -2024,7 +2025,7 @@ export async function createTestBuildToDisk(params: {
   const { fileName, bytes } = compilePatchPayloadBytes(plan.compiledEntries, fmt, params.targetLang);
   const outputBuffer = Buffer.from(bytes);
   const validation = validateCompiledBuildOutput(fmt, outputBuffer, plan.compiledEntries.length);
-  warnings.push(...validation.warnings);
+  appendAll(warnings, validation.warnings);
 
   const { uassetEntries: looseUassetEntries } = partitionEntriesByBuildTarget(plan.compiledEntries);
   const looseNonLocresKa = looseUassetEntries.filter((e) =>
@@ -2286,7 +2287,7 @@ export async function buildPakPatchToDisk(params: {
     aesKey: (params.project as { aesKey?: string } | null | undefined)?.aesKey,
     spawnEnv: params.spawnEnv,
   });
-  warnings.push(...stagedUassets.warnings);
+  appendAll(warnings, stagedUassets.warnings);
   const buildProjectTexts = effectiveBuildEntries
     .map((e) => (e.translatedText || '').trim())
     .filter((t) => t.length > 0 && !isInvisibleOnlyText(t));
@@ -2309,7 +2310,7 @@ export async function buildPakPatchToDisk(params: {
     });
     fontReplacements = rebuilt.replacements;
     stagedFontFiles = rebuilt.stagedRelativeFiles;
-    warnings.push(...rebuilt.warnings);
+    appendAll(warnings, rebuilt.warnings);
   }
 
   const runningProc = await detectRunningGameProcess(effectiveGameDir);
@@ -2392,8 +2393,8 @@ export async function buildPakPatchToDisk(params: {
   } catch {
     // Non-fatal if report file cannot be persisted
   }
-  warnings.push(...pakParity.warnings);
-  warnings.push(...pakParity.failureReasons);
+  appendAll(warnings, pakParity.warnings);
+  appendAll(warnings, pakParity.failureReasons);
   if (pakVerification.duplicatePaths.length > 0) {
     warnings.push(`PAK index contains ${pakVerification.duplicatePaths.length} duplicate path(s).`);
   }
@@ -2447,7 +2448,7 @@ export async function buildPakPatchToDisk(params: {
     pakVerification,
     dryRun: false,
   });
-  warnings.push(...fontDiagnosis.warningsEn);
+  appendAll(warnings, fontDiagnosis.warningsEn);
 
   const translatedUassetCount = buildUassetEntries.filter(
     (e) =>

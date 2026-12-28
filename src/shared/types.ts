@@ -2502,6 +2502,74 @@ export interface ElectronQartuAPI {
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<boolean>;
   contextMenuClaimCustom?: () => boolean;
+  cancelAnalysisJob?: (jobId: string) => Promise<boolean>;
+  getLauncherInstallShortcuts?: () => Promise<{
+    steamRoots: string[];
+    steamLibraries: string[];
+    epicManifestDirs: string[];
+    steamGameCount: number;
+    epicGameCount: number;
+  }>;
+  fontsGetGoogleCatalog?: () => Promise<{
+    items: Array<{
+      id: string;
+      family: string;
+      category: 'sans-serif' | 'serif' | 'display' | 'monospace';
+      scripts: string[];
+      georgianSupported: boolean;
+      weights: number[];
+      styles: Array<'normal' | 'italic'>;
+      license: string;
+      redistributable: boolean;
+      designer: string;
+      descriptionKa: string;
+      descriptionEn: string;
+      downloadVariants: Array<{
+        weight: number;
+        style: 'normal' | 'italic';
+        fileName: string;
+        url: string;
+        format: 'ttf' | 'otf';
+      }>;
+      previewText?: string;
+    }>;
+    source: 'curated' | 'cache';
+    updatedAt?: string;
+  }>;
+  fontsSyncGoogleCatalog?: (apiKey?: string) => Promise<{
+    ok: boolean;
+    count: number;
+    source: 'api' | 'curated';
+    error?: string;
+  }>;
+  fontsDownloadGoogleFont?: (params: {
+    fontId: string;
+    variantIndex?: number;
+    projectTexts?: string[];
+  }) => Promise<{
+    ok: boolean;
+    imported?: UserFontItem;
+    alreadyInstalled?: boolean;
+    error?: string;
+  }>;
+  diagExportZip?: (projectId?: string) => Promise<{
+    filePath: string | null;
+    sizeBytes?: number;
+    includedFiles?: string[];
+  }>;
+  diagGetLogsInfo?: () => Promise<{
+    logsDir: string;
+    fileCount: number;
+    totalBytes: number;
+    currentSessionFile: string;
+    latestErrorSummary?: string;
+  } | null>;
+  diagOpenLogsDir?: () => Promise<boolean>;
+  windowMinimize?: () => Promise<boolean>;
+  windowToggleMaximize?: () => Promise<boolean>;
+  windowClose?: () => Promise<boolean>;
+  windowIsMaximized?: () => Promise<boolean>;
+  onWindowMaximizedChanged?: (callback: (isMaximized: boolean) => void) => () => void;
 }
 
 declare global {

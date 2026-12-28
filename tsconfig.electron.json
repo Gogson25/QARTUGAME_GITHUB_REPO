@@ -17,6 +17,9 @@
     "src/shared/tokenProtector.ts",
     "src/shared/geminiPrompts.ts",
     "src/shared/updaterUtils.ts",
+    "src/shared/arrayUtils.ts",
+    "src/shared/languageCatalog.ts",
+    "src/shared/googleFontsCatalog.ts",
     "src/shared/parsers/**/*.ts"
   ]
 }

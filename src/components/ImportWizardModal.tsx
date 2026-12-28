@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FolderOpen,
+  Gamepad2,
   HardDrive,
   Loader2,
   Play,
@@ -21,13 +22,16 @@ import type {
   GameProject,
   GlossaryTerm,
   InterfaceLang,
+  PlatformSource,
   SubtitleCue,
   TranslationEntry,
 } from '../shared/types';
 import { analyzeAndExtractFileList } from '../shared/browserExtractor';
 import { resolveTargetUeModsDir } from '../shared/localizationDiagnostics';
+import { LANGUAGE_CATALOG, formatLanguageLabel } from '../shared/languageCatalog';
 import { CoverImage } from './CoverImage';
 import { Button, InlineNotice, Input, ModalShell, Panel, ProgressBar, Select } from './ui/Primitives';
+import { InfoPopover } from './ui/InfoPopover';
 
 export interface ImportCompletePayload {
   project: GameProject;
@@ -131,6 +135,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
   const [showAdvancedAssets, setShowAdvancedAssets] = useState(false);
   const [report, setReport] = useState<ExtractionReport | null>(null);
   const [totalBytes, setTotalBytes] = useState(0);
+  const [launcherShortcuts, setLauncherShortcuts] = useState<
+    Array<{ name: string; gameDir: string; platform: PlatformSource; steamAppId?: string }>
+  >([]);
+  const [launcherFilter, setLauncherFilter] = useState<'all' | 'steam' | 'epic'>('all');
+  const [shortcutsLoading, setShortcutsLoading] = useState(false);
+  const [shortcutsSearched, setShortcutsSearched] = useState(false);
+  const [shortcutsPanelOpen, setShortcutsPanelOpen] = useState(false);
 
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -171,6 +182,9 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setShowAdvancedAssets(false);
       setReport(null);
       setTotalBytes(0);
+      setLauncherShortcuts([]);
+      setShortcutsSearched(false);
+      setShortcutsPanelOpen(false);
     }
   }, [open]);
 
@@ -269,6 +283,52 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setScanDone(false);
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Folder inspection failed');
+    }
+  };
+
+  const handleLoadLauncherShortcuts = async (platform: 'steam' | 'epic') => {
+    if (!isDesktop || !window.qartuAPI) return;
+    setLauncherFilter(platform);
+    setShortcutsPanelOpen(true);
+    setShortcutsLoading(true);
+    setScanError(null);
+    try {
+      const list = await window.qartuAPI.detectInstalledGames();
+      setLauncherShortcuts(list);
+      setShortcutsSearched(true);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Failed to detect installed games.');
+    } finally {
+      setShortcutsLoading(false);
+    }
+  };
+
+  const handleSelectLauncherGame = async (game: {
+    name: string;
+    gameDir: string;
+    platform: PlatformSource;
+    steamAppId?: string;
+  }) => {
+    setScanError(null);
+    setImportMode('folder');
+    setGameDir(game.gameDir);
+    setGameName(game.name);
+    if (game.steamAppId) setSteamAppId(game.steamAppId);
+    setScanDone(false);
+    if (isDesktop && window.qartuAPI) {
+      try {
+        const inspected = await window.qartuAPI.inspectGameFolder(game.gameDir);
+        if (inspected.name) setGameName(inspected.name);
+        if (inspected.executable) setExecutable(inspected.executable);
+        if (inspected.engine) setEngine(inspected.engine);
+        if (inspected.engineVersion) setEngineVersion(inspected.engineVersion);
+        if (inspected.archiveFormats) setArchiveFormats(inspected.archiveFormats);
+        setDetectedPatchInstallPath(inspected.patchInstallPath?.trim() || '');
+        setAntiCheatDetected(Boolean(inspected.antiCheatDetected));
+        setAntiCheatName(inspected.antiCheatName);
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : 'Selected game folder is no longer accessible.');
+      }
     }
   };
 
@@ -703,8 +763,109 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                 <Button variant="secondary" size="sm" leftIcon={<Upload className="h-3.5 w-3.5" />} onClick={() => fileInputRef.current?.click()}>
                   {isKa ? 'ფაილების არჩევა' : 'Select Files'}
                 </Button>
+                {isDesktop && (
+                  <>
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      leftIcon={<Gamepad2 className="h-3.5 w-3.5" />}
+                      onClick={() => void handleLoadLauncherShortcuts('steam')}
+                    >
+                      {isKa ? 'Steam თამაშები' : 'Steam Games'}
+                    </Button>
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      leftIcon={<Gamepad2 className="h-3.5 w-3.5" />}
+                      onClick={() => void handleLoadLauncherShortcuts('epic')}
+                    >
+                      {isKa ? 'Epic თამაშები' : 'Epic Games'}
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
+
+            {isDesktop && shortcutsPanelOpen && (
+              <Panel className="bg-[var(--qg-canvas)] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--qg-text)]">
+                    <Gamepad2 className="h-3.5 w-3.5 text-[var(--qg-accent-soft)]" />
+                    <span>
+                      {launcherFilter === 'steam'
+                        ? isKa
+                          ? 'აღმოჩენილი Steam თამაშები'
+                          : 'Detected Steam Games'
+                        : isKa
+                          ? 'აღმოჩენილი Epic Games'
+                          : 'Detected Epic Games'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {(['all', 'steam', 'epic'] as const).map((plat) => (
+                      <button
+                        key={plat}
+                        type="button"
+                        onClick={() => setLauncherFilter(plat)}
+                        className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          launcherFilter === plat
+                            ? 'bg-[var(--qg-accent)]/20 text-[var(--qg-accent-soft)]'
+                            : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]'
+                        }`}
+                      >
+                        {plat === 'all' ? (isKa ? 'ყველა' : 'All') : plat === 'steam' ? 'Steam' : 'Epic'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {shortcutsLoading ? (
+                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--qg-text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{isKa ? 'ბიბლიოთეკების სკანირება…' : 'Scanning installed libraries…'}</span>
+                  </div>
+                ) : (() => {
+                  const filtered = launcherShortcuts.filter((g) =>
+                    launcherFilter === 'all' ? true : g.platform === launcherFilter,
+                  );
+                  if (filtered.length === 0 && shortcutsSearched) {
+                    return (
+                      <p className="py-2 text-xs text-[var(--qg-text-muted)]">
+                        {isKa
+                          ? 'ამ ლაუნჩერში დაყენებული თამაშები ვერ მოიძებნა. გამოიყენეთ „საქაღალდის არჩევა“.'
+                          : 'No installed games detected for this launcher. Use Select Folder to browse manually.'}
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="max-h-52 divide-y divide-[var(--qg-border)] overflow-y-auto rounded-lg border border-[var(--qg-border)]">
+                      {filtered.map((game) => (
+                        <button
+                          key={`${game.platform}:${game.gameDir}`}
+                          type="button"
+                          onClick={() => void handleSelectLauncherGame(game)}
+                          className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--qg-surface)]"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-medium text-[var(--qg-text)]">{game.name}</span>
+                              <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 text-[9.5px] uppercase text-[var(--qg-text-muted)]">
+                                {game.platform}
+                              </span>
+                            </div>
+                            <div className="truncate font-mono text-[10.5px] text-[var(--qg-text-muted)]">
+                              {game.gameDir}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[10.5px] font-medium text-[var(--qg-accent-soft)]">
+                            {isKa ? 'არჩევა' : 'Select'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </Panel>
+            )}
 
             {selectedFiles.length > 0 && (
               <InlineNotice tone="success">
@@ -760,7 +921,18 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
               {showEngineOptions && (
                 <div className="grid gap-3 border-t border-[var(--qg-border)] pt-3 sm:grid-cols-3">
                   <div className="space-y-1">
-                    <label className="block text-[11px] text-[var(--qg-text-muted)]">{isKa ? 'ძრავი' : 'Engine'}</label>
+                    <label className="flex items-center gap-1 text-[11px] text-[var(--qg-text-muted)]">
+                      <span>{isKa ? 'ძრავი' : 'Engine'}</span>
+                      <InfoPopover
+                        lang={lang}
+                        titleKa="თამაშის ძრავის ამოცნობა"
+                        titleEn="Game Engine Detection"
+                        whatKa="Auto-detect განსაზღვრავს Unreal Engine 4/5-ს ფაილების სტრუქტურით."
+                        whatEn="Auto-detect identifies Unreal Engine 4 or 5 from binaries and container layouts."
+                        whyKa="სწორი ძრავი ირჩევს შესაბამის .pak/.utoc ამომღებს და პაჩის საქაღალდეს."
+                        whyEn="Choosing the right engine selects the proper archive reader and mod folder structure."
+                      />
+                    </label>
                     <Select
                       value={engine}
                       onChange={(e) => setEngine(e.target.value as GameEngineType)}
@@ -781,7 +953,18 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[11px] text-[var(--qg-text-muted)]">AES-256 (Hex)</label>
+                    <label className="flex items-center gap-1 text-[11px] text-[var(--qg-text-muted)]">
+                      <span>AES-256 (Hex)</span>
+                      <InfoPopover
+                        lang={lang}
+                        titleKa="AES დაშიფვრის გასაღები"
+                        titleEn="AES-256 Archive Key"
+                        whatKa="64-სიმბოლოიანი Hex გასაღები დაშიფრული .pak/.utoc არქივების გასახსნელად."
+                        whatEn="Optional 64-character hex key required only for encrypted Unreal archives."
+                        whyKa="თუ თამაში დაშიფრული არ არის, დატოვეთ ცარიელი. გასაღები ჟურნალებში არასოდეს ინახება."
+                        whyEn="Leave blank for unencrypted games. Keys are never written to logs or exports."
+                      />
+                    </label>
                     <Input
                       type="password"
                       value={aesKeyInput}
@@ -916,20 +1099,41 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <Panel className="bg-[var(--qg-canvas)] p-4 space-y-2">
-                <label className="block text-xs font-medium text-[var(--qg-text-secondary)]">
-                  {isKa ? 'აღმოჩენილი წყარო ენა' : 'Detected Source Language'}
+                <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--qg-text-secondary)]">
+                  <span>{isKa ? 'აღმოჩენილი წყარო ენა' : 'Detected Source Language'}</span>
+                  <InfoPopover
+                    lang={lang}
+                    titleKa="წყარო ენა"
+                    titleEn="Source Language"
+                    whatKa="თამაშის ორიგინალი ტექსტების ენა (ავტომატურად იკითხება .locres, .locmeta და .ini ფაილებიდან)."
+                    whatEn="The original language of game strings, detected from .locres, .locmeta, .ini, and script cues."
+                    whyKa="ზუსტი კულტურის კოდი ეხმარება AI თარგმანს და პაჩის ჩანაცვლებას."
+                    whyEn="Accurate culture codes improve translation prompts and patch targeting."
+                  />
                 </label>
                 <Select
                   value={sourceLang}
                   onChange={(e) => setSourceLang(e.target.value)}
                   className="w-full"
                 >
-                  <option value="en">English (en)</option>
-                  <option value="de">Deutsch (de)</option>
-                  <option value="fr">Français (fr)</option>
-                  <option value="es">Español (es)</option>
-                  <option value="ja">日本語 (ja)</option>
-                  <option value="ru">Русский (ru)</option>
+                  {autoSummary?.detectedCultures && autoSummary.detectedCultures.length > 0 && (
+                    <optgroup label={isKa ? 'აღმოჩენილი თამაშში' : 'Detected in Game'}>
+                      {autoSummary.detectedCultures.map((code) => (
+                        <option key={`det-${code}`} value={code}>
+                          {formatLanguageLabel(code, lang)} ★
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label={isKa ? 'ყველა ენა' : 'All Languages'}>
+                    {LANGUAGE_CATALOG.filter(
+                      (item) => !(autoSummary?.detectedCultures ?? []).includes(item.code),
+                    ).map((item) => (
+                      <option key={item.code} value={item.code}>
+                        {item.nativeName} ({item.code}) — {isKa ? item.georgianName : item.englishName}
+                      </option>
+                    ))}
+                  </optgroup>
                 </Select>
                 {autoSummary?.detectedCultures && autoSummary.detectedCultures.length > 0 && (
                   <p className="font-mono text-[11px] text-[var(--qg-text-muted)]">
@@ -940,17 +1144,28 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
               </Panel>
 
               <Panel className="border-[var(--qg-accent)]/40 bg-[var(--qg-canvas)] p-4 space-y-2">
-                <label className="block text-xs font-medium text-[var(--qg-accent-soft)]">
-                  {isKa ? 'სამიზნე თარგმანის ენა' : 'Target Localization Culture'}
+                <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--qg-accent-soft)]">
+                  <span>{isKa ? 'სამიზნე თარგმანის ენა' : 'Target Localization Culture'}</span>
+                  <InfoPopover
+                    lang={lang}
+                    titleKa="სამიზნე ენა"
+                    titleEn="Target Language"
+                    whatKa="ენა, რომელზეც თარგმნით თამაშს (ნაგულისხმევად ქართული · ka)."
+                    whatEn="The target culture for your localization (defaults to Georgian · ka, overridable)."
+                    whyKa="განსაზღვრავს ფონტების თავსებადობის შემოწმებას და Google Fonts-ის რეკომენდაციებს."
+                    whyEn="Drives script validation and Google Fonts compatibility recommendations."
+                  />
                 </label>
                 <Select
                   value={targetLang}
                   onChange={(e) => setTargetLang(e.target.value)}
                   className="w-full border-[var(--qg-accent)]/45"
                 >
-                  <option value="ka">ქართული (Georgian · ka)</option>
-                  <option value="ka-GE">ქართული — საქართველო (ka-GE)</option>
-                  <option value="en">English (en)</option>
+                  {LANGUAGE_CATALOG.map((item) => (
+                    <option key={`tgt-${item.code}`} value={item.code}>
+                      {item.nativeName} ({item.code}) — {isKa ? item.georgianName : item.englishName}
+                    </option>
+                  ))}
                 </Select>
                 <p className="text-[11px] text-[var(--qg-text-muted)]">
                   {isKa
@@ -1030,11 +1245,22 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-[var(--qg-text-secondary)] tabular-nums">
-                {isKa
-                  ? `არჩეული რესურსები: ${selectedAssets.length} / ${assets.length}`
-                  : `Selected resources: ${selectedAssets.length} / ${assets.length}`}
-                {autoSummary ? ` · CUE4Parse: ${autoSummary.ueHelperUsed ? 'Active' : 'Standby'}` : ''}
+              <div className="flex items-center gap-1.5 text-xs text-[var(--qg-text-secondary)] tabular-nums">
+                <span>
+                  {isKa
+                    ? `არჩეული რესურსები: ${selectedAssets.length} / ${assets.length}`
+                    : `Selected resources: ${selectedAssets.length} / ${assets.length}`}
+                  {autoSummary ? ` · CUE4Parse: ${autoSummary.ueHelperUsed ? 'Active' : 'Standby'}` : ''}
+                </span>
+                <InfoPopover
+                  lang={lang}
+                  titleKa="არქივის ფორმატები (.pak / .utoc)"
+                  titleEn="Archive Formats (.pak / .utoc)"
+                  whatKa="UE4 იყენებს .pak ფაილებს, ხოლო UE5 — .utoc/.ucas (IoStore) კონტეინერებს."
+                  whatEn="UE4 uses .pak archives while UE5 primarily uses IoStore (.utoc/.ucas) containers."
+                  whyKa="არქივები იკითხება შერჩევითად, რათა სკანირება დარჩეს სწრაფი და უსაფრთხო."
+                  whyEn="Archives are inspected selectively without unpacking huge unrelated game assets."
+                />
               </div>
               <Button size="xs" variant="secondary" onClick={() => setShowAdvancedAssets((v) => !v)}>
                 {showAdvancedAssets

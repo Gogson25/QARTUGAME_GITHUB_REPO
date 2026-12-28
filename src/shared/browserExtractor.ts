@@ -9,6 +9,7 @@ import type {
   SubtitleCue,
   TranslationEntry,
 } from './types';
+import { appendAll } from './arrayUtils';
 import { parseLocres } from './parsers/locresParser';
 import { inspectFontBinary } from './parsers/fontInspector';
 import {
@@ -178,7 +179,7 @@ export async function analyzeAndExtractFileList(
         const parsed = parseLocres(buf);
         locresParsed += 1;
         const pw = parsed.warnings.map((w) => `${file.name}: ${w}`);
-        warnings.push(...pw);
+        appendAll(warnings, pw);
         pushAsset('text', true, 'full', parsed.entries.length, `Unreal .locres v${parsed.version}`, {
           resourceType: 'LOCALIZATION_RESOURCE',
         });
@@ -457,7 +458,7 @@ export async function analyzeAndExtractFileList(
       } else if (ext === '.srt' || ext === '.vtt') {
         const cues = parseSubtitles(await file.text(), ext === '.srt' ? 'srt' : 'vtt');
         pushAsset('subtitle', true, 'full', cues.length, undefined, { resourceType: 'TEXT_RESOURCE' });
-        subtitles.push(...cues);
+        appendAll(subtitles, cues);
         for (const cue of cues) {
           entriesRaw.push({
             id: `${projectId}_sub_${entriesRaw.length + 1}`,

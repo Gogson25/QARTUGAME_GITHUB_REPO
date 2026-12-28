@@ -31,6 +31,9 @@ import {
   validateExtractedLocEntry,
 } from '../../src/shared/parsers/locEntryValidator.js';
 import type { ResourceFingerprint } from '../../src/shared/types.js';
+import { appendAll } from '../../src/shared/arrayUtils.js';
+import { detectGameLanguages } from './languageDetector.js';
+import { createTraceId, getAppLogger } from './loggerService.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
   /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
@@ -275,16 +278,16 @@ export async function autoAnalyzeAndExtractGame(params: {
   const looseExtract = extractAssetsFromDisk(params.projectId, safeGameDir, looseSupportedRels, {
     targetLanguage: targetLang,
   });
-  warnings.push(...looseExtract.warnings);
-  allEntriesRaw.push(...looseExtract.entries);
-  fonts.push(
-    ...looseExtract.fonts.map((f) => ({
+  appendAll(warnings, looseExtract.warnings);
+  appendAll(allEntriesRaw, looseExtract.entries);
+  for (const f of looseExtract.fonts) {
+    fonts.push({
       ...f,
       id: makeFontAssetId(params.projectId, f.internalPath),
-    })),
-  );
-  subtitles.push(...looseExtract.subtitles);
-  resourceReports.push(...looseExtract.resourceReports);
+    });
+  }
+  appendAll(subtitles, looseExtract.subtitles);
+  appendAll(resourceReports, looseExtract.resourceReports);
 
   // Audio assets scan
   const audioExts = new Set(['.wav', '.ogg', '.mp3', '.flac', '.bnk', '.wem']);
@@ -386,7 +389,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, 2500, profile);
     const targets = targetSelection.selected;
     if (targetSelection.skipped.length > 0) {
-      allSkippedTargets.push(...targetSelection.skipped.map((p) => `${arch.relativePath}::${p}`));
+      appendAll(allSkippedTargets, targetSelection.skipped.map((p) => `${arch.relativePath}::${p}`));
       warnings.push(
         `${arch.relativePath}: ${targetSelection.skipped.length} matched resource(s) exceeded the batch extraction cap (2500) and were explicitly marked as skipped — inspect Extraction Report to review.`,
       );
@@ -472,16 +475,16 @@ export async function autoAnalyzeAndExtractGame(params: {
         archivePath: arch.relativePath,
         targetLanguage: targetLang,
       });
-      allEntriesRaw.push(...parsedArch.entries);
-      fonts.push(
-        ...parsedArch.fonts.map((f) => ({
+      appendAll(allEntriesRaw, parsedArch.entries);
+      for (const f of parsedArch.fonts) {
+        fonts.push({
           ...f,
           id: makeFontAssetId(params.projectId, f.internalPath),
-        })),
-      );
-      subtitles.push(...parsedArch.subtitles);
-      warnings.push(...parsedArch.warnings);
-      resourceReports.push(...parsedArch.resourceReports);
+        });
+      }
+      appendAll(subtitles, parsedArch.subtitles);
+      appendAll(warnings, parsedArch.warnings);
+      appendAll(resourceReports, parsedArch.resourceReports);
     }
     // Extract embedded font binaries (.ufont) if profile includes fonts
     if (profile !== 'localization_only') {
@@ -541,7 +544,7 @@ export async function autoAnalyzeAndExtractGame(params: {
               adapterNote: fallbackNote ?? pf.adapterNote,
             });
           }
-          resourceReports.push(...parsedFont.resourceReports);
+          appendAll(resourceReports, parsedFont.resourceReports);
         } else {
           let uSize = 0;
           try {
@@ -751,16 +754,38 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
   }
 
-  // 3. Culture Selection & Strict Primary Table Filtering
+  // 3. Automatic Multi-Signal Language Detection & Strict Primary Table Filtering
+  const langDetection = detectGameLanguages({
+    resourceReports,
+    entries: allEntriesRaw,
+    gameDir: safeGameDir,
+  });
   const detectedCultures = Array.from(
-    new Set(
-      resourceReports
+    new Set([
+      ...langDetection.detectedLanguages.map((l) => l.code),
+      ...resourceReports
         .map((r) => r.detectedLanguage)
         .filter((c) => c && c !== 'unknown' && c !== 'font'),
-    ),
+    ]),
   );
+  if (langDetection.warnings.length > 0) {
+    appendAll(warnings, langDetection.warnings);
+  }
 
-  const selectedPrimaryCulture = selectPrimaryLocresCulture(resourceReports, sourceLang) ?? sourceLang;
+  const preferredSource = params.sourceLanguage ?? langDetection.suggestedSourceLanguage ?? sourceLang;
+  const selectedPrimaryCulture = selectPrimaryLocresCulture(resourceReports, preferredSource) ?? preferredSource;
+
+  const logger = getAppLogger();
+  logger?.info('autoExtract:languages', `Detected ${detectedCultures.length} language(s); primary=${selectedPrimaryCulture}`, {
+    projectId: params.projectId,
+    traceId: createTraceId('lang'),
+    meta: {
+      detectedCultures,
+      suggestedSourceLanguage: langDetection.suggestedSourceLanguage,
+      confidence: langDetection.confidence,
+      uncertain: langDetection.uncertain,
+    },
+  });
 
   let extractedLocalizationFilesCount = 0;
   let duplicateCount = 0;
