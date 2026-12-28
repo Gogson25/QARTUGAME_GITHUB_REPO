@@ -34,7 +34,12 @@ import type { ResourceFingerprint } from '../../src/shared/types.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
 import { detectGameLanguages } from './languageDetector.js';
 import { createTraceId, getAppLogger } from './loggerService.js';
-import { buildLocalizationTargetInventory } from './locresTargetDiscovery.js';
+import {
+  buildLocalizationTargetInventory,
+  classifyAssetOwnership,
+  isEngineOwnedOwnership,
+} from './locresTargetDiscovery.js';
+import type { UeHelperStringEntry } from './locToolService.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
   /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
@@ -46,12 +51,121 @@ const FONT_COMPANION_ASSET_RE =
   /(\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle)/i;
 
 const ADVANCED_UI_FOLDER_RE = /(\/5_ui\/|\/ui\/|_ui\/|\/2_gameplay\/)/i;
-const SKIP_HEAVY_NON_TEXT_UASSET_RE = /(?:^|\/)(?:t_|m_|mi_|sm_|sk_|a_|am_|s_|sfx_|cue_|vfx_|ns_|p_|ps_)/i;
+const BROAD_GAME_TEXT_FOLDER_RE =
+  /(\/(?:blueprints?|bp|widgets?|umg|hud|menus?|ui|5_ui|2_gameplay|story|narrative|notes?|diary|journal|letters?|items?|interact(?:ables?)?|quests?|objectives?|tutorials?|credits?|subtitles?|dialogue|conversations?|cutscenes?|levels?|maps?|data|gameplay|core|game)\/)/i;
+const BROAD_GAME_TEXT_NAME_RE = /(?:^|\/)(?:wbp_|w_|bp_|da_|dlg_|sub_|ui_|hud_|menu_|note_|diary_|item_|quest_|obj_|tut_|chr_|npc_)/i;
+const SKIP_HEAVY_NON_TEXT_UASSET_RE =
+  /(?:^|\/)(?:t_|m_|mi_|sm_|sk_|a_|am_|s_|sfx_|cue_|vfx_|ns_|p_|ps_|tex_|mat_|mesh_|anim_|snd_|wav_|mp_)/i;
+const SKIP_HEAVY_NON_TEXT_FOLDER_RE =
+  /\/(?:textures?|materials?|materialinstances?|meshes?|staticmeshes?|skeletalmeshes?|animations?|animsequences?|montages?|sounds?|soundwaves?|soundcues?|audio\/waves|vfx|particles?|niagara|shaders?|lighting|cubemaps?|hdri|movies?|videos?)\//i;
 
 export interface ArchiveTargetSelectionResult {
   selected: string[];
   skipped: string[];
   totalMatched: number;
+}
+
+export interface ArchiveTargetSelectionOptions {
+  /**
+   * When true, expands archive selection beyond filename keywords to include broad
+   * game-owned text-bearing Blueprint/Widget/Data/Story/Level .uasset/.uexp files
+   * while excluding heavy binary non-text assets and Engine/ boilerplate.
+   */
+  includeGameAssets?: boolean;
+  /** Optional archive mount point retained for accurate ownership classification. */
+  mountPoint?: string;
+}
+
+export interface ArchiveEntryClassification {
+  include: boolean;
+  score: number;
+  reason: string;
+}
+
+/**
+ * Classifies a single archive entry for localization extraction without relying solely
+ * on narrow filename keywords when adaptive game-asset scanning is enabled.
+ */
+export function classifyArchiveEntryForExtraction(
+  entry: ArchiveEntry,
+  profile: ExtractionProfile,
+  ufontBases: Set<string>,
+  matchedUassetBases: Set<string>,
+  options?: ArchiveTargetSelectionOptions,
+): ArchiveEntryClassification {
+  const cleanPath = entry.path.replace(/\\/g, '/');
+  const lower = cleanPath.toLowerCase();
+  const ext = entry.extension.toLowerCase();
+
+  // Skip engine boilerplate unless explicitly localization or font assets (Slate/Settings UI relies on Engine fonts)
+  const isEngineFont =
+    profile !== 'localization_only' &&
+    (ext === '.ttf' || ext === '.otf' || ext === '.ufont' || lower.includes('/fonts/'));
+  const ownership = classifyAssetOwnership({
+    internalPath: cleanPath,
+    mountPoint: options?.mountPoint,
+  });
+  const isEnginePath = lower.startsWith('engine/') || ownership.ownership === 'engine';
+  if (isEnginePath && !lower.includes('/localization/') && ext !== '.locres' && !isEngineFont) {
+    return { include: false, score: 0, reason: 'engine_non_localization_asset' };
+  }
+
+  if (ext === '.locres' || ext === '.locmeta' || ext === '.po' || ext === '.pot' || ext === '.manifest') {
+    return { include: true, score: 100, reason: 'primary_localization_resource' };
+  }
+
+  if (profile === 'localization_only') {
+    return { include: false, score: 0, reason: 'excluded_by_localization_only_profile' };
+  }
+
+  if (ext === '.ttf' || ext === '.otf' || ext === '.ufont') {
+    return { include: true, score: 95, reason: 'font_resource' };
+  }
+  if (ext === '.srt' || ext === '.vtt') {
+    return { include: true, score: 90, reason: 'subtitle_resource' };
+  }
+  if (TEXT_SUBFOLDER_EXTENSIONS.has(ext) && isGenuineLocalizationTextFile(cleanPath)) {
+    return { include: true, score: 75, reason: 'structured_text_file' };
+  }
+  if (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') {
+    const baseNoExt = lower.slice(0, lower.length - ext.length);
+    const isFontCompanion = ufontBases.has(baseNoExt);
+    if (ext === '.ubulk' || ext === '.uptnl') {
+      if (isFontCompanion || FONT_COMPANION_ASSET_RE.test(lower)) {
+        return { include: true, score: isFontCompanion ? 92 : 70, reason: 'font_companion_bulk' };
+      }
+      return { include: false, score: 0, reason: 'non_font_bulk_payload' };
+    }
+
+    const matchesLocOrFont =
+      isFontCompanion ||
+      LOCALIZATION_ASSET_NAME_RE.test(lower) ||
+      matchedUassetBases.has(baseNoExt);
+    if (matchesLocOrFont) {
+      const isDialogueOrTable = DIALOGUE_TABLE_RE.test(lower);
+      return {
+        include: true,
+        score: isFontCompanion ? 92 : isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 60,
+        reason: isFontCompanion ? 'font_companion_uasset' : isDialogueOrTable ? 'table_or_dialogue_uasset' : 'loc_or_ui_uasset',
+      };
+    }
+
+    if (options?.includeGameAssets && !ownership.isEngineFamily) {
+      const isHeavyNonText =
+        SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower) || SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lower);
+      if (isHeavyNonText) {
+        return { include: false, score: 0, reason: 'heavy_non_text_binary_asset' };
+      }
+      if (BROAD_GAME_TEXT_FOLDER_RE.test(lower) || BROAD_GAME_TEXT_NAME_RE.test(lower)) {
+        return { include: true, score: 52, reason: 'game_text_candidate_uasset' };
+      }
+      if (ownership.ownership === 'game' || ownership.ownership === 'third_party_plugin') {
+        return { include: true, score: 35, reason: 'generic_game_uasset_fallback' };
+      }
+    }
+  }
+
+  return { include: false, score: 0, reason: 'not_localization_relevant' };
 }
 
 /**
@@ -62,6 +176,7 @@ export function selectArchiveLocalizationTargetsDetailed(
   entries: ArchiveEntry[],
   maxFiles = 500,
   profile: ExtractionProfile = 'localization_and_fonts',
+  options?: ArchiveTargetSelectionOptions,
 ): ArchiveTargetSelectionResult {
   const prioritized: Array<{ path: string; score: number }> = [];
   const ufontBases = new Set<string>();
@@ -80,7 +195,8 @@ export function selectArchiveLocalizationTargetsDetailed(
         const matchesAdvancedFolder =
           profile === 'full_advanced' &&
           ADVANCED_UI_FOLDER_RE.test(lower) &&
-          !SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower);
+          !SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower) &&
+          !SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lower);
         if (matchesLocOrFont || matchesAdvancedFolder) {
           matchedUassetBases.add(base);
         }
@@ -90,56 +206,9 @@ export function selectArchiveLocalizationTargetsDetailed(
 
   for (const entry of entries) {
     const cleanPath = entry.path.replace(/\\/g, '/');
-    const lower = cleanPath.toLowerCase();
-    const ext = entry.extension.toLowerCase();
-
-    // Skip engine boilerplate unless explicitly localization or font assets (Slate/Settings UI relies on Engine fonts)
-    const isEngineFont =
-      profile !== 'localization_only' &&
-      (ext === '.ttf' || ext === '.otf' || ext === '.ufont' || lower.includes('/fonts/'));
-    if (lower.startsWith('engine/') && !lower.includes('/localization/') && ext !== '.locres' && !isEngineFont) {
-      continue;
-    }
-
-    if (ext === '.locres' || ext === '.locmeta' || ext === '.po' || ext === '.pot' || ext === '.manifest') {
-      prioritized.push({ path: cleanPath, score: 100 });
-      continue;
-    }
-
-    if (profile !== 'localization_only') {
-      if (ext === '.ttf' || ext === '.otf' || ext === '.ufont') {
-        prioritized.push({ path: cleanPath, score: 95 });
-        continue;
-      }
-      if (ext === '.srt' || ext === '.vtt') {
-        prioritized.push({ path: cleanPath, score: 90 });
-        continue;
-      }
-      if (TEXT_SUBFOLDER_EXTENSIONS.has(ext) && isGenuineLocalizationTextFile(cleanPath)) {
-        prioritized.push({ path: cleanPath, score: 75 });
-        continue;
-      }
-      if (ext === '.uasset' || ext === '.uexp' || ext === '.ubulk' || ext === '.uptnl') {
-        const baseNoExt = lower.slice(0, lower.length - ext.length);
-        const isFontCompanion = ufontBases.has(baseNoExt);
-        if (ext === '.ubulk' || ext === '.uptnl') {
-          if (isFontCompanion || FONT_COMPANION_ASSET_RE.test(lower)) {
-            prioritized.push({ path: cleanPath, score: isFontCompanion ? 92 : 70 });
-          }
-          continue;
-        }
-        const matchesLocOrFont =
-          isFontCompanion ||
-          LOCALIZATION_ASSET_NAME_RE.test(lower) ||
-          matchedUassetBases.has(baseNoExt);
-        if (matchesLocOrFont) {
-          const isDialogueOrTable = DIALOGUE_TABLE_RE.test(lower);
-          prioritized.push({
-            path: cleanPath,
-            score: isFontCompanion ? 92 : isDialogueOrTable ? 85 : profile === 'full_advanced' ? 65 : 60,
-          });
-        }
-      }
+    const cls = classifyArchiveEntryForExtraction(entry, profile, ufontBases, matchedUassetBases, options);
+    if (cls.include) {
+      prioritized.push({ path: cleanPath, score: cls.score });
     }
   }
 
@@ -157,8 +226,9 @@ export function selectArchiveLocalizationTargets(
   entries: ArchiveEntry[],
   maxFiles = 300,
   profile: ExtractionProfile = 'localization_and_fonts',
+  options?: ArchiveTargetSelectionOptions,
 ): string[] {
-  return selectArchiveLocalizationTargetsDetailed(entries, maxFiles, profile).selected;
+  return selectArchiveLocalizationTargetsDetailed(entries, maxFiles, profile, options).selected;
 }
 
 const TEXT_SUBFOLDER_EXTENSIONS = new Set(['.csv', '.json', '.xml', '.ini']);
@@ -241,7 +311,8 @@ export async function autoAnalyzeAndExtractGame(params: {
   const startMs = Date.now();
   const warnings: string[] = [];
   const profile: ExtractionProfile = params.profile ?? 'localization_and_fonts';
-  const sourceLang = params.sourceLanguage ?? 'en';
+  const hasExplicitSourceLang = Boolean(params.sourceLanguage && params.sourceLanguage.trim() && params.sourceLanguage !== 'unknown');
+  const sourceLang = hasExplicitSourceLang ? params.sourceLanguage!.trim() : 'en';
   const targetLang = params.targetLanguage ?? 'ka';
   const adapter = new UnrealEngineAdapter();
 
@@ -321,6 +392,167 @@ export async function autoAnalyzeAndExtractGame(params: {
 
   let ueHelperUsed = false;
   let rawCandidatesCount = 0;
+  let examinedAssetsCount = 0;
+  let ftextEntriesCount = 0;
+  let normalExportFtextEntriesCount = 0;
+  let fstringEntriesCount = 0;
+  let adaptiveEscalationTriggered = false;
+
+  const ingestUeHelperEntries = (
+    ueEntries: UeHelperStringEntry[],
+    archiveLabel: string,
+    mountPoint: string | undefined,
+    reportPrefix: string,
+  ) => {
+    rawCandidatesCount += ueEntries.length;
+    const assetCounts = new Map<string, { assetClass: string; count: number; ftextCount: number; fstringCount: number; ownership: ReturnType<typeof classifyAssetOwnership> }>();
+
+    for (const ue of ueEntries) {
+      const cleanUassetPath = ue.filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const ownershipInfo = classifyAssetOwnership({
+        internalPath: cleanUassetPath,
+        mountPoint,
+        archiveOrigin: archiveLabel,
+        namespace: ue.namespace,
+        packageClass: ue.exportClass ?? ue.assetClass,
+      });
+      const isStringTable = ue.assetClass === 'StringTable';
+      const isDataTable = ue.assetClass === 'DataTable';
+      const isStructuredTable = isStringTable || isDataTable;
+      const effectiveSourceKind: TranslationEntry['sourceKind'] = ue.sourceKind
+        ? ue.sourceKind
+        : isStringTable
+          ? 'string_table'
+          : isDataTable
+            ? 'data_table'
+            : 'ftext';
+      const isVerifiedFtext = !isStructuredTable && effectiveSourceKind === 'ftext';
+      const isSpeculativeFstring = !isStructuredTable && effectiveSourceKind === 'fstring';
+      const isGameOrAllowedPlugin = !ownershipInfo.isEngineFamily;
+
+      if (effectiveSourceKind === 'ftext') ftextEntriesCount += 1;
+      if (isVerifiedFtext && isGameOrAllowedPlugin) normalExportFtextEntriesCount += 1;
+      if (effectiveSourceKind === 'fstring') fstringEntriesCount += 1;
+
+      const isDialogue = /(voice|audio.?line|dialog|subtit|caption|convo|dt_audio|story|narrative|note|diary)/i.test(
+        `${cleanUassetPath} ${ue.key} ${ue.namespace}`,
+      );
+      const shouldPromoteToPrimary = (isStructuredTable || isVerifiedFtext) && isGameOrAllowedPlugin;
+
+      const mappedEntry: TranslationEntry = {
+        id: `${params.projectId}_${shouldPromoteToPrimary ? 'ue' : 'adv'}_${allEntriesRaw.length + advancedCandidates.length + 1}`,
+        projectId: params.projectId,
+        sourceKey: ue.key,
+        namespace: ue.namespace || ue.assetClass,
+        sourceText: ue.sourceText,
+        translatedText: '',
+        sourceLang: hasExplicitSourceLang ? sourceLang : 'en',
+        sourceCulture: hasExplicitSourceLang ? sourceLang : 'unknown',
+        targetLang,
+        filePath: cleanUassetPath,
+        assetType: isStringTable ? 'string_table' : isDataTable ? 'data_table' : 'uasset',
+        category: isDialogue ? 'dialogue' : 'ui',
+        contextNote: `[${ue.exportClass ?? ue.assetClass}${ue.historyType ? ` / ${ue.historyType}` : ''}] Extracted via QartuUeHelper.`,
+        status: 'untranslated',
+        translationSource: 'none',
+        aiGenerated: false,
+        bookmarked: false,
+        tags: shouldPromoteToPrimary
+          ? isStructuredTable
+            ? [ue.assetClass.toLowerCase(), isDialogue ? 'subtitle_datatable' : 'datatable']
+            : ['ftext_normal_export', ue.assetClass.toLowerCase()]
+          : ['advanced_candidate', ue.assetClass.toLowerCase(), ...(isSpeculativeFstring ? ['fstring'] : [])],
+        notes: '',
+        validationWarnings: [],
+        lastModified: new Date().toISOString(),
+        parserUsed: 'QartuUeHelper',
+        archivePath: archiveLabel,
+        sourceKind: effectiveSourceKind,
+        historyType: ue.historyType,
+        exportClass: ue.exportClass,
+        objectPath: ue.objectPath,
+        owningPackage: ue.owningPackage ?? cleanUassetPath,
+        ownership: ownershipInfo.ownership,
+      };
+
+      const prev = assetCounts.get(cleanUassetPath);
+      assetCounts.set(cleanUassetPath, {
+        assetClass: ue.assetClass,
+        count: (prev?.count ?? 0) + 1,
+        ftextCount: (prev?.ftextCount ?? 0) + (effectiveSourceKind === 'ftext' ? 1 : 0),
+        fstringCount: (prev?.fstringCount ?? 0) + (effectiveSourceKind === 'fstring' ? 1 : 0),
+        ownership: ownershipInfo,
+      });
+
+      if (shouldPromoteToPrimary) {
+        allEntriesRaw.push(mappedEntry);
+      } else {
+        advancedCandidates.push(mappedEntry);
+      }
+    }
+
+    for (const [assetPath, info] of assetCounts.entries()) {
+      const hasPromotedEntries = !info.ownership.isEngineFamily && (info.assetClass === 'StringTable' || info.assetClass === 'DataTable' || info.ftextCount > 0);
+      resourceReports.push({
+        id: `${reportPrefix}_${resourceReports.length}`,
+        archivePath: archiveLabel,
+        internalPath: assetPath,
+        detectedLanguage: hasExplicitSourceLang ? sourceLang : 'unknown',
+        isEngineResource: info.ownership.isEngineFamily,
+        ownership: info.ownership.ownership,
+        ownershipReason: info.ownership.reason,
+        pluginName: info.ownership.pluginName,
+        resourceType: 'UNREAL_ASSET',
+        extractionCategory:
+          info.assetClass === 'StringTable' || info.assetClass === 'DataTable'
+            ? 'structured_text'
+            : 'unreal_asset_text',
+        parserUsed: 'QartuUeHelper',
+        rawEntriesFound: info.count,
+        validEntriesCount: hasPromotedEntries ? info.count - info.fstringCount : 0,
+        duplicateCount: 0,
+        invalidCount: 0,
+        excludedCount: info.ownership.isEngineFamily ? info.count : info.fstringCount,
+        exclusionReason: info.ownership.isEngineFamily
+          ? info.ownership.ownership === 'engine_plugin'
+            ? 'engine_plugin_resource'
+            : 'engine_builtin_resource'
+          : undefined,
+        status: 'parsed',
+        includedInMainTable: hasPromotedEntries,
+        warnings: [],
+        errors: [],
+      });
+    }
+  };
+
+  // 1b. Also inspect loose game-owned .uasset files on disk (previously skipped completely!)
+  if (profile !== 'localization_only') {
+    const looseUassetRels = assets
+      .filter((a) => {
+        if (a.isEngineBuiltIn || a.format.toLowerCase() !== '.uasset') return false;
+        const lower = a.relativePath.replace(/\\/g, '/').toLowerCase();
+        if (lower.startsWith('engine/')) return false;
+        return !SKIP_HEAVY_NON_TEXT_UASSET_RE.test(lower) && !SKIP_HEAVY_NON_TEXT_FOLDER_RE.test(lower);
+      })
+      .map((a) => a.relativePath);
+    if (looseUassetRels.length > 0) {
+      const looseUeJson = path.join(projectExtractRoot, '_qartu_loose_uasset_strings.json');
+      const looseUeRes = await extractStringsWithUeHelper({
+        toolsDir: params.toolsDir,
+        inputPath: safeGameDir,
+        outputJsonPath: looseUeJson,
+        includeNormalExports: true,
+      });
+      if (looseUeRes.ok) {
+        ueHelperUsed = true;
+        examinedAssetsCount += looseUeRes.examinedAssets ?? looseUeRes.parsedAssets ?? looseUassetRels.length;
+        if (looseUeRes.entries.length > 0) {
+          ingestUeHelperEntries(looseUeRes.entries, 'Loose File', undefined, 'res_loose_ue');
+        }
+      }
+    }
+  }
 
   // 2. Selective archive inspection & extraction
   const archiveAssets = assets
@@ -332,7 +564,18 @@ export async function autoAnalyzeAndExtractGame(params: {
     });
 
   let archivesInspectedCount = 0;
+  let skippedByCapCount = 0;
   const allSkippedTargets: string[] = [];
+  const cueFallbackRanForDirs = new Set<string>();
+  const archiveListings: Array<{
+    index: number;
+    arch: DiscoveredAsset;
+    absArch: string;
+    archOutDir: string;
+    mountPoint?: string;
+    entries: ArchiveEntry[];
+    extractedPaths: Set<string>;
+  }> = [];
 
   for (let i = 0; i < archiveAssets.length; i += 1) {
     const arch = archiveAssets[i];
@@ -387,20 +630,32 @@ export async function autoAnalyzeAndExtractGame(params: {
       continue;
     }
 
-    const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, 2500, profile);
+    const primaryCap = 2500;
+    const targetSelection = selectArchiveLocalizationTargetsDetailed(listRes.entries, primaryCap, profile, {
+      mountPoint: listRes.info.mountPoint,
+    });
     const targets = targetSelection.selected;
     if (targetSelection.skipped.length > 0) {
+      skippedByCapCount += targetSelection.skipped.length;
       appendAll(allSkippedTargets, targetSelection.skipped.map((p) => `${arch.relativePath}::${p}`));
       warnings.push(
-        `${arch.relativePath}: ${targetSelection.skipped.length} matched resource(s) exceeded the batch extraction cap (2500) and were explicitly marked as skipped — inspect Extraction Report to review.`,
+        `${arch.relativePath}: ${targetSelection.skipped.length} matched resource(s) exceeded the batch extraction cap (${primaryCap}) and were explicitly marked as skipped — inspect Extraction Report to review.`,
       );
       for (const skippedPath of targetSelection.skipped) {
+        const skipOwnership = classifyAssetOwnership({
+          internalPath: skippedPath,
+          mountPoint: listRes.info.mountPoint,
+          archiveOrigin: arch.relativePath,
+        });
         resourceReports.push({
           id: `res_skip_${i}_${resourceReports.length}`,
           archivePath: arch.relativePath,
           internalPath: skippedPath,
           detectedLanguage: 'unknown',
-          isEngineResource: skippedPath.toLowerCase().startsWith('engine/'),
+          isEngineResource: skipOwnership.isEngineFamily,
+          ownership: skipOwnership.ownership,
+          ownershipReason: skipOwnership.reason,
+          pluginName: skipOwnership.pluginName,
           resourceType: 'OTHER',
           parserUsed: 'none',
           rawEntriesFound: 0,
@@ -410,14 +665,25 @@ export async function autoAnalyzeAndExtractGame(params: {
           exclusionReason: 'exceeded_batch_extraction_cap',
           status: 'skipped',
           includedInMainTable: false,
-          warnings: ['Skipped because archive exceeded the 500-file selective extraction cap.'],
+          warnings: [`Skipped because archive exceeded the ${primaryCap}-file selective extraction cap.`],
           errors: [],
         });
       }
     }
-    if (targets.length === 0) continue;
 
     const archOutDir = path.join(projectExtractRoot, `arch_${i}_${path.basename(arch.relativePath, arch.format)}`);
+    archiveListings.push({
+      index: i,
+      arch,
+      absArch,
+      archOutDir,
+      mountPoint: listRes.info.mountPoint,
+      entries: listRes.entries,
+      extractedPaths: new Set(targets.map((p) => p.replace(/\\/g, '/').toLowerCase())),
+    });
+
+    if (targets.length === 0) continue;
+
     const isPak = arch.format === '.pak';
     let extractionOk = false;
 
@@ -443,23 +709,27 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
 
     if (!extractionOk) {
-      try {
-        const cueRes = await runUeHelper({
-          toolsDir: params.toolsDir,
-          mode: 'extract-pak-loc',
-          inputPath: path.dirname(absArch),
-          outputPath: archOutDir,
-          aesKey: params.aesKey,
-        });
-        if (cueRes.ok) {
-          ueHelperUsed = true;
-          extractionOk = true;
-        } else if (!isPak && cueRes.error) {
-          warnings.push(`${arch.relativePath}: ${cueRes.error}`);
+      const archDirKey = path.dirname(absArch).toLowerCase();
+      if (!cueFallbackRanForDirs.has(archDirKey)) {
+        cueFallbackRanForDirs.add(archDirKey);
+        try {
+          const cueRes = await runUeHelper({
+            toolsDir: params.toolsDir,
+            mode: 'extract-pak-loc',
+            inputPath: path.dirname(absArch),
+            outputPath: archOutDir,
+            aesKey: params.aesKey,
+          });
+          if (cueRes.ok) {
+            ueHelperUsed = true;
+            extractionOk = true;
+          } else if (!isPak && cueRes.error) {
+            warnings.push(`${arch.relativePath}: ${cueRes.error}`);
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          warnings.push(`${arch.relativePath} fallback extraction failed: ${msg}`);
         }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        warnings.push(`${arch.relativePath} fallback extraction failed: ${msg}`);
       }
     }
 
@@ -578,7 +848,7 @@ export async function autoAnalyzeAndExtractGame(params: {
         }
       }
     }
-    // Extract structured DataTable / StringTable strings (e.g. DT_AudioLines subtitles & dialogue tables)
+    // Extract structured DataTable / StringTable AND NormalExport FText strings in localization_and_fonts & full_advanced
     if (profile !== 'localization_only') {
       const extractedUassets = collectFilesRecursively(archOutDir, new Set(['.uasset']));
       if (extractedUassets.length > 0) {
@@ -587,77 +857,93 @@ export async function autoAnalyzeAndExtractGame(params: {
           toolsDir: params.toolsDir,
           inputPath: archOutDir,
           outputJsonPath: ueJson,
-          includeNormalExports: profile === 'full_advanced',
+          includeNormalExports: true,
         });
-      if (ueRes.ok && ueRes.entries.length > 0) {
-        ueHelperUsed = true;
-        rawCandidatesCount += ueRes.entries.length;
-        const tableCounts = new Map<string, { assetClass: string; count: number }>();
-
-        for (const ue of ueRes.entries) {
-          const cleanUassetPath = ue.filePath.replace(/\\/g, '/').replace(/^\/+/, '');
-          const isStructuredTable = ue.assetClass === 'StringTable' || ue.assetClass === 'DataTable';
-          const isDialogue = /(voice|audio.?line|dialog|subtit|caption|convo|dt_audio)/i.test(
-            `${cleanUassetPath} ${ue.key} ${ue.namespace}`,
-          );
-          const mappedEntry: TranslationEntry = {
-            id: `${params.projectId}_${isStructuredTable ? 'ue' : 'adv'}_${allEntriesRaw.length + advancedCandidates.length + 1}`,
-            projectId: params.projectId,
-            sourceKey: ue.key,
-            namespace: ue.namespace || ue.assetClass,
-            sourceText: ue.sourceText,
-            translatedText: '',
-            sourceLang,
-            targetLang,
-            filePath: cleanUassetPath,
-            assetType: ue.assetClass === 'StringTable' ? 'string_table' : ue.assetClass === 'DataTable' ? 'data_table' : 'uasset',
-            category: isDialogue ? 'dialogue' : 'ui',
-            contextNote: `[${ue.assetClass}] Extracted via QartuUeHelper.`,
-            status: 'untranslated',
-            translationSource: 'none',
-            aiGenerated: false,
-            bookmarked: false,
-            tags: isStructuredTable ? [ue.assetClass.toLowerCase(), isDialogue ? 'subtitle_datatable' : 'datatable'] : ['advanced_candidate', ue.assetClass.toLowerCase()],
-            notes: '',
-            validationWarnings: [],
-            lastModified: new Date().toISOString(),
-            parserUsed: 'QartuUeHelper',
-            archivePath: arch.relativePath,
-          };
-
-          if (isStructuredTable) {
-            allEntriesRaw.push(mappedEntry);
-            const prev = tableCounts.get(cleanUassetPath);
-            tableCounts.set(cleanUassetPath, {
-              assetClass: ue.assetClass,
-              count: (prev?.count ?? 0) + 1,
-            });
-          } else {
-            advancedCandidates.push(mappedEntry);
+        if (ueRes.ok) {
+          ueHelperUsed = true;
+          examinedAssetsCount += ueRes.examinedAssets ?? ueRes.parsedAssets ?? extractedUassets.length;
+          if (ueRes.entries.length > 0) {
+            ingestUeHelperEntries(ueRes.entries, arch.relativePath, listRes.info.mountPoint, `res_ue_${i}`);
           }
         }
+      }
+    }
+  }
 
-        for (const [tablePath, info] of tableCounts.entries()) {
-          resourceReports.push({
-            id: `res_dt_${i}_${resourceReports.length}`,
-            archivePath: arch.relativePath,
-            internalPath: tablePath,
-            detectedLanguage: sourceLang,
-            isEngineResource: tablePath.toLowerCase().startsWith('engine/'),
-            resourceType: 'UNREAL_ASSET',
-            parserUsed: 'QartuUeHelper',
-            rawEntriesFound: info.count,
-            validEntriesCount: info.count,
-            duplicateCount: 0,
-            invalidCount: 0,
-            status: 'parsed',
-            includedInMainTable: true,
-            warnings: [],
-            errors: [],
+  // 2a. Adaptive Pass 2: if no game-owned localization entries were extracted (e.g. only Engine/engine_plugin .locres
+  // or no .locres at all), automatically expand to broad game-owned Blueprint/Widget/Story/Data/Level .uasset/.uexp files
+  // and extract FText properties via QartuUeHelper — without requiring full_advanced!
+  const hasNonEngineEntriesAfterPass1 = allEntriesRaw.some(
+    (e) => !isEngineOwnedOwnership(e.ownership) && !e.filePath.toLowerCase().startsWith('engine/'),
+  );
+  if (profile !== 'localization_only' && !hasNonEngineEntriesAfterPass1 && archiveListings.length > 0) {
+    const adaptiveCap = 5000;
+    for (const listing of archiveListings) {
+      const expanded = selectArchiveLocalizationTargetsDetailed(listing.entries, adaptiveCap, profile, {
+        includeGameAssets: true,
+        mountPoint: listing.mountPoint,
+      });
+      const additionalTargets = expanded.selected.filter(
+        (p) => !listing.extractedPaths.has(p.replace(/\\/g, '/').toLowerCase()),
+      );
+      if (additionalTargets.length === 0) continue;
+
+      adaptiveEscalationTriggered = true;
+      const isPak = listing.arch.format === '.pak';
+      let extraOk = false;
+      if (isPak) {
+        try {
+          const extRes = await extractArchive({
+            archivePath: listing.absArch,
+            outputDir: listing.archOutDir,
+            toolsDir: params.toolsDir,
+            selectedPaths: additionalTargets,
+            aesKey: params.aesKey,
+            jobId: `auto_ext_p2_${params.projectId}_${listing.index}`,
+            spawnEnv: params.spawnEnv,
           });
+          extraOk = extRes.ok;
+          if (!extRes.ok && extRes.error) {
+            warnings.push(`${listing.arch.relativePath} (adaptive FText scan): ${extRes.error}`);
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          warnings.push(`${listing.arch.relativePath} (adaptive FText scan) failed: ${msg}`);
         }
       }
+
+      if (extraOk && fs.existsSync(listing.archOutDir)) {
+        const extraUeJson = path.join(listing.archOutDir, '_qartu_uasset_strings_pass2.json');
+        const extraUeRes = await extractStringsWithUeHelper({
+          toolsDir: params.toolsDir,
+          inputPath: listing.archOutDir,
+          outputJsonPath: extraUeJson,
+          includeNormalExports: true,
+        });
+        if (extraUeRes.ok) {
+          ueHelperUsed = true;
+          examinedAssetsCount += extraUeRes.examinedAssets ?? extraUeRes.parsedAssets ?? additionalTargets.length;
+          if (extraUeRes.entries.length > 0) {
+            ingestUeHelperEntries(
+              extraUeRes.entries,
+              listing.arch.relativePath,
+              listing.mountPoint,
+              `res_ue_p2_${listing.index}`,
+            );
+          }
+        }
       }
+      if (expanded.skipped.length > 0) {
+        skippedByCapCount += expanded.skipped.length;
+        warnings.push(
+          `${listing.arch.relativePath}: adaptive game-asset scan reached cap (${adaptiveCap}); ${expanded.skipped.length} lower-priority asset(s) were skipped.`,
+        );
+      }
+    }
+    if (adaptiveEscalationTriggered) {
+      warnings.push(
+        'No game-owned .locres entries were found in Pass 1; automatically escalated to scan game-owned Blueprint/Widget/Data/Story .uasset files for FText strings.',
+      );
     }
   }
 
@@ -773,16 +1059,26 @@ export async function autoAnalyzeAndExtractGame(params: {
     appendAll(warnings, langDetection.warnings);
   }
 
-  const preferredSource = params.sourceLanguage ?? langDetection.suggestedSourceLanguage ?? sourceLang;
-  const selectedPrimaryCulture = selectPrimaryLocresCulture(resourceReports, preferredSource) ?? preferredSource;
+  const cultureStatus: 'detected' | 'manual' | 'unknown' = hasExplicitSourceLang
+    ? 'manual'
+    : detectedCultures.length > 0
+      ? 'detected'
+      : 'unknown';
+  const preferredSource = hasExplicitSourceLang
+    ? params.sourceLanguage!.trim()
+    : langDetection.suggestedSourceLanguage ?? (detectedCultures[0] ?? 'unknown');
+  const selectedPrimaryCulture =
+    selectPrimaryLocresCulture(resourceReports, preferredSource === 'unknown' ? 'en' : preferredSource) ??
+    preferredSource;
 
   const logger = getAppLogger();
-  logger?.info('autoExtract:languages', `Detected ${detectedCultures.length} language(s); primary=${selectedPrimaryCulture}`, {
+  logger?.info('autoExtract:languages', `Detected ${detectedCultures.length} language(s); primary=${selectedPrimaryCulture} (${cultureStatus})`, {
     projectId: params.projectId,
     traceId: createTraceId('lang'),
     meta: {
       detectedCultures,
       suggestedSourceLanguage: langDetection.suggestedSourceLanguage,
+      cultureStatus,
       confidence: langDetection.confidence,
       uncertain: langDetection.uncertain,
     },
@@ -799,15 +1095,27 @@ export async function autoAnalyzeAndExtractGame(params: {
   let dataTableEntriesCount = 0;
   let otherStructuredEntriesCount = 0;
 
+  const ownershipBreakdown = {
+    gameAccepted: 0,
+    engineExcluded: 0,
+    enginePluginExcluded: 0,
+    thirdPartyPluginAccepted: 0,
+    thirdPartyPluginExcluded: 0,
+    unknownCount: 0,
+  };
+
   const filteredEntries: TranslationEntry[] = [];
   const globalSig = new Set<string>();
   const resourceFingerprints: ResourceFingerprint[] = [];
   const nowIso = new Date().toISOString();
 
   for (const r of resourceReports) {
+    const isEngineOwned = r.isEngineResource || isEngineOwnedOwnership(r.ownership);
     const cultureMatches =
-      r.detectedLanguage === 'unknown' || isSameCultureFamily(r.detectedLanguage, selectedPrimaryCulture);
-    const isPrimary = !r.isEngineResource && cultureMatches;
+      selectedPrimaryCulture === 'unknown' ||
+      r.detectedLanguage === 'unknown' ||
+      isSameCultureFamily(r.detectedLanguage, selectedPrimaryCulture);
+    const isPrimary = !isEngineOwned && cultureMatches;
     if (isPrimary && r.status === 'parsed' && r.validEntriesCount > 0 && r.resourceType !== 'FONT_RESOURCE') {
       r.includedInMainTable = true;
       extractedLocalizationFilesCount += 1;
@@ -815,8 +1123,9 @@ export async function autoAnalyzeAndExtractGame(params: {
       r.includedInMainTable = false;
       if (r.status === 'parsed' && !cultureMatches && r.resourceType !== 'FONT_RESOURCE') {
         r.exclusionReason = `secondary_culture_${r.detectedLanguage}`;
-      } else if (r.status === 'parsed' && r.isEngineResource) {
-        r.exclusionReason = 'engine_builtin_resource';
+      } else if (r.status === 'parsed' && isEngineOwned) {
+        r.exclusionReason =
+          r.ownership === 'engine_plugin' ? 'engine_plugin_resource' : 'engine_builtin_resource';
       }
     }
     if (r.excludedCount) {
@@ -839,11 +1148,18 @@ export async function autoAnalyzeAndExtractGame(params: {
     if (entry.assetType === 'locres') locresEntriesCount += 1;
     else if (entry.assetType === 'string_table') stringTableEntriesCount += 1;
     else if (entry.assetType === 'data_table') dataTableEntriesCount += 1;
-    else otherStructuredEntriesCount += 1;
+    else if (entry.sourceKind !== 'ftext') otherStructuredEntriesCount += 1;
 
     const inclusion = shouldIncludeEntryInPrimaryQueue(entry, selectedPrimaryCulture, profile);
     if (!inclusion.include) {
       excludedEntriesCount += 1;
+      if (inclusion.reason === 'engine_plugin_resource') ownershipBreakdown.enginePluginExcluded += 1;
+      else if (inclusion.reason === 'engine_builtin_resource') ownershipBreakdown.engineExcluded += 1;
+      else if (entry.ownership === 'third_party_plugin' || entry.ownership === 'plugin') {
+        ownershipBreakdown.thirdPartyPluginExcluded += 1;
+      } else if (entry.ownership === 'unknown') {
+        ownershipBreakdown.unknownCount += 1;
+      }
       continue;
     }
 
@@ -859,7 +1175,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       continue;
     }
 
-    const entryCulture = (entry.sourceCulture ?? sourceLang).toLowerCase();
+    const entryCulture = (entry.sourceCulture ?? 'unknown').toLowerCase();
     // Preserve identical source text under distinct keys!
     const sig = `${entryCulture}::${entry.namespace}::${entry.sourceKey}::${entry.sourceText}`;
     if (globalSig.has(sig)) {
@@ -868,11 +1184,24 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
     globalSig.add(sig);
     filteredEntries.push(entry);
+
+    if (entry.ownership === 'third_party_plugin' || entry.ownership === 'plugin') {
+      ownershipBreakdown.thirdPartyPluginAccepted += 1;
+    } else if (entry.ownership === 'unknown') {
+      ownershipBreakdown.unknownCount += 1;
+    } else {
+      ownershipBreakdown.gameAccepted += 1;
+    }
   }
 
   for (const cand of advancedCandidates) {
     if (cand.assetType === 'string_table') stringTableEntriesCount += 1;
     else if (cand.assetType === 'data_table') dataTableEntriesCount += 1;
+    if (cand.ownership === 'engine_plugin') ownershipBreakdown.enginePluginExcluded += 1;
+    else if (cand.ownership === 'engine') ownershipBreakdown.engineExcluded += 1;
+    else if (cand.ownership === 'third_party_plugin' || cand.ownership === 'plugin') {
+      ownershipBreakdown.thirdPartyPluginExcluded += 1;
+    }
   }
 
   const elapsedSeconds = Math.round((Date.now() - startMs) / 1000);
@@ -884,9 +1213,11 @@ export async function autoAnalyzeAndExtractGame(params: {
     locresEntries: locresEntriesCount,
     stringTableEntries: stringTableEntriesCount,
     dataTableEntries: dataTableEntriesCount,
-    ftextEntries: 0,
-    fstringEntries: 0,
+    ftextEntries: ftextEntriesCount,
+    normalExportFtextEntries: normalExportFtextEntriesCount,
+    fstringEntries: fstringEntriesCount,
     otherStructuredEntries: otherStructuredEntriesCount,
+    examinedAssetsCount,
     rawCandidates: rawCandidatesCount,
     rawDiagnosticCandidates: advancedCandidates.length,
     locresEntriesParsed: locresEntriesCount, // STRICTLY .locres entries only
@@ -895,6 +1226,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     invalidRecords: invalidCount,
     excludedEntries: excludedEntriesCount,
     skippedResources: allSkippedTargets.length,
+    skippedByCapCount,
     unsupportedResources: resourceReports.filter((r) => r.status === 'unsupported' || r.status === 'error').length,
     fontsDiscovered: fonts.length,
     audioDiscovered: audioAssets.length,
@@ -904,6 +1236,29 @@ export async function autoAnalyzeAndExtractGame(params: {
   const targetInventory = buildLocalizationTargetInventory(resourceReports);
   if (targetInventory.diagnosticWarnings.length > 0) {
     appendAll(warnings, targetInventory.diagnosticWarnings);
+  }
+
+  const totalEngineExcluded = ownershipBreakdown.engineExcluded + ownershipBreakdown.enginePluginExcluded;
+  const extractionOutcome: AutoExtractionSummary['extractionOutcome'] =
+    filteredEntries.length > 0
+      ? 'game_text_extracted'
+      : totalEngineExcluded > 0 || targetInventory.hasEngineOnlyTargets
+        ? 'engine_only_no_game_text'
+        : 'no_localization_found';
+
+  let nextRecommendedAction: string;
+  if (extractionOutcome === 'game_text_extracted') {
+    nextRecommendedAction =
+      totalEngineExcluded > 0
+        ? `Game localization extracted successfully (${filteredEntries.length} unique entries). ${totalEngineExcluded} Engine/plugin entries remain excluded from the translation queue.`
+        : `Game localization extracted successfully (${filteredEntries.length} unique entries).`;
+  } else if (extractionOutcome === 'engine_only_no_game_text') {
+    nextRecommendedAction = !ueHelperUsed
+      ? 'Only Engine/plugin .locres resources were found and QartuUeHelper is unavailable. Install QartuUeHelper (or verify AES key / archive access) to extract game-owned FText properties from .uasset Blueprints, Widgets, StringTables, and DataTables.'
+      : 'Only Engine/plugin .locres resources were found and no game-owned FText entries were extracted. Check Extraction Report for skipped/encrypted archives, confirm AES key if encrypted, or inspect third-party plugin targets.';
+  } else {
+    nextRecommendedAction =
+      'No localization resources or game-owned FText strings were discovered. Confirm archive extraction tools (RePak/Retoc/QartuUeHelper) and AES key if the game archives are encrypted.';
   }
 
   const summary: AutoExtractionSummary = {
@@ -919,8 +1274,13 @@ export async function autoAnalyzeAndExtractGame(params: {
     unstructuredCandidateStrings: rawCandidatesCount,
     ueHelperUsed,
     selectedPrimaryCulture,
+    cultureStatus,
     detectedCultures,
     advancedCandidatesCount: advancedCandidates.length,
+    extractionOutcome,
+    ownershipBreakdown,
+    nextRecommendedAction,
+    adaptiveEscalationTriggered,
     counts,
     resources: resourceReports,
     localizationTargets: targetInventory.items,

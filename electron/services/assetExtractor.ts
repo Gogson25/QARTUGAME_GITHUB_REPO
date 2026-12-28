@@ -27,7 +27,7 @@ import {
 } from '../../src/shared/parsers/textFormats.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
-import { parseLocresTargetPath } from './locresTargetDiscovery.js';
+import { classifyAssetOwnership, parseLocresTargetPath } from './locresTargetDiscovery.js';
 
 export function extractAssetsFromDisk(
   projectId: string,
@@ -59,8 +59,12 @@ export function extractAssetsFromDisk(
     const cleanRel = relPath.replace(/\\/g, '/');
     const cultureInfo = detectLocalizationCulture(cleanRel);
     const targetInfo = parseLocresTargetPath(cleanRel);
+    const ownershipInfo = classifyAssetOwnership({
+      internalPath: cleanRel,
+      archiveOrigin: archiveLabel,
+    });
     const isMod = cultureInfo.isModResource || archiveLabel.toLowerCase().includes('~mods');
-    const isEngine = cultureInfo.isEngineBuiltIn || targetInfo.ownership === 'engine';
+    const isEngine = cultureInfo.isEngineBuiltIn || ownershipInfo.isEngineFamily;
 
     let absPath: string;
     try {
@@ -137,7 +141,8 @@ export function extractAssetsFromDisk(
         parserUsed,
         archivePath: archiveLabel,
         validationStatus: 'valid',
-        sourceCulture: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : candidate.sourceLang,
+        sourceCulture: cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'unknown',
+        ownership: ownershipInfo.ownership,
       });
     };
 
@@ -186,7 +191,9 @@ export function extractAssetsFromDisk(
           isEngineResource: isEngine,
           isModResource: isMod,
           localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
-          ownership: targetInfo.ownership,
+          ownership: ownershipInfo.ownership,
+          ownershipReason: ownershipInfo.reason,
+          pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
           resourceType,
           parserUsed,
           rawEntriesFound: 0,
@@ -480,7 +487,9 @@ export function extractAssetsFromDisk(
           isModResource: isMod,
           localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
           locresVersion,
-          ownership: targetInfo.ownership,
+          ownership: ownershipInfo.ownership,
+          ownershipReason: ownershipInfo.reason,
+          pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
           resourceType,
           extractionCategory: category,
           parserUsed,
@@ -509,7 +518,9 @@ export function extractAssetsFromDisk(
         isModResource: isMod,
         localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
         locresVersion,
-        ownership: targetInfo.ownership,
+        ownership: ownershipInfo.ownership,
+        ownershipReason: ownershipInfo.reason,
+        pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
         resourceType,
         parserUsed,
         rawEntriesFound: rawCount,

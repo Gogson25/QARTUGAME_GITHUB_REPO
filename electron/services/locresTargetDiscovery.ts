@@ -187,12 +187,245 @@ export function parseLocresTargetPath(internalPath: string): ParsedLocresPathInf
   };
 }
 
+/**
+ * Standard Unreal Engine built-in & Epic-distributed engine plugins whose localization
+ * strings belong to the engine layer rather than game narrative/UI.
+ * NOTE: A plugin is only treated as engine_plugin when placed under Engine/Plugins/ OR
+ * matching a known UE engine plugin AND NOT explicitly referenced by game assets.
+ */
+const KNOWN_ENGINE_PLUGIN_NAMES = new Set([
+  'onlinesubsystem',
+  'onlinesubsystemsteam',
+  'onlinesubsystemutils',
+  'onlinesubsystemeos',
+  'onlinesubsystemnull',
+  'onlinesubsystemgoogleplay',
+  'onlinesubsystemios',
+  'onlinebase',
+  'onlineframework',
+  'paper2d',
+  'niagara',
+  'chaos',
+  'chaoscloth',
+  'chaosvehicles',
+  'controlrig',
+  'sequencer',
+  'moviescene',
+  'mediaframework',
+  'mediaplayer',
+  'electra',
+  'avfmedia',
+  'wmfmedia',
+  'slate',
+  'umg',
+  'enhancedinput',
+  'commonui',
+  'metahuman',
+  'metasound',
+  'audiocapture',
+  'audiosynesthesia',
+  'resonanceaudio',
+  'synthesis',
+  'gameplayabilities',
+  'gameplaytags',
+  'datasmith',
+  'interchange',
+  'pythonscriptplugin',
+  'editor',
+  'fab',
+  'quixel',
+  'bridge',
+  'modelingtools',
+  'landscape',
+  'foliage',
+  'pcg',
+  'nativization',
+  'tcp',
+  'udp',
+  'webbrowser',
+  'cef3',
+  'steamvr',
+  'openxr',
+  'oculus',
+  'xrbase',
+]);
+
+export interface AssetOwnershipClassification {
+  ownership: 'game' | 'engine' | 'engine_plugin' | 'third_party_plugin' | 'unknown';
+  pluginName?: string;
+  isEngineFamily: boolean;
+  reason: string;
+}
+
+/**
+ * Multi-signal ownership classifier for Unreal Engine assets and localization resources.
+ * Considers virtual/internal path hierarchy, mount point, plugin provenance, archive origin,
+ * package class/namespace, and whether game assets explicitly reference the plugin.
+ * Never classifies solely by filename when path context contradicts it.
+ */
+export function classifyAssetOwnership(params: {
+  internalPath: string;
+  mountPoint?: string;
+  archiveOrigin?: string;
+  namespace?: string;
+  packageClass?: string;
+  referencedByGameAssets?: boolean;
+}): AssetOwnershipClassification {
+  const raw = params.internalPath.replace(/\\/g, '/').trim();
+  const mount = (params.mountPoint ?? '').replace(/\\/g, '/').trim();
+  const combined = mount && !raw.startsWith('/') && !raw.toLowerCase().startsWith('engine/')
+    ? `${mount.replace(/\/+$/, '')}/${raw}`
+    : raw;
+  const clean = combined.replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '');
+  const lower = clean.toLowerCase();
+  const segments = clean.split('/').filter(Boolean);
+  const baseName = (segments[segments.length - 1] ?? '').toLowerCase();
+  const archiveLower = (params.archiveOrigin ?? '').toLowerCase();
+
+  // 1. Explicit Engine/Plugins/<Plugin>/...
+  const pluginsIdx = segments.findIndex((s) => s.toLowerCase() === 'plugins');
+  if (pluginsIdx >= 0 && pluginsIdx + 1 < segments.length) {
+    const pluginName = segments[pluginsIdx + 1];
+    const pluginLower = pluginName.toLowerCase();
+    const underEnginePlugins =
+      lower.startsWith('engine/plugins/') || lower.includes('/engine/plugins/');
+    if (underEnginePlugins) {
+      if (params.referencedByGameAssets) {
+        return {
+          ownership: 'third_party_plugin',
+          pluginName,
+          isEngineFamily: false,
+          reason: `plugin_under_engine_but_referenced_by_game:${pluginName}`,
+        };
+      }
+      return {
+        ownership: 'engine_plugin',
+        pluginName,
+        isEngineFamily: true,
+        reason: `engine_plugins_path:${pluginName}`,
+      };
+    }
+
+    // Game-local Plugins/<PluginName>/...
+    if (params.referencedByGameAssets) {
+      return {
+        ownership: 'third_party_plugin',
+        pluginName,
+        isEngineFamily: false,
+        reason: `game_referenced_plugin:${pluginName}`,
+      };
+    }
+
+    if (KNOWN_ENGINE_PLUGIN_NAMES.has(pluginLower)) {
+      return {
+        ownership: 'engine_plugin',
+        pluginName,
+        isEngineFamily: true,
+        reason: `known_engine_plugin:${pluginName}`,
+      };
+    }
+
+    return {
+      ownership: 'third_party_plugin',
+      pluginName,
+      isEngineFamily: false,
+      reason: `game_local_plugin:${pluginName}`,
+    };
+  }
+
+  // 2. Explicit Engine/... or /Engine/... paths
+  if (
+    lower.startsWith('engine/') ||
+    lower.includes('/engine/content/') ||
+    lower.includes('/engine/localization/')
+  ) {
+    return {
+      ownership: 'engine',
+      isEngineFamily: true,
+      reason: 'engine_content_path',
+    };
+  }
+
+  // 3. Explicit game content paths (<Project>/Content/..., Content/..., /Game/...)
+  const hasGameContentRoot =
+    lower.startsWith('game/') ||
+    lower.startsWith('content/') ||
+    lower.includes('/content/') ||
+    raw.toLowerCase().startsWith('/game/');
+
+  if (hasGameContentRoot) {
+    // Check if an Engine.locres filename sits inside a game localization folder (ambiguous!)
+    if (
+      (baseName === 'engine.locres' || baseName === 'editor.locres') &&
+      !lower.includes('/localization/game/')
+    ) {
+      return {
+        ownership: 'unknown',
+        isEngineFamily: false,
+        reason: 'ambiguous_engine_filename_under_game_content',
+      };
+    }
+    return {
+      ownership: 'game',
+      isEngineFamily: false,
+      reason: raw.toLowerCase().startsWith('/game/') ? 'game_virtual_mount_root' : 'game_content_path',
+    };
+  }
+
+  // 4. Explicit standalone archive/folder localization paths (e.g. Localization/...)
+  if (lower.startsWith('localization/') || lower.includes('/localization/')) {
+    if (baseName === 'engine.locres' || baseName === 'editor.locres') {
+      return {
+        ownership: 'engine',
+        isEngineFamily: true,
+        reason: 'engine_locres_target',
+      };
+    }
+    return {
+      ownership: 'game',
+      isEngineFamily: false,
+      reason: 'localization_directory_path',
+    };
+  }
+
+  // 5. Fallback when mount point is absent and only bare filename is known
+  const stem = stripLocExtension(baseName).toLowerCase();
+  if (baseName === 'engine.locres' || baseName === 'editor.locres') {
+    return {
+      ownership: 'engine',
+      isEngineFamily: true,
+      reason: 'bare_engine_locres_filename',
+    };
+  }
+  if (KNOWN_ENGINE_PLUGIN_NAMES.has(stem) && (archiveLower.includes('engine') || !params.referencedByGameAssets)) {
+    return {
+      ownership: 'engine_plugin',
+      pluginName: stem,
+      isEngineFamily: true,
+      reason: `known_engine_plugin_target:${stem}`,
+    };
+  }
+
+  // Ambiguous / custom root without clear Content/ or Engine/ signal — retain in inventory
+  return {
+    ownership: 'unknown',
+    isEngineFamily: false,
+    reason: 'no_definitive_ownership_path_signal',
+  };
+}
+
+export function isEngineOwnedOwnership(ownership?: LocalizationTargetOwnership): boolean {
+  return ownership === 'engine' || ownership === 'engine_plugin';
+}
+
 export interface DiscoveredLocresTargetSummary {
   items: LocalizationTargetInventoryItem[];
   hasGameOwnedTargets: boolean;
   hasPluginTargets: boolean;
   hasEngineOnlyTargets: boolean;
   uniqueTargetNames: string[];
+  enginePluginTargets: string[];
+  thirdPartyPluginTargets: string[];
   diagnosticWarnings: string[];
 }
 
@@ -214,7 +447,15 @@ export function buildLocalizationTargetInventory(
 
   const items: LocalizationTargetInventoryItem[] = locResources.map((r) => {
     const parsed = parseLocresTargetPath(r.internalPath);
-    const ownership: LocalizationTargetOwnership = r.ownership ?? parsed.ownership;
+    const classified = classifyAssetOwnership({
+      internalPath: r.internalPath,
+      archiveOrigin: r.archivePath,
+    });
+    const ownership: LocalizationTargetOwnership =
+      r.ownership ??
+      (classified.ownership === 'engine_plugin' || classified.ownership === 'third_party_plugin'
+        ? classified.ownership
+        : parsed.ownership);
     const targetName = r.localizationTarget ?? parsed.targetName;
     const culture = r.detectedLanguage && r.detectedLanguage !== 'unknown' ? r.detectedLanguage : parsed.culture;
 
@@ -228,7 +469,7 @@ export function buildLocalizationTargetInventory(
       rawEntryCount: r.rawEntriesFound,
       parseStatus: r.status,
       ownership,
-      pluginName: parsed.pluginName,
+      pluginName: r.pluginName ?? classified.pluginName ?? parsed.pluginName,
       layoutKind: parsed.layoutKind,
       includedInMainTable: r.includedInMainTable,
       exclusionReason: r.exclusionReason,
@@ -239,12 +480,27 @@ export function buildLocalizationTargetInventory(
 
   const locresFiles = items.filter((i) => i.sourcePath.toLowerCase().endsWith('.locres'));
   const gameOwned = locresFiles.filter((i) => i.ownership === 'game' && i.parseStatus === 'parsed' && i.entryCount > 0);
-  const pluginOwned = locresFiles.filter((i) => i.ownership === 'plugin' && i.parseStatus === 'parsed' && i.entryCount > 0);
+  const pluginOwned = locresFiles.filter(
+    (i) => (i.ownership === 'plugin' || i.ownership === 'third_party_plugin') && i.parseStatus === 'parsed' && i.entryCount > 0,
+  );
   const unknownOwned = locresFiles.filter((i) => i.ownership === 'unknown' && i.parseStatus === 'parsed' && i.entryCount > 0);
-  const engineOwned = locresFiles.filter((i) => i.ownership === 'engine' && i.parseStatus === 'parsed' && i.entryCount > 0);
+  const engineOwned = locresFiles.filter(
+    (i) => (i.ownership === 'engine' || i.ownership === 'engine_plugin') && i.parseStatus === 'parsed' && i.entryCount > 0,
+  );
   const failedLocres = locresFiles.filter((i) => i.parseStatus === 'error' || i.parseStatus === 'unsupported');
 
   const uniqueTargetNames = Array.from(new Set(locresFiles.map((i) => i.targetName).filter(Boolean))).sort();
+  const enginePluginTargets = Array.from(
+    new Set(locresFiles.filter((i) => i.ownership === 'engine_plugin').map((i) => i.targetName).filter(Boolean)),
+  ).sort();
+  const thirdPartyPluginTargets = Array.from(
+    new Set(
+      locresFiles
+        .filter((i) => i.ownership === 'third_party_plugin' || i.ownership === 'plugin')
+        .map((i) => i.targetName)
+        .filter(Boolean),
+    ),
+  ).sort();
   const hasGameOwnedTargets = gameOwned.length > 0;
   const hasPluginTargets = pluginOwned.length > 0;
   const hasEngineOnlyTargets = !hasGameOwnedTargets && !hasPluginTargets && !unknownOwned.length && engineOwned.length > 0;
@@ -269,7 +525,7 @@ export function buildLocalizationTargetInventory(
   if (hasEngineOnlyTargets) {
     const engineTotal = engineOwned.reduce((sum, item) => sum + item.entryCount, 0);
     diagnosticWarnings.push(
-      `Only Engine-owned .locres target(s) were found (${engineTotal} entries across ${engineOwned.length} file(s)). Engine strings are excluded from the primary table by default — game dialogue may live in StringTables, DataTables, custom packages, or an encrypted archive.`,
+      `Only Engine-owned .locres target(s) were found (${engineTotal} entries across ${engineOwned.length} file(s)). Engine strings are excluded from the primary table by default — game dialogue may live in StringTables, DataTables, custom packages, Blueprint/Widget FText exports, or an encrypted archive.`,
     );
   } else if (locresFiles.length > 0 && gameOwned.length === 0 && (pluginOwned.length > 0 || unknownOwned.length > 0)) {
     const count = [...pluginOwned, ...unknownOwned].length;
@@ -284,6 +540,8 @@ export function buildLocalizationTargetInventory(
     hasPluginTargets,
     hasEngineOnlyTargets,
     uniqueTargetNames,
+    enginePluginTargets,
+    thirdPartyPluginTargets,
     diagnosticWarnings,
   };
 }

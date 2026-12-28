@@ -1437,6 +1437,37 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
 
             {scanError && <InlineNotice tone="error">{scanError}</InlineNotice>}
 
+            {autoSummary?.extractionOutcome && (
+              <InlineNotice
+                tone={autoSummary.extractionOutcome === 'game_text_extracted' ? 'info' : 'warning'}
+                title={
+                  autoSummary.extractionOutcome === 'game_text_extracted'
+                    ? isKa
+                      ? 'თამაშის ლოკალიზაცია წარმატებით ამოიღო'
+                      : 'Game localization extracted successfully'
+                    : autoSummary.extractionOutcome === 'engine_only_no_game_text'
+                      ? isKa
+                        ? 'ნაპოვნია მხოლოდ Engine / plugin რესურსები — გამორიცხულია თარგმნიდან'
+                        : 'Engine / plugin resources discovered — excluded from translation'
+                      : isKa
+                        ? 'ლოკალიზაციის რესურსები ვერ მოიძებნა'
+                        : 'No localization resources found'
+                }
+              >
+                <div className="text-xs">{autoSummary.nextRecommendedAction}</div>
+                {autoSummary.ownershipBreakdown && (
+                  <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                    <span>{isKa ? 'თამაშის' : 'Game'}: {autoSummary.ownershipBreakdown.gameAccepted.toLocaleString()}</span>
+                    <span>Engine excl.: {(autoSummary.ownershipBreakdown.engineExcluded + autoSummary.ownershipBreakdown.enginePluginExcluded).toLocaleString()}</span>
+                    <span>FText: {(autoSummary.counts.ftextEntries ?? 0).toLocaleString()}</span>
+                    {autoSummary.adaptiveEscalationTriggered && (
+                      <span>{isKa ? 'ადაპტური UAsset სკანირება ჩაირთო' : 'Adaptive UAsset scan active'}</span>
+                    )}
+                  </div>
+                )}
+              </InlineNotice>
+            )}
+
             {/* Grouped Resource Category Summary */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[

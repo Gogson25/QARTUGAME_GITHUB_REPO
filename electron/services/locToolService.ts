@@ -94,6 +94,15 @@ export interface UeHelperStringEntry {
   sourceText: string;
   assetClass: string;
   filePath: string;
+  sourceKind?: 'ftext' | 'fstring' | 'string_table' | 'data_table' | 'other';
+  historyType?: string;
+  exportClass?: string;
+  objectPath?: string;
+  owningPackage?: string;
+  namespaceRaw?: string;
+  cultureInvariant?: boolean;
+  tableId?: string;
+  ueVersion?: string;
 }
 
 export async function runUeHelper(params: {
@@ -263,7 +272,14 @@ export async function extractStringsWithUeHelper(params: {
   inputPath: string;
   outputJsonPath: string;
   includeNormalExports?: boolean;
-}): Promise<{ ok: boolean; entries: UeHelperStringEntry[]; warnings: string[]; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  entries: UeHelperStringEntry[];
+  warnings: string[];
+  parsedAssets?: number;
+  examinedAssets?: number;
+  error?: string;
+}> {
   const res = await runUeHelper({
     toolsDir: params.toolsDir,
     mode: 'extract-strings',
@@ -281,11 +297,15 @@ export async function extractStringsWithUeHelper(params: {
     const parsed = JSON.parse(fs.readFileSync(params.outputJsonPath, 'utf-8')) as {
       entries?: UeHelperStringEntry[];
       warnings?: string[];
+      parsedAssets?: number;
+      examinedAssets?: number;
     };
     return {
       ok: true,
       entries: Array.isArray(parsed.entries) ? parsed.entries : [],
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+      parsedAssets: typeof parsed.parsedAssets === 'number' ? parsed.parsedAssets : undefined,
+      examinedAssets: typeof parsed.examinedAssets === 'number' ? parsed.examinedAssets : undefined,
     };
   } catch (err) {
     return {

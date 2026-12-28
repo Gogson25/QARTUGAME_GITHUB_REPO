@@ -24,7 +24,16 @@ internal sealed record ExtractedEntryDto(
     string Key,
     string SourceText,
     string AssetClass,
-    string FilePath
+    string FilePath,
+    string? SourceKind = null,
+    string? HistoryType = null,
+    string? ExportClass = null,
+    string? ObjectPath = null,
+    string? OwningPackage = null,
+    string? NamespaceRaw = null,
+    bool? CultureInvariant = null,
+    string? TableId = null,
+    string? UeVersion = null
 );
 
 internal sealed record TranslationUpdateDto(
@@ -75,7 +84,13 @@ internal static class Program
         EngineVersion.VER_UE4_27,
         EngineVersion.VER_UE4_26,
         EngineVersion.VER_UE4_25,
+        EngineVersion.VER_UE4_24,
+        EngineVersion.VER_UE4_23,
         EngineVersion.VER_UE4_22,
+        EngineVersion.VER_UE4_21,
+        EngineVersion.VER_UE4_20,
+        EngineVersion.VER_UE4_19,
+        EngineVersion.VER_UE4_18,
     };
 
     private static readonly EGame[] CandidateCueVersions =
@@ -88,7 +103,13 @@ internal static class Program
         EGame.GAME_UE4_27,
         EGame.GAME_UE4_26,
         EGame.GAME_UE4_25,
+        EGame.GAME_UE4_24,
+        EGame.GAME_UE4_23,
         EGame.GAME_UE4_22,
+        EGame.GAME_UE4_21,
+        EGame.GAME_UE4_20,
+        EGame.GAME_UE4_19,
+        EGame.GAME_UE4_18,
     };
 
     private static FString MakeUeString(string value)
@@ -213,6 +234,27 @@ internal static class Program
         });
     }
 
+    private static string? TryReadMemberString(object target, string memberName)
+    {
+        var prop = target.GetType().GetProperty(memberName);
+        if (prop is null) return null;
+        object? val = prop.GetValue(target);
+        if (val is null) return null;
+        if (val is string s) return s;
+        if (val is FString fs) return fs.Value;
+        return val.ToString();
+    }
+
+    private static bool LooksLikeHexKeyOnly(string value)
+    {
+        string trimmed = value.Trim();
+        if (trimmed.Length == 32 && trimmed.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+        {
+            return true;
+        }
+        return false;
+    }
+
     private static void CollectProperties(
         PropertyData prop,
         string ns,
@@ -220,7 +262,10 @@ internal static class Program
         string assetClass,
         string relPath,
         List<ExtractedEntryDto> results,
-        HashSet<string> dedupe
+        HashSet<string> dedupe,
+        string? exportClass = null,
+        string? objectPath = null,
+        string? ueVersion = null
     )
     {
         string propName = prop.Name?.ToString() ?? "Prop";
@@ -228,16 +273,91 @@ internal static class Program
 
         if (prop is TextPropertyData textProp)
         {
+            string historyType = textProp.HistoryType.ToString();
+            string? rawNs = TryReadMemberString(textProp, "Namespace");
+            string effectiveNs = !string.IsNullOrWhiteSpace(rawNs) ? rawNs! : ns;
+            string? tableId = TryReadMemberString(textProp, "TableId");
+            string? cultureInv = textProp.CultureInvariantString?.Value;
+            string? sourceStr = TryReadMemberString(textProp, "SourceString");
+            string? rawVal = textProp.Value?.Value;
+
             if (textProp.HistoryType == TextHistoryType.StringTableEntry)
             {
+                // Reference to an external StringTable; do not emit the lookup key as translatable text.
                 return;
             }
-            string? val = textProp.CultureInvariantString?.Value;
-            if (string.IsNullOrEmpty(val) && textProp.HistoryType == TextHistoryType.None)
+
+            string? extractedText = null;
+            string effectiveKey = nextKey;
+
+            if (textProp.HistoryType == TextHistoryType.Base)
             {
-                val = textProp.Value?.Value;
+                // In UAssetAPI, Base stores localized text across CultureInvariantString / SourceString / Value.
+                // Prefer CultureInvariantString, then SourceString, then Value when it is readable text (not a bare GUID key).
+                if (!string.IsNullOrWhiteSpace(cultureInv))
+                {
+                    extractedText = cultureInv;
+                }
+                else if (!string.IsNullOrWhiteSpace(sourceStr))
+                {
+                    extractedText = sourceStr;
+                }
+                else if (!string.IsNullOrWhiteSpace(rawVal) && !LooksLikeHexKeyOnly(rawVal))
+                {
+                    extractedText = rawVal;
+                }
+
+                // Preserve the FText key when distinct from readable text.
+                if (!string.IsNullOrWhiteSpace(rawVal) && (LooksLikeHexKeyOnly(rawVal) || !string.Equals(rawVal, extractedText, StringComparison.Ordinal)))
+                {
+                    effectiveKey = $"{nextKey}::{rawVal.Trim()}";
+                }
             }
-            AddIfValid(ns, nextKey, val, assetClass, relPath, results, dedupe);
+            else if (textProp.HistoryType == TextHistoryType.None)
+            {
+                extractedText = !string.IsNullOrWhiteSpace(cultureInv) ? cultureInv : rawVal;
+            }
+            else
+            {
+                // OrderedFormat / NamedFormat / ArgumentFormat / Transform / TextGenerator / AsNumber / etc.
+                extractedText = !string.IsNullOrWhiteSpace(cultureInv)
+                    ? cultureInv
+                    : !string.IsNullOrWhiteSpace(sourceStr)
+                        ? sourceStr
+                        : (!string.IsNullOrWhiteSpace(rawVal) && !LooksLikeHexKeyOnly(rawVal) ? rawVal : null);
+
+                // Inspect nested SourceFmt / SourceValue TextPropertyData if exposed by this UAssetAPI version
+                foreach (string nestedMember in new[] { "SourceFmt", "SourceValue" })
+                {
+                    var nestedProp = textProp.GetType().GetProperty(nestedMember);
+                    if (nestedProp?.GetValue(textProp) is TextPropertyData nestedText)
+                    {
+                        CollectProperties(nestedText, effectiveNs, $"{nextKey}.{nestedMember}", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(extractedText) && LooksLikeReadableSentence(extractedText))
+            {
+                AddIfValid(
+                    effectiveNs,
+                    effectiveKey,
+                    extractedText,
+                    assetClass,
+                    relPath,
+                    results,
+                    dedupe,
+                    sourceKind: "ftext",
+                    historyType: historyType,
+                    exportClass: exportClass,
+                    objectPath: objectPath,
+                    owningPackage: relPath,
+                    namespaceRaw: rawNs,
+                    cultureInvariant: textProp.CultureInvariantString != null,
+                    tableId: tableId,
+                    ueVersion: ueVersion
+                );
+            }
             return;
         }
 
@@ -246,7 +366,20 @@ internal static class Program
             string? val = strProp.Value?.Value;
             if (!string.IsNullOrWhiteSpace(val) && LooksLikeReadableSentence(val))
             {
-                AddIfValid(ns, nextKey, val, assetClass, relPath, results, dedupe);
+                AddIfValid(
+                    ns,
+                    nextKey,
+                    val,
+                    assetClass,
+                    relPath,
+                    results,
+                    dedupe,
+                    sourceKind: "fstring",
+                    exportClass: exportClass,
+                    objectPath: objectPath,
+                    owningPackage: relPath,
+                    ueVersion: ueVersion
+                );
             }
             return;
         }
@@ -255,7 +388,7 @@ internal static class Program
         {
             foreach (var child in structProp.Value)
             {
-                CollectProperties(child, ns, nextKey, assetClass, relPath, results, dedupe);
+                CollectProperties(child, ns, nextKey, assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
             }
             return;
         }
@@ -264,7 +397,7 @@ internal static class Program
         {
             for (int i = 0; i < arrProp.Value.Length; i++)
             {
-                CollectProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", assetClass, relPath, results, dedupe);
+                CollectProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
             }
             return;
         }
@@ -276,7 +409,7 @@ internal static class Program
             {
                 if (kv.Value != null)
                 {
-                    CollectProperties(kv.Value, ns, $"{nextKey}[{idx}]", assetClass, relPath, results, dedupe);
+                    CollectProperties(kv.Value, ns, $"{nextKey}[{idx}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion);
                 }
                 idx++;
             }
@@ -300,7 +433,16 @@ internal static class Program
         string assetClass,
         string filePath,
         List<ExtractedEntryDto> results,
-        HashSet<string> dedupe
+        HashSet<string> dedupe,
+        string? sourceKind = null,
+        string? historyType = null,
+        string? exportClass = null,
+        string? objectPath = null,
+        string? owningPackage = null,
+        string? namespaceRaw = null,
+        bool? cultureInvariant = null,
+        string? tableId = null,
+        string? ueVersion = null
     )
     {
         if (string.IsNullOrWhiteSpace(sourceText)) return;
@@ -314,7 +456,16 @@ internal static class Program
             Key: string.IsNullOrWhiteSpace(key) ? $"KEY_{results.Count + 1}" : key,
             SourceText: clean,
             AssetClass: assetClass,
-            FilePath: filePath
+            FilePath: filePath,
+            SourceKind: sourceKind,
+            HistoryType: historyType,
+            ExportClass: exportClass,
+            ObjectPath: objectPath,
+            OwningPackage: owningPackage,
+            NamespaceRaw: namespaceRaw,
+            CultureInvariant: cultureInvariant,
+            TableId: tableId,
+            UeVersion: ueVersion
         ));
     }
 
@@ -342,7 +493,7 @@ internal static class Program
         foreach (string file in files)
         {
             string relPath = Path.GetRelativePath(rootDir, file).Replace('\\', '/');
-            var (asset, _, err) = TryLoadUAsset(file);
+            var (asset, ver, err) = TryLoadUAsset(file);
             if (asset is null)
             {
                 warnings.Add($"{relPath}: {err}");
@@ -350,9 +501,13 @@ internal static class Program
             }
 
             parsedAssets++;
+            string? ueVer = ver?.ToString();
             string fileNs = Path.GetFileNameWithoutExtension(file);
             foreach (var export in asset.Exports)
             {
+                string? expClass = export.GetExportClassType()?.ToString();
+                string? objName = export.ObjectName?.ToString();
+
                 if (export is StringTableExport st && st.Table != null)
                 {
                     string tableNs = st.Table.TableNamespace?.Value ?? fileNs;
@@ -360,7 +515,7 @@ internal static class Program
                     {
                         string k = kv.Key?.Value ?? kv.Key?.ToString() ?? string.Empty;
                         string v = kv.Value?.Value ?? kv.Value?.ToString() ?? string.Empty;
-                        AddIfValid(tableNs, k, v, "StringTable", relPath, entries, dedupe);
+                        AddIfValid(tableNs, k, v, "StringTable", relPath, entries, dedupe, sourceKind: "string_table", exportClass: expClass, objectPath: objName, owningPackage: relPath, ueVersion: ueVer);
                     }
                 }
                 else if (export is DataTableExport dt && dt.Table?.Data != null)
@@ -371,7 +526,7 @@ internal static class Program
                         if (row.Value is null) continue;
                         foreach (var col in row.Value)
                         {
-                            CollectProperties(col, fileNs, rowKey, "DataTable", relPath, entries, dedupe);
+                            CollectProperties(col, fileNs, rowKey, "DataTable", relPath, entries, dedupe, expClass, objName, ueVer);
                         }
                     }
                 }
@@ -380,7 +535,7 @@ internal static class Program
                     string exportPrefix = norm.ObjectName?.ToString() ?? string.Empty;
                     foreach (var prop in norm.Data)
                     {
-                        CollectProperties(prop, fileNs, exportPrefix, "NormalExport", relPath, entries, dedupe);
+                        CollectProperties(prop, fileNs, exportPrefix, "NormalExport", relPath, entries, dedupe, expClass, objName, ueVer);
                     }
                 }
             }
@@ -391,6 +546,7 @@ internal static class Program
         File.WriteAllText(outputJson, JsonSerializer.Serialize(new
         {
             ok = true,
+            examinedAssets = files.Length,
             parsedAssets,
             entryCount = entries.Count,
             entries,
@@ -400,6 +556,7 @@ internal static class Program
         return WriteJson(new
         {
             ok = true,
+            examinedAssets = files.Length,
             parsedAssets,
             entryCount = entries.Count,
             outputJson,
@@ -662,15 +819,55 @@ internal static class Program
         }
         if (p.EndsWith(".uasset") || p.EndsWith(".uexp") || p.EndsWith(".ubulk") || p.EndsWith(".uptnl"))
         {
+            // Skip heavy non-text binary assets and Engine/ assets unless fonts/localization
+            bool isEngine = p.StartsWith("engine/") || p.Contains("/engine/");
+            if (isEngine && !p.Contains("/localization/") && !p.Contains("/fonts/") && !p.Contains("/font/"))
+            {
+                return false;
+            }
+            if (p.Contains("/textures/") || p.Contains("/materials/") || p.Contains("/meshes/")
+                || p.Contains("/staticmeshes/") || p.Contains("/skeletalmeshes/") || p.Contains("/animations/")
+                || p.Contains("/sounds/") || p.Contains("/soundwaves/") || p.Contains("/vfx/") || p.Contains("/particles/"))
+            {
+                return false;
+            }
+            string fileName = Path.GetFileName(p);
+            if (fileName.StartsWith("t_") || fileName.StartsWith("m_") || fileName.StartsWith("mi_")
+                || fileName.StartsWith("sm_") || fileName.StartsWith("sk_") || fileName.StartsWith("a_")
+                || fileName.StartsWith("am_") || fileName.StartsWith("s_") || fileName.StartsWith("sfx_")
+                || fileName.StartsWith("cue_") || fileName.StartsWith("vfx_") || fileName.StartsWith("ns_"))
+            {
+                return false;
+            }
+
             return p.Contains("/localization/")
                 || p.Contains("/fonts/")
                 || p.Contains("/font/")
                 || p.Contains("/5_ui/")
                 || p.Contains("/2_gameplay/")
+                || p.Contains("/blueprints/")
+                || p.Contains("/bp/")
+                || p.Contains("/widgets/")
+                || p.Contains("/umg/")
+                || p.Contains("/hud/")
+                || p.Contains("/menus/")
+                || p.Contains("/ui/")
+                || p.Contains("/story/")
+                || p.Contains("/narrative/")
+                || p.Contains("/notes/")
+                || p.Contains("/diary/")
+                || p.Contains("/items/")
+                || p.Contains("/interact")
+                || p.Contains("/data/")
+                || p.Contains("/levels/")
+                || p.Contains("/maps/")
                 || p.Contains("stringtable")
                 || p.Contains("st_")
                 || p.Contains("datatable")
                 || p.Contains("dt_")
+                || p.Contains("wbp_")
+                || p.Contains("bp_")
+                || p.Contains("da_")
                 || p.Contains("dialogue")
                 || p.Contains("voiceline")
                 || p.Contains("voice_line")

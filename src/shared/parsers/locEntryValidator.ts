@@ -299,24 +299,45 @@ export function classifyExtractionCategory(
 
 /**
  * Strict primary queue inclusion rule:
- * - Never includes Engine built-in boilerplate
+ * - Never includes Engine built-in or Engine-plugin boilerplate
+ * - Never includes raw diagnostic / speculative unstructured candidates
  * - Never lets non-LOCRES files bypass culture filtering when they carry an explicit non-matching culture
+ * - Preserves valid entries when culture metadata is absent ('unknown')
+ * - Allows verified game-owned FText NormalExports in normal localization_and_fonts mode
  */
 export function shouldIncludeEntryInPrimaryQueue(
-  entry: Pick<TranslationEntry, 'filePath' | 'sourceCulture' | 'sourceLang' | 'assetType' | 'tags'>,
+  entry: Pick<
+    TranslationEntry,
+    'filePath' | 'sourceCulture' | 'sourceLang' | 'assetType' | 'tags' | 'ownership' | 'sourceKind'
+  >,
   primaryCulture: string,
   profile: 'localization_only' | 'localization_and_fonts' | 'full_advanced',
 ): { include: boolean; reason?: string } {
   const lowerPath = entry.filePath.replace(/\\/g, '/').toLowerCase();
-  if (lowerPath.startsWith('engine/') || lowerPath.includes('/engine/content/localization/')) {
+  if (entry.ownership === 'engine') {
+    return { include: false, reason: 'engine_builtin_resource' };
+  }
+  if (entry.ownership === 'engine_plugin') {
+    return { include: false, reason: 'engine_plugin_resource' };
+  }
+  if (
+    lowerPath.startsWith('engine/') ||
+    lowerPath.includes('/engine/content/localization/') ||
+    lowerPath.includes('/engine/plugins/')
+  ) {
     return { include: false, reason: 'engine_builtin_resource' };
   }
   if (entry.tags?.includes('unstructured_candidate')) {
     return { include: false, reason: 'raw_diagnostic_candidate' };
   }
+  if (entry.sourceKind === 'fstring' && entry.assetType === 'uasset') {
+    return { include: false, reason: 'unverified_uasset_fstring' };
+  }
 
   const detectedCulture = (entry.sourceCulture ?? '').trim().toLowerCase();
   if (
+    primaryCulture &&
+    primaryCulture !== 'unknown' &&
     detectedCulture &&
     detectedCulture !== 'unknown' &&
     !isSameCultureFamily(detectedCulture, primaryCulture)

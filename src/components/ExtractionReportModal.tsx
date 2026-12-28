@@ -1,6 +1,12 @@
 import { useState } from 'react';
 import { Archive, CheckCircle2, XCircle } from 'lucide-react';
-import type { ExtractionResourceReport, ExtractionScanCounts, InterfaceLang } from '../shared/types';
+import type {
+  ExtractionOutcome,
+  ExtractionOwnershipBreakdown,
+  ExtractionResourceReport,
+  ExtractionScanCounts,
+  InterfaceLang,
+} from '../shared/types';
 import { Button, InlineNotice, ModalShell, SearchInput, SegmentedControl, StatusText } from './ui/Primitives';
 
 interface ExtractionReportModalProps {
@@ -10,7 +16,11 @@ interface ExtractionReportModalProps {
   engine: string;
   profile: string;
   selectedCulture?: string;
+  cultureStatus?: 'detected' | 'manual' | 'unknown';
   detectedCultures: string[];
+  extractionOutcome?: ExtractionOutcome;
+  ownershipBreakdown?: ExtractionOwnershipBreakdown;
+  nextRecommendedAction?: string;
   counts?: ExtractionScanCounts;
   resources: ExtractionResourceReport[];
   warnings: string[];
@@ -24,7 +34,11 @@ export function ExtractionReportModal({
   engine,
   profile,
   selectedCulture,
+  cultureStatus,
   detectedCultures,
+  extractionOutcome,
+  ownershipBreakdown,
+  nextRecommendedAction,
   counts,
   resources,
   warnings,
@@ -37,21 +51,48 @@ export function ExtractionReportModal({
   const filteredResources = resources.filter((r) => {
     if (filterType === 'included' && !r.includedInMainTable) return false;
     if (filterType === 'errors' && r.status !== 'error' && r.status !== 'unsupported') return false;
-    if (filterType === 'engine' && !r.isEngineResource) return false;
+    if (filterType === 'engine' && !r.isEngineResource && r.ownership !== 'engine' && r.ownership !== 'engine_plugin') {
+      return false;
+    }
     if (searchTerm) {
       const q = searchTerm.toLowerCase();
       return (
         r.internalPath.toLowerCase().includes(q) ||
         r.archivePath.toLowerCase().includes(q) ||
-        r.detectedLanguage.toLowerCase().includes(q)
+        r.detectedLanguage.toLowerCase().includes(q) ||
+        (r.ownership ?? '').toLowerCase().includes(q)
       );
     }
     return true;
   });
 
   const includedCount = resources.filter((r) => r.includedInMainTable).length;
-  const engineCount = resources.filter((r) => r.isEngineResource).length;
+  const engineCount = resources.filter(
+    (r) => r.isEngineResource || r.ownership === 'engine' || r.ownership === 'engine_plugin',
+  ).length;
   const errCount = resources.filter((r) => r.status === 'error' || r.status === 'unsupported').length;
+
+  const derivedOutcome: ExtractionOutcome =
+    extractionOutcome ??
+    ((counts?.validUniqueEntries ?? 0) > 0
+      ? 'game_text_extracted'
+      : engineCount > 0
+        ? 'engine_only_no_game_text'
+        : 'no_localization_found');
+
+  const outcomeTone = derivedOutcome === 'game_text_extracted' ? 'info' : 'warning';
+  const outcomeTitle =
+    derivedOutcome === 'game_text_extracted'
+      ? isKa
+        ? 'თამაშის ლოკალიზაცია წარმატებით ამოიღო'
+        : 'Game localization extracted successfully'
+      : derivedOutcome === 'engine_only_no_game_text'
+        ? isKa
+          ? 'ნაპოვნია მხოლოდ Engine / plugin რესურსები — თარგმნიდან გამორიცხულია'
+          : 'Engine / plugin resources discovered — excluded from translation'
+        : isKa
+          ? 'ლოკალიზაციის რესურსები ვერ მოიძებნა'
+          : 'No localization resources found';
 
   return (
     <ModalShell
@@ -64,7 +105,8 @@ export function ExtractionReportModal({
         <span>
           {gameName} · {engine} · {profile} ·{' '}
           <span className="font-medium text-[var(--qg-accent-soft)]">
-            {isKa ? 'კულტურა' : 'Culture'}: {selectedCulture ?? 'en'}
+            {isKa ? 'კულტურა' : 'Culture'}: {selectedCulture ?? 'unknown'}
+            {cultureStatus ? ` (${cultureStatus})` : ''}
           </span>
         </span>
       }
@@ -83,12 +125,35 @@ export function ExtractionReportModal({
       }
     >
       <div className="space-y-4">
+        <InlineNotice tone={outcomeTone} title={outcomeTitle}>
+          <div className="text-xs">
+            {nextRecommendedAction ??
+              (derivedOutcome === 'game_text_extracted'
+                ? isKa
+                  ? `თამაშის ვალიდური სტრიქონები ჩართულია მთავარ ცხრილში (${(counts?.validUniqueEntries ?? 0).toLocaleString()}). ძრავის რესურსები (${engineCount}) გამორიცხულია.`
+                  : `Game-owned strings added to the primary queue (${(counts?.validUniqueEntries ?? 0).toLocaleString()}). Engine/plugin resources (${engineCount}) remain excluded.`
+                : isKa
+                  ? 'შეამოწმეთ QartuUeHelper, AES გასაღები ან გამოტოვებული არქივის რესურსები.'
+                  : 'Check QartuUeHelper availability, AES key configuration, or skipped archive resources.')}
+          </div>
+          {ownershipBreakdown && (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--qg-text-secondary)]">
+              <span>{isKa ? 'თამაშის ჩართული' : 'Game accepted'}: {ownershipBreakdown.gameAccepted.toLocaleString()}</span>
+              <span>{isKa ? 'Engine გამორიცხ.' : 'Engine excluded'}: {ownershipBreakdown.engineExcluded.toLocaleString()}</span>
+              <span>{isKa ? 'Engine plugin' : 'Engine plugin excl.'}: {ownershipBreakdown.enginePluginExcluded.toLocaleString()}</span>
+              <span>{isKa ? '3rd-party plugin' : 'Plugin accepted/excl.'}: {ownershipBreakdown.thirdPartyPluginAccepted}/{ownershipBreakdown.thirdPartyPluginExcluded}</span>
+              <span>{isKa ? 'უცნობი' : 'Unknown'}: {ownershipBreakdown.unknownCount}</span>
+            </div>
+          )}
+        </InlineNotice>
+
         {counts && (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-9">
             {[
               { label: isKa ? 'არქივები' : 'Archives', value: counts.archivesInspected, tone: 'text-[var(--qg-text)]' },
-              { label: isKa ? 'LOCRES ნაპ.' : 'LOCRES', value: counts.locresDiscovered, tone: 'text-[var(--qg-accent-soft)]' },
+              { label: isKa ? 'LOCRES' : 'LOCRES', value: counts.locresDiscovered, tone: 'text-[var(--qg-accent-soft)]' },
               { label: isKa ? 'დამუშავებული' : 'Parsed', value: counts.locresParsed, tone: 'text-[var(--qg-success)]' },
+              { label: 'FText', value: counts.ftextEntries ?? 0, tone: 'text-[var(--qg-accent-soft)]' },
               { label: isKa ? 'უნიკალური' : 'Unique', value: counts.validUniqueEntries, tone: 'text-[var(--qg-success)]' },
               { label: isKa ? 'დუბლიკატი' : 'Duplicates', value: counts.duplicateEntries, tone: 'text-[var(--qg-warning)]' },
               { label: isKa ? 'არავალიდური' : 'Invalid', value: counts.invalidRecords, tone: 'text-[var(--qg-error)]' },
@@ -113,7 +178,7 @@ export function ExtractionReportModal({
             options={[
               { id: 'all', label: isKa ? 'ყველა' : 'All', count: resources.length },
               { id: 'included', label: isKa ? 'ჩართული' : 'Included', count: includedCount },
-              { id: 'engine', label: isKa ? 'ძრავის' : 'Engine', count: engineCount },
+              { id: 'engine', label: isKa ? 'ძრავის' : 'Engine / Plugin', count: engineCount },
               { id: 'errors', label: isKa ? 'შეცდომები' : 'Errors', count: errCount },
             ]}
           />
@@ -137,7 +202,7 @@ export function ExtractionReportModal({
                 <tr>
                   <th className="px-4 py-2.5">{isKa ? 'არქივი / წყარო' : 'Archive / Source'}</th>
                   <th className="px-4 py-2.5">{isKa ? 'შიდა გზა' : 'Internal Path'}</th>
-                  <th className="px-4 py-2.5">{isKa ? 'კულტურა' : 'Culture'}</th>
+                  <th className="px-4 py-2.5">{isKa ? 'კულტურა / ტიპი' : 'Culture / Owner'}</th>
                   <th className="px-4 py-2.5">{isKa ? 'პარსერი' : 'Parser'}</th>
                   <th className="px-3 py-2.5 text-right">{isKa ? 'ნაპოვნია' : 'Raw'}</th>
                   <th className="px-3 py-2.5 text-right">{isKa ? 'ვალიდური' : 'Valid'}</th>
@@ -156,8 +221,13 @@ export function ExtractionReportModal({
                     </td>
                     <td className="px-4 py-2.5 font-mono text-[11px] whitespace-nowrap">
                       <span className="text-[var(--qg-accent-soft)]">{res.detectedLanguage}</span>
-                      {res.isEngineResource && (
-                        <span className="ml-1.5 text-[10px] text-[var(--qg-text-muted)]">· Engine</span>
+                      {(res.ownership === 'engine_plugin' || res.ownership === 'engine' || res.isEngineResource) && (
+                        <span className="ml-1.5 text-[10px] text-[var(--qg-text-muted)]">
+                          · {res.ownership === 'engine_plugin' ? 'Engine Plugin' : 'Engine'}
+                        </span>
+                      )}
+                      {res.ownership === 'third_party_plugin' && (
+                        <span className="ml-1.5 text-[10px] text-[var(--qg-accent)]">· Plugin</span>
                       )}
                       {res.isModResource && (
                         <span className="ml-1.5 text-[10px] text-[var(--qg-accent)]">· Mod</span>

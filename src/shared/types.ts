@@ -169,7 +169,13 @@ export interface ProjectStats {
 
 export type ExtractionProfile = 'localization_only' | 'localization_and_fonts' | 'full_advanced';
 
-export type LocalizationTargetOwnership = 'game' | 'engine' | 'plugin' | 'unknown';
+export type LocalizationTargetOwnership =
+  | 'game'
+  | 'engine'
+  | 'engine_plugin'
+  | 'third_party_plugin'
+  | 'plugin'
+  | 'unknown';
 
 export interface LocalizationTargetInventoryItem {
   targetName: string;
@@ -241,6 +247,8 @@ export interface ExtractionResourceReport {
   localizationTarget?: string;
   locresVersion?: number;
   ownership?: LocalizationTargetOwnership;
+  ownershipReason?: string;
+  pluginName?: string;
   resourceType: ResourceType;
   extractionCategory?: ExtractionCategory;
   parserUsed:
@@ -285,8 +293,10 @@ export interface ExtractionScanCounts {
   stringTableEntries?: number;
   dataTableEntries?: number;
   ftextEntries?: number;
+  normalExportFtextEntries?: number;
   fstringEntries?: number;
   otherStructuredEntries?: number;
+  examinedAssetsCount?: number;
   rawCandidates: number;
   rawDiagnosticCandidates?: number;
   locresEntriesParsed: number;
@@ -295,6 +305,7 @@ export interface ExtractionScanCounts {
   invalidRecords: number;
   excludedEntries?: number;
   skippedResources?: number;
+  skippedByCapCount?: number;
   unsupportedResources: number;
   fontsDiscovered: number;
   audioDiscovered: number;
@@ -386,6 +397,12 @@ export interface TranslationEntry {
   archivePath?: string;
   validationStatus?: 'valid' | 'warning' | 'rejected';
   sourceCulture?: string;
+  sourceKind?: 'locres' | 'string_table' | 'data_table' | 'ftext' | 'fstring' | 'subtitle' | 'other';
+  historyType?: string;
+  exportClass?: string;
+  objectPath?: string;
+  owningPackage?: string;
+  ownership?: LocalizationTargetOwnership;
 }
 
 export interface ValidationIssue {
@@ -1537,6 +1554,20 @@ export interface PakComparisonResult {
   warnings: string[];
 }
 
+export type ExtractionOutcome =
+  | 'game_text_extracted'
+  | 'engine_only_no_game_text'
+  | 'no_localization_found';
+
+export interface ExtractionOwnershipBreakdown {
+  gameAccepted: number;
+  engineExcluded: number;
+  enginePluginExcluded: number;
+  thirdPartyPluginAccepted: number;
+  thirdPartyPluginExcluded: number;
+  unknownCount: number;
+}
+
 export interface AutoExtractionSummary {
   gameName: string;
   engine: GameEngineType;
@@ -1550,8 +1581,13 @@ export interface AutoExtractionSummary {
   unstructuredCandidateStrings: number;
   ueHelperUsed: boolean;
   selectedPrimaryCulture?: string;
+  cultureStatus?: 'detected' | 'manual' | 'unknown';
   detectedCultures: string[];
   advancedCandidatesCount: number;
+  extractionOutcome?: ExtractionOutcome;
+  ownershipBreakdown?: ExtractionOwnershipBreakdown;
+  nextRecommendedAction?: string;
+  adaptiveEscalationTriggered?: boolean;
   counts: ExtractionScanCounts;
   resources: ExtractionResourceReport[];
   localizationTargets?: LocalizationTargetInventoryItem[];
