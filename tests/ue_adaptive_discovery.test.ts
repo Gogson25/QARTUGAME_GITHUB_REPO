@@ -20,10 +20,18 @@ import {
   buildUeAdaptiveExtractionPlan,
   detectUnrealProjectRootAdaptive,
 } from '../electron/services/ueAdaptivePlanner.js';
+import { extractAssetsFromDisk } from '../electron/services/assetExtractor.js';
 import {
+  hasLocmetaMagic,
+  inspectLocmetaHeader,
+  LOCMETA_LEGACY_WRONG_MAGIC_WORD0,
   LOCMETA_MAGIC,
+  LOCMETA_MAGIC_GUID,
+  LocmetaParseError,
   parseLocmeta,
+  writeLocmetaV0,
   writeLocmetaV1,
+  writeLocmetaV2,
 } from '../src/shared/parsers/locmetaParser.js';
 import {
   LOCRES_MAGIC,
@@ -90,24 +98,7 @@ function buildSyntheticPakV11Buffer(options?: { encrypted?: boolean; compression
 }
 
 function buildLocmetaV0Buffer(nativeCulture: string, nativeLocRes: string): Buffer {
-  const chunks: Buffer[] = [];
-  chunks.push(Buffer.from(LOCMETA_MAGIC));
-  chunks.push(Buffer.from([0])); // Version 0
-  const writeFStr = (s: string) => {
-    if (!s) {
-      const len = Buffer.alloc(4);
-      len.writeInt32LE(0, 0);
-      chunks.push(len);
-      return;
-    }
-    const bytes = Buffer.from(`${s}\0`, 'utf-8');
-    const len = Buffer.alloc(4);
-    len.writeInt32LE(bytes.length, 0);
-    chunks.push(len, bytes);
-  };
-  writeFStr(nativeCulture);
-  writeFStr(nativeLocRes);
-  return Buffer.concat(chunks);
+  return Buffer.from(writeLocmetaV0({ nativeCulture, nativeLocRes }));
 }
 
 // =============================================================================
@@ -278,7 +269,23 @@ test("Synthetic Marie's Room reference fixture: binary PAK v11, 26-item inventor
 // PART 2: Universal UE4/UE5 Adaptive Discovery & Packaging Tests
 // =============================================================================
 
-test('locmetaParser handles v0 and v1 binaries and throws explicit errors on invalid magic or unsupported version', () => {
+test('locmetaParser validates standard UE LocMetaMagic GUID, supports v0/v1/v2 & UTF-16LE FStrings, and rejects legacy wrong 0xA14C4F43 signature with hex diagnostics', () => {
+  // 1. Verify exact 16-byte on-disk magic & 4 LE FGuid words
+  assert.deepEqual(
+    Array.from(LOCMETA_MAGIC),
+    [0x4f, 0xee, 0x4c, 0xa1, 0x68, 0x48, 0x55, 0x83, 0x6c, 0x4c, 0x46, 0xbd, 0x70, 0xda, 0x50, 0x7c],
+  );
+  assert.deepEqual([...LOCMETA_MAGIC_GUID], [0xa14cee4f, 0x83554868, 0xbd464c6c, 0x7c50da70]);
+
+  // 2. Valid v0, v1, v2 (isUGC=true/false)
+  const v0Bin = buildLocmetaV0Buffer('en', 'en/UI.locres');
+  assert.equal(hasLocmetaMagic(v0Bin), true);
+  const parsedV0 = parseLocmeta(v0Bin);
+  assert.equal(parsedV0.version, 0);
+  assert.equal(parsedV0.nativeCulture, 'en');
+  assert.deepEqual(parsedV0.compiledCultures, ['en']);
+  assert.equal(parsedV0.isUGC, undefined);
+
   const v1Bin = writeLocmetaV1({
     nativeCulture: 'ja-JP',
     nativeLocRes: 'ja-JP/Dialogue.locres',
@@ -291,17 +298,71 @@ test('locmetaParser handles v0 and v1 binaries and throws explicit errors on inv
   assert.deepEqual(parsedV1.compiledCultures, ['ja-JP', 'en', 'fr']);
   assert.deepEqual(parseLocmetaCultures(Buffer.from(v1Bin)), ['ja-JP', 'en', 'fr']);
 
-  const v0Bin = buildLocmetaV0Buffer('en', 'en/UI.locres');
-  const parsedV0 = parseLocmeta(v0Bin);
-  assert.equal(parsedV0.version, 0);
-  assert.equal(parsedV0.nativeCulture, 'en');
-  assert.deepEqual(parsedV0.compiledCultures, ['en']);
+  const v2BinTrue = writeLocmetaV2({
+    nativeCulture: 'en',
+    nativeLocRes: 'en/ModPack.locres',
+    compiledCultures: ['en', 'ka'],
+    isUGC: true,
+  });
+  const parsedV2True = parseLocmeta(v2BinTrue);
+  assert.equal(parsedV2True.version, 2);
+  assert.equal(parsedV2True.isUGC, true);
+  assert.deepEqual(parsedV2True.compiledCultures, ['en', 'ka']);
 
-  assert.throws(() => parseLocmeta(Buffer.from('BAD_MAGIC_HEADER_DATA_12345')), /magic/i);
+  const v2BinFalse = writeLocmetaV2({
+    nativeCulture: 'en',
+    nativeLocRes: 'en/Game.locres',
+    compiledCultures: ['en'],
+    isUGC: false,
+  });
+  const parsedV2False = parseLocmeta(v2BinFalse);
+  assert.equal(parsedV2False.version, 2);
+  assert.equal(parsedV2False.isUGC, false);
+
+  // 3. UTF-16LE negative-length FString round-trip (non-ASCII path + empty string)
+  const utf16V1 = writeLocmetaV1({
+    nativeCulture: 'ka-GE',
+    nativeLocRes: 'ქართული/Game.locres',
+    compiledCultures: ['ka-GE', 'en'],
+  });
+  const parsedUtf16 = parseLocmeta(utf16V1);
+  assert.equal(parsedUtf16.nativeCulture, 'ka-GE');
+  assert.equal(parsedUtf16.nativeLocRes, 'ქართული/Game.locres');
+  assert.deepEqual(parsedUtf16.compiledCultures, ['ka-GE', 'en']);
+
+  // 4. Reject old wrong 0xA14C4F43 synthetic signature explicitly with diagnostics
+  const wrongLegacyMagic = Buffer.from([
+    0x43, 0x4f, 0x4c, 0xa1,
+    0x41, 0x54, 0x45, 0x4d,
+    0x4f, 0x46, 0x4e, 0x49,
+    0x00, 0x34, 0x45, 0x55,
+    0x01, 0x03, 0x00, 0x00, 0x00, 0x65, 0x6e, 0x00,
+  ]);
+  const legacyDiag = inspectLocmetaHeader(wrongLegacyMagic);
+  assert.equal(legacyDiag.matchesStandardMagic, false);
+  assert.equal(legacyDiag.matchesDeprecatedWrongMagicWord0, true);
+  assert.equal(legacyDiag.detectedGuidWords?.[0], LOCMETA_LEGACY_WRONG_MAGIC_WORD0);
+  assert.throws(
+    () => parseLocmeta(wrongLegacyMagic),
+    (err: unknown) =>
+      err instanceof LocmetaParseError &&
+      err.diagnostics.matchesDeprecatedWrongMagicWord0 &&
+      err.diagnostics.readerOffsetBeforeParse === 0 &&
+      err.diagnostics.fileSizeBytes === wrongLegacyMagic.byteLength &&
+      /0xA14CEE4F/.test(err.message) &&
+      /43 4F 4C A1/.test(err.message),
+  );
+
+  // 5. Reject arbitrary bad headers, unsupported version, and truncated binaries cleanly
+  assert.throws(() => parseLocmeta(Buffer.from('BAD_MAGIC_HEADER_DATA_12345')), LocmetaParseError);
+  assert.throws(() => parseLocmeta(Buffer.from([0x4f, 0xee, 0x4c])), LocmetaParseError);
 
   const v9Bin = Buffer.from(v1Bin);
   v9Bin[16] = 9;
-  assert.throws(() => parseLocmeta(v9Bin), /Unsupported .locmeta version: 9/);
+  assert.throws(() => parseLocmeta(v9Bin), /Unsupported \.locmeta version: 9/);
+
+  const truncatedV2 = v2BinTrue.subarray(0, v2BinTrue.byteLength - 2);
+  assert.throws(() => parseLocmeta(truncatedV2), LocmetaParseError);
 });
 
 test('locresParser parses v0, v1, v2, and v3 preserving duplicate values with distinct keys and rejecting version >= 4', () => {
@@ -563,3 +624,171 @@ test('Culture detector keeps non-English script inside en/Game.locres without fa
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Source-derived 5-target UE .locmeta fixture (Game, Engine, OnlineSubsystem*) parses with standard GUID, associates Game.locres, and excludes Engine targets', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qg-5meta-'));
+  try {
+    const gameDir = path.join(tmp, 'GameRoot');
+    const toolsDir = path.join(tmp, 'Tools');
+    const workspaceRoot = path.join(tmp, 'Workspace');
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    const targets = [
+      { rel: 'MariesRoom/Content/Localization/Game/Game.locmeta', target: 'Game', bin: writeLocmetaV1({ nativeCulture: 'en', nativeLocRes: 'en/Game.locres', compiledCultures: ['en'] }) },
+      { rel: 'Engine/Content/Localization/Engine/Engine.locmeta', target: 'Engine', bin: writeLocmetaV1({ nativeCulture: 'en', nativeLocRes: 'en/Engine.locres', compiledCultures: ['en'] }) },
+      { rel: 'Engine/Plugins/Online/OnlineSubsystem/Content/Localization/OnlineSubsystem/OnlineSubsystem.locmeta', target: 'OnlineSubsystem', bin: writeLocmetaV1({ nativeCulture: 'en', nativeLocRes: 'en/OnlineSubsystem.locres', compiledCultures: ['en'] }) },
+      { rel: 'Engine/Plugins/Online/OnlineSubsystemSteam/Content/Localization/OnlineSubsystemSteam/OnlineSubsystemSteam.locmeta', target: 'OnlineSubsystemSteam', bin: writeLocmetaV1({ nativeCulture: 'en', nativeLocRes: 'en/OnlineSubsystemSteam.locres', compiledCultures: ['en'] }) },
+      { rel: 'Engine/Plugins/Online/OnlineSubsystemUtils/Content/Localization/OnlineSubsystemUtils/OnlineSubsystemUtils.locmeta', target: 'OnlineSubsystemUtils', bin: writeLocmetaV1({ nativeCulture: 'en', nativeLocRes: 'en/OnlineSubsystemUtils.locres', compiledCultures: ['en'] }) },
+    ];
+    for (const item of targets) {
+      const abs = path.join(gameDir, item.rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, item.bin);
+    }
+
+    const gameLocresAbs = path.join(gameDir, 'MariesRoom/Content/Localization/Game/en/Game.locres');
+    fs.mkdirSync(path.dirname(gameLocresAbs), { recursive: true });
+    fs.writeFileSync(
+      gameLocresAbs,
+      writeLocresOptimizedV3([
+        { namespace: '', key: 'MR_01', sourceStringHash: ueStrCrc32('Open door'), value: 'Open door' },
+        { namespace: '', key: 'MR_02', sourceStringHash: ueStrCrc32('Read diary'), value: 'Read diary' },
+      ]),
+    );
+
+    const engLocresAbs = path.join(gameDir, 'Engine/Content/Localization/Engine/en/Engine.locres');
+    fs.mkdirSync(path.dirname(engLocresAbs), { recursive: true });
+    fs.writeFileSync(
+      engLocresAbs,
+      writeLocresOptimizedV3([
+        { namespace: 'Engine', key: 'ENG_01', sourceStringHash: ueStrCrc32('Stat FPS'), value: 'Stat FPS' },
+      ]),
+    );
+
+    // 1. Direct extraction parses all 5 .locmeta targets without magic errors and records standard GUID hex diagnostics
+    const direct = extractAssetsFromDisk(
+      'p_5meta',
+      gameDir,
+      [...targets.map((t) => t.rel), 'MariesRoom/Content/Localization/Game/en/Game.locres', 'Engine/Content/Localization/Engine/en/Engine.locres'],
+      { targetLanguage: 'ka' },
+    );
+    const locmetaReports = direct.resourceReports.filter((r) => r.parserUsed === 'parseLocmeta');
+    assert.equal(locmetaReports.length, 5);
+    assert.equal(locmetaReports.every((r) => r.status === 'parsed' && r.errors.length === 0), true);
+    assert.equal(
+      locmetaReports.every((r) => r.locmetaHeaderHex === '4F EE 4C A1 68 48 55 83 6C 4C 46 BD 70 DA 50 7C'),
+      true,
+    );
+    assert.equal(
+      locmetaReports.every((r) => r.locmetaDetectedGuid === '0xA14CEE4F-0x83554868-0xBD464C6C-0x7C50DA70'),
+      true,
+    );
+
+    // 2. Full pipeline keeps Game strings in queue, links Game.locmeta -> en/Game.locres, and keeps Engine excluded
+    const res = await autoAnalyzeAndExtractGame({
+      projectId: 'p_5meta_auto',
+      gameDir,
+      toolsDir,
+      workspaceRoot,
+      profile: 'full_advanced',
+      targetLanguage: 'ka',
+    });
+    assert.equal(res.entries.length, 2);
+    assert.equal(res.entries.every((e) => e.filePath.includes('Game.locres')), true);
+    const gameMetaRec = res.summary.locmetaFiles?.find((m) => m.targetName === 'Game');
+    assert.ok(gameMetaRec);
+    assert.equal(gameMetaRec.ownership, 'game');
+    assert.deepEqual(gameMetaRec.associatedLocresPaths, ['MariesRoom/Content/Localization/Game/en/Game.locres']);
+    assert.equal(res.summary.ownershipBreakdown?.engineExcluded, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('extractAssetsFromDisk surfaces hex diagnostics on corrupt .locmeta and staging preserves LocMeta v2 isUGC flag', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qg-meta-v2-err-'));
+  try {
+    const gameDir = path.join(tmp, 'UgcGame');
+    const locDir = path.join(gameDir, 'UgcRoot', 'Content', 'Localization', 'ModTarget');
+    fs.mkdirSync(path.join(locDir, 'en'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'UgcRoot', 'Content', 'Paks'), { recursive: true });
+
+    // Corrupt .locmeta carries the old wrong 0xA14C4F43 signature -> must report hex error diagnostics explicitly
+    const badMetaRel = 'UgcRoot/Content/Localization/BadTarget/BadTarget.locmeta';
+    fs.mkdirSync(path.dirname(path.join(gameDir, badMetaRel)), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, badMetaRel),
+      Buffer.from([
+        0x43, 0x4f, 0x4c, 0xa1, 0x41, 0x54, 0x45, 0x4d, 0x4f, 0x46, 0x4e, 0x49, 0x00, 0x34, 0x45, 0x55, 0x01,
+      ]),
+    );
+
+    const errExtract = extractAssetsFromDisk('p_err', gameDir, [badMetaRel], {
+      archivePath: 'UgcRoot/Content/Paks/base.pak',
+      mountPoint: '../../../',
+    });
+    assert.equal(errExtract.resourceReports[0]?.status, 'error');
+    assert.equal(errExtract.resourceReports[0]?.locmetaHeaderHex, '43 4F 4C A1 41 54 45 4D 4F 46 4E 49 00 34 45 55');
+    assert.match(errExtract.resourceReports[0]?.errors[0] ?? '', /0xA14CEE4F/);
+    assert.match(errExtract.resourceReports[0]?.errors[0] ?? '', /size=17B/);
+
+    // Valid v2 .locmeta with isUGC=true preserves version=2 and isUGC=true after staging
+    fs.writeFileSync(
+      path.join(locDir, 'ModTarget.locmeta'),
+      writeLocmetaV2({
+        nativeCulture: 'en',
+        nativeLocRes: 'en/ModTarget.locres',
+        compiledCultures: ['en'],
+        isUGC: true,
+      }),
+    );
+    fs.writeFileSync(
+      path.join(locDir, 'en', 'ModTarget.locres'),
+      writeLocresOptimizedV3([{ namespace: 'Mod', key: 'K1', sourceStringHash: 1, value: 'Item' }]),
+    );
+
+    const stageRoot = path.join(tmp, 'StageV2');
+    stageLocalizationTargetsToDir({
+      stageRoot,
+      entries: [
+        {
+          id: 'e1',
+          projectId: 'p_ugc',
+          sourceKey: 'K1',
+          namespace: 'Mod',
+          sourceText: 'Item',
+          translatedText: 'ნივთი',
+          sourceLang: 'en',
+          sourceCulture: 'en',
+          targetLang: 'ka',
+          filePath: 'UgcRoot/Content/Localization/ModTarget/en/ModTarget.locres',
+          assetType: 'locres',
+          category: 'ui',
+          status: 'translated',
+          translationSource: 'manual',
+          aiGenerated: false,
+          bookmarked: false,
+          tags: [],
+          notes: '',
+          validationWarnings: [],
+          lastModified: new Date().toISOString(),
+        },
+      ],
+      fonts: [],
+      gameDir,
+      targetLang: 'ka',
+      strategy: 'new_culture',
+      overrideCulture: 'en',
+    });
+
+    const stagedMeta = parseLocmeta(
+      fs.readFileSync(path.join(stageRoot, 'UgcRoot', 'Content', 'Localization', 'ModTarget', 'ModTarget.locmeta')),
+    );
+    assert.equal(stagedMeta.version, 2);
+    assert.equal(stagedMeta.isUGC, true);
+    assert.deepEqual(stagedMeta.compiledCultures, ['en', 'ka']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

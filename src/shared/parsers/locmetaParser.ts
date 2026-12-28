@@ -3,25 +3,111 @@
  * Supports:
  *  - Version 0 (Initial): Magic FGuid + uint8 Version + FString NativeCulture + FString NativeLocRes
  *  - Version 1 (AddedCompiledCultures): + TArray<FString> CompiledCultures
+ *  - Version 2 (AddedIsUGC): + uint32 bIsUGC (FArchive bool)
  *
- * Magic FGuid starts with 0xA14C4F43 (LE bytes: 43 4F 4C A1, or BE signature A1 4C 4F 43 in synthetic/custom tools).
+ * Standard Unreal Engine LocMetaMagic FGuid:
+ *   FGuid(0xA14CEE4F, 0x83554868, 0xBD464C6C, 0x7C50DA70)
+ *   On-disk LE bytes: 4F EE 4C A1 68 48 55 83 6C 4C 46 BD 70 DA 50 7C
  */
 
-export const LOCMETA_MAGIC_WORD0_LE = 0xa14c4f43;
+export const LOCMETA_MAGIC_GUID = [0xa14cee4f, 0x83554868, 0xbd464c6c, 0x7c50da70] as const;
+export const LOCMETA_MAGIC_WORD0_LE = LOCMETA_MAGIC_GUID[0];
+export const LOCMETA_LEGACY_WRONG_MAGIC_WORD0 = 0xa14c4f43;
+export const LOCMETA_EXPECTED_GUID_HEX = '0xA14CEE4F-0x83554868-0xBD464C6C-0x7C50DA70';
+export const LOCMETA_EXPECTED_BYTES_HEX = '4F EE 4C A1 68 48 55 83 6C 4C 46 BD 70 DA 50 7C';
+
 export const LOCMETA_MAGIC = new Uint8Array([
-  // FGuid(0xA14C4F43, 0x4D455441, 0x494E464F, 0x55453400) in UE little-endian uint32 words
-  0x43, 0x4f, 0x4c, 0xa1,
-  0x41, 0x54, 0x45, 0x4d,
-  0x4f, 0x46, 0x4e, 0x49,
-  0x00, 0x34, 0x45, 0x55,
+  0x4f, 0xee, 0x4c, 0xa1,
+  0x68, 0x48, 0x55, 0x83,
+  0x6c, 0x4c, 0x46, 0xbd,
+  0x70, 0xda, 0x50, 0x7c,
 ]);
 
+export type LocmetaVersion = 0 | 1 | 2;
+
+export interface LocmetaHeaderDiagnostics {
+  fileSizeBytes: number;
+  readerOffsetBeforeParse: number;
+  first16BytesHex: string;
+  detectedGuidWords: [number, number, number, number] | null;
+  detectedGuidHex: string | null;
+  expectedGuidHex: string;
+  matchesStandardMagic: boolean;
+  matchesDeprecatedWrongMagicWord0: boolean;
+  versionByte: number | null;
+}
+
+export class LocmetaParseError extends Error {
+  readonly diagnostics: LocmetaHeaderDiagnostics;
+
+  constructor(message: string, diagnostics: LocmetaHeaderDiagnostics) {
+    super(message);
+    this.name = 'LocmetaParseError';
+    this.diagnostics = diagnostics;
+  }
+}
+
 export interface LocmetaFile {
-  version: 0 | 1;
+  version: LocmetaVersion;
   nativeCulture: string;
   nativeLocRes: string;
   compiledCultures: string[];
+  isUGC?: boolean;
   warnings: string[];
+  diagnostics: LocmetaHeaderDiagnostics;
+}
+
+function formatHexBytes(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    parts.push(bytes[i].toString(16).toUpperCase().padStart(2, '0'));
+  }
+  return parts.join(' ');
+}
+
+function formatGuidWordsHex(words: readonly [number, number, number, number]): string {
+  return words.map((w) => `0x${(w >>> 0).toString(16).toUpperCase().padStart(8, '0')}`).join('-');
+}
+
+export function inspectLocmetaHeader(buffer: ArrayBuffer | Uint8Array): LocmetaHeaderDiagnostics {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const fileSizeBytes = bytes.byteLength;
+  const first16BytesHex = formatHexBytes(bytes.subarray(0, Math.min(16, fileSizeBytes)));
+  const versionByte = fileSizeBytes >= 17 ? bytes[16] : null;
+
+  let detectedGuidWords: [number, number, number, number] | null = null;
+  let detectedGuidHex: string | null = null;
+  let matchesStandardMagic = false;
+  let matchesDeprecatedWrongMagicWord0 = false;
+
+  if (fileSizeBytes >= 16) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const w0 = view.getUint32(0, true);
+    const w1 = view.getUint32(4, true);
+    const w2 = view.getUint32(8, true);
+    const w3 = view.getUint32(12, true);
+    detectedGuidWords = [w0, w1, w2, w3];
+    detectedGuidHex = formatGuidWordsHex(detectedGuidWords);
+    matchesDeprecatedWrongMagicWord0 = w0 === LOCMETA_LEGACY_WRONG_MAGIC_WORD0;
+    matchesStandardMagic =
+      fileSizeBytes >= 17 &&
+      w0 === LOCMETA_MAGIC_GUID[0] &&
+      w1 === LOCMETA_MAGIC_GUID[1] &&
+      w2 === LOCMETA_MAGIC_GUID[2] &&
+      w3 === LOCMETA_MAGIC_GUID[3];
+  }
+
+  return {
+    fileSizeBytes,
+    readerOffsetBeforeParse: 0,
+    first16BytesHex,
+    detectedGuidWords,
+    detectedGuidHex,
+    expectedGuidHex: LOCMETA_EXPECTED_GUID_HEX,
+    matchesStandardMagic,
+    matchesDeprecatedWrongMagicWord0,
+    versionByte,
+  };
 }
 
 class LocmetaReader {
@@ -44,7 +130,7 @@ class LocmetaReader {
   }
 
   private ensure(n: number): void {
-    if (this.offset + n > this.bytes.byteLength) {
+    if (n < 0 || this.offset + n > this.bytes.byteLength) {
       throw new Error(
         `Unexpected end of .locmeta file at offset ${this.offset} (need ${n} bytes, total ${this.bytes.byteLength})`,
       );
@@ -99,7 +185,7 @@ class LocmetaReader {
       }
     }
     const charCount = -length;
-    if (charCount > 1_000_000) {
+    if (charCount > 1_000_000 || charCount < 0) {
       throw new Error(`Invalid UTF-16 FString length in .locmeta: ${charCount}`);
     }
     const byteCount = charCount * 2;
@@ -126,6 +212,12 @@ class LocmetaWriter {
   writeInt32(value: number): void {
     const buf = new ArrayBuffer(4);
     new DataView(buf).setInt32(0, value, true);
+    this.writeBytes(new Uint8Array(buf));
+  }
+
+  writeUInt32(value: number): void {
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setUint32(0, value >>> 0, true);
     this.writeBytes(new Uint8Array(buf));
   }
 
@@ -174,68 +266,129 @@ class LocmetaWriter {
 export function hasLocmetaMagic(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 17) return false;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const word0Le = view.getUint32(0, true);
-  const word0Be = view.getUint32(0, false);
-  // Real UE4/UE5 FGuid::A == 0xA14C4F43 (LE: 43 4F 4C A1, BE: A1 4C 4F 43)
-  return word0Le === LOCMETA_MAGIC_WORD0_LE || word0Be === LOCMETA_MAGIC_WORD0_LE;
+  return (
+    view.getUint32(0, true) === LOCMETA_MAGIC_GUID[0] &&
+    view.getUint32(4, true) === LOCMETA_MAGIC_GUID[1] &&
+    view.getUint32(8, true) === LOCMETA_MAGIC_GUID[2] &&
+    view.getUint32(12, true) === LOCMETA_MAGIC_GUID[3]
+  );
 }
 
 export function parseLocmeta(buffer: ArrayBuffer | Uint8Array): LocmetaFile {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const diagnostics = inspectLocmetaHeader(bytes);
+
   if (bytes.byteLength < 17) {
-    throw new Error(`Invalid .locmeta binary: expected at least 17 bytes, received ${bytes.byteLength}`);
+    throw new LocmetaParseError(
+      `Invalid .locmeta binary: expected at least 17 bytes, received ${bytes.byteLength} (offset=${diagnostics.readerOffsetBeforeParse}, firstBytes=[${diagnostics.first16BytesHex || 'empty'}])`,
+      diagnostics,
+    );
   }
-  if (!hasLocmetaMagic(bytes)) {
-    throw new Error('Invalid .locmeta binary: missing Unreal Engine LocMeta magic GUID (0xA14C4F43)');
+  if (!diagnostics.matchesStandardMagic) {
+    const wrongLegacyHint = diagnostics.matchesDeprecatedWrongMagicWord0
+      ? ' (detected non-Unreal synthetic signature 0xA14C4F43)'
+      : '';
+    throw new LocmetaParseError(
+      `Invalid .locmeta binary: missing Unreal Engine LocMeta magic GUID (expected ${LOCMETA_EXPECTED_GUID_HEX} / [${LOCMETA_EXPECTED_BYTES_HEX}], found ${diagnostics.detectedGuidHex ?? 'unknown'} / [${diagnostics.first16BytesHex}], size=${diagnostics.fileSizeBytes}B, offset=${diagnostics.readerOffsetBeforeParse})${wrongLegacyHint}`,
+      diagnostics,
+    );
   }
 
   const reader = new LocmetaReader(bytes);
   const warnings: string[] = [];
-  reader.readBytes(16); // FGuid Magic
+  reader.readBytes(16); // FGuid LocMetaMagic
 
   const rawVer = reader.readUInt8();
-  if (rawVer !== 0 && rawVer !== 1) {
-    throw new Error(`Unsupported .locmeta version: ${rawVer}`);
+  if (rawVer !== 0 && rawVer !== 1 && rawVer !== 2) {
+    throw new LocmetaParseError(
+      `Unsupported .locmeta version: ${rawVer} (size=${diagnostics.fileSizeBytes}B, first16=[${diagnostics.first16BytesHex}])`,
+      diagnostics,
+    );
   }
-  const version: 0 | 1 = rawVer;
+  const version: LocmetaVersion = rawVer;
 
-  const nativeCulture = reader.readFString().trim();
-  const nativeLocRes = reader.readFString().trim();
+  try {
+    const nativeCulture = reader.readFString().trim();
+    const nativeLocRes = reader.readFString().trim();
 
-  const compiledCultures: string[] = [];
-  if (version >= 1) {
-    const count = reader.readInt32();
-    if (count < 0 || count > 2048) {
-      throw new Error(`Invalid CompiledCultures count in .locmeta: ${count}`);
-    }
-    const seen = new Set<string>();
-    for (let i = 0; i < count; i += 1) {
-      const cult = reader.readFString().trim();
-      if (!cult) continue;
-      const lower = cult.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        compiledCultures.push(cult);
+    const compiledCultures: string[] = [];
+    if (version >= 1) {
+      const count = reader.readInt32();
+      if (count < 0 || count > 2048) {
+        throw new Error(`Invalid CompiledCultures count in .locmeta: ${count}`);
       }
+      const seen = new Set<string>();
+      for (let i = 0; i < count; i += 1) {
+        const cult = reader.readFString().trim();
+        if (!cult) continue;
+        const lower = cult.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          compiledCultures.push(cult);
+        }
+      }
+    } else if (nativeCulture) {
+      compiledCultures.push(nativeCulture);
     }
-  } else if (nativeCulture) {
-    compiledCultures.push(nativeCulture);
-  }
 
-  if (!nativeCulture) {
-    warnings.push('.locmeta header has an empty NativeCulture string.');
-  }
-  if (!nativeLocRes) {
-    warnings.push('.locmeta header has an empty NativeLocRes string.');
-  }
+    let isUGC: boolean | undefined;
+    if (version >= 2) {
+      // UE FArchive serializes bool bIsUGC as 4-byte LE uint32 (UBOOL)
+      const rawIsUgc = reader.readUInt32();
+      isUGC = rawIsUgc !== 0;
+    }
 
-  return {
-    version,
-    nativeCulture,
-    nativeLocRes,
-    compiledCultures,
-    warnings,
-  };
+    if (!nativeCulture) {
+      warnings.push('.locmeta header has an empty NativeCulture string.');
+    }
+    if (!nativeLocRes) {
+      warnings.push('.locmeta header has an empty NativeLocRes string.');
+    }
+
+    return {
+      version,
+      nativeCulture,
+      nativeLocRes,
+      compiledCultures,
+      ...(isUGC !== undefined ? { isUGC } : {}),
+      warnings,
+      diagnostics,
+    };
+  } catch (err) {
+    if (err instanceof LocmetaParseError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new LocmetaParseError(
+      `${msg} (version=${version}, size=${diagnostics.fileSizeBytes}B, first16=[${diagnostics.first16BytesHex}])`,
+      diagnostics,
+    );
+  }
+}
+
+export function writeLocmetaV0(params: {
+  nativeCulture: string;
+  nativeLocRes: string;
+}): Uint8Array {
+  const out = new LocmetaWriter();
+  out.writeBytes(LOCMETA_MAGIC);
+  out.writeUInt8(0);
+  out.writeFString(params.nativeCulture);
+  out.writeFString(params.nativeLocRes);
+  return out.toUint8Array();
+}
+
+function normalizeUniqueCultures(compiledCultures: string[]): string[] {
+  const uniqueCultures: string[] = [];
+  const seen = new Set<string>();
+  for (const c of compiledCultures) {
+    const clean = c.trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      uniqueCultures.push(clean);
+    }
+  }
+  return uniqueCultures;
 }
 
 export function writeLocmetaV1(params: {
@@ -249,20 +402,31 @@ export function writeLocmetaV1(params: {
   out.writeFString(params.nativeCulture);
   out.writeFString(params.nativeLocRes);
 
-  const uniqueCultures: string[] = [];
-  const seen = new Set<string>();
-  for (const c of params.compiledCultures) {
-    const clean = c.trim();
-    if (!clean) continue;
-    const lower = clean.toLowerCase();
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      uniqueCultures.push(clean);
-    }
-  }
+  const uniqueCultures = normalizeUniqueCultures(params.compiledCultures);
   out.writeInt32(uniqueCultures.length);
   for (const c of uniqueCultures) {
     out.writeFString(c);
   }
+  return out.toUint8Array();
+}
+
+export function writeLocmetaV2(params: {
+  nativeCulture: string;
+  nativeLocRes: string;
+  compiledCultures: string[];
+  isUGC?: boolean;
+}): Uint8Array {
+  const out = new LocmetaWriter();
+  out.writeBytes(LOCMETA_MAGIC);
+  out.writeUInt8(2);
+  out.writeFString(params.nativeCulture);
+  out.writeFString(params.nativeLocRes);
+
+  const uniqueCultures = normalizeUniqueCultures(params.compiledCultures);
+  out.writeInt32(uniqueCultures.length);
+  for (const c of uniqueCultures) {
+    out.writeFString(c);
+  }
+  out.writeUInt32(params.isUGC ? 1 : 0);
   return out.toUint8Array();
 }

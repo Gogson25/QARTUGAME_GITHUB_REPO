@@ -253,6 +253,10 @@ export interface ExtractionResourceReport {
   locmetaNativeCulture?: string;
   locmetaNativeLocRes?: string;
   locmetaCompiledCultures?: string[];
+  locmetaIsUgc?: boolean;
+  locmetaHeaderHex?: string;
+  locmetaDetectedGuid?: string;
+  locmetaVersionByte?: number;
   ownership?: LocalizationTargetOwnership;
   ownershipReason?: string;
   pluginName?: string;
@@ -1628,6 +1632,11 @@ export interface LocmetaInspectionRecord {
   nativeCulture: string;
   nativeLocRes: string;
   compiledCultures: string[];
+  isUGC?: boolean;
+  headerHex?: string;
+  detectedGuid?: string;
+  status?: 'parsed' | 'error';
+  errors?: string[];
   associatedLocresPaths: string[];
   warnings: string[];
 }

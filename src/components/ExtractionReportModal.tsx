@@ -225,8 +225,14 @@ export function ExtractionReportModal({
             {adaptivePlan.locmetaAssociations.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-[var(--qg-text-secondary)]">
                 {adaptivePlan.locmetaAssociations.map((lm) => (
-                  <span key={lm.internalPath}>
-                    LocMeta v{lm.version} ({lm.targetName}): native={lm.nativeCulture || 'none'}, compiled=[{lm.compiledCultures.join(', ')}] → {lm.associatedLocresPaths.length} .locres
+                  <span
+                    key={lm.internalPath}
+                    className={lm.status === 'error' ? 'text-[var(--qg-error)]' : undefined}
+                    title={lm.errors?.[0] || lm.headerHex}
+                  >
+                    {lm.status === 'error'
+                      ? `LocMeta (${lm.targetName}) ERROR: ${lm.errors?.[0] || lm.headerHex || 'Failed to parse'}`
+                      : `LocMeta v${lm.version} (${lm.targetName}): native=${lm.nativeCulture || 'none'}, compiled=[${lm.compiledCultures.join(', ')}]${lm.isUGC !== undefined ? `, isUGC=${lm.isUGC}` : ''} → ${lm.associatedLocresPaths.length} .locres`}
                   </span>
                 ))}
               </div>
@@ -384,9 +390,11 @@ export function ExtractionReportModal({
                           {isKa ? 'გამოტოვებული' : 'Skipped'}
                         </StatusText>
                       ) : (
-                        <StatusText tone="error" icon={<XCircle className="h-3.5 w-3.5" />} className="justify-end text-[11px]">
-                          {res.status}
-                        </StatusText>
+                        <span title={res.errors[0] || res.warnings[0] || res.status}>
+                          <StatusText tone="error" icon={<XCircle className="h-3.5 w-3.5" />} className="justify-end text-[11px]">
+                            {res.status}
+                          </StatusText>
+                        </span>
                       )}
                     </td>
                   </tr>

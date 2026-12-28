@@ -9,7 +9,11 @@ import type {
   TranslationEntry,
 } from '../../src/shared/types.js';
 import { parseLocres } from '../../src/shared/parsers/locresParser.js';
-import { parseLocmeta } from '../../src/shared/parsers/locmetaParser.js';
+import {
+  inspectLocmetaHeader,
+  LocmetaParseError,
+  parseLocmeta,
+} from '../../src/shared/parsers/locmetaParser.js';
 import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
 import {
   classifyExtractionCategory,
@@ -36,6 +40,7 @@ export function extractAssetsFromDisk(
   relativePaths: string[],
   options?: {
     archivePath?: string;
+    mountPoint?: string;
     targetLanguage?: string;
   },
 ): {
@@ -62,6 +67,7 @@ export function extractAssetsFromDisk(
     const targetInfo = parseLocresTargetPath(cleanRel);
     const ownershipInfo = classifyAssetOwnership({
       internalPath: cleanRel,
+      mountPoint: options?.mountPoint,
       archiveOrigin: archiveLabel,
     });
     const isMod = cultureInfo.isModResource || archiveLabel.toLowerCase().includes('~mods');
@@ -186,9 +192,12 @@ export function extractAssetsFromDisk(
       } else if (ext === '.locmeta') {
         parserUsed = 'parseLocmeta';
         resourceType = 'LOCALIZATION_RESOURCE';
+        const metaBuf = fs.readFileSync(absPath);
+        const headerDiag = inspectLocmetaHeader(metaBuf);
         try {
-          const parsedMeta = parseLocmeta(fs.readFileSync(absPath));
+          const parsedMeta = parseLocmeta(metaBuf);
           const resolvedLang = parsedMeta.nativeCulture || (cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'unknown');
+          const ugcSuffix = parsedMeta.isUGC !== undefined ? `, IsUGC=${parsedMeta.isUGC}` : '';
           resourceReports.push({
             id: `res_${pathIdx}_${entries.length}`,
             archivePath: archiveLabel,
@@ -201,6 +210,10 @@ export function extractAssetsFromDisk(
             locmetaNativeCulture: parsedMeta.nativeCulture,
             locmetaNativeLocRes: parsedMeta.nativeLocRes,
             locmetaCompiledCultures: parsedMeta.compiledCultures,
+            locmetaIsUgc: parsedMeta.isUGC,
+            locmetaHeaderHex: parsedMeta.diagnostics.first16BytesHex,
+            locmetaDetectedGuid: parsedMeta.diagnostics.detectedGuidHex ?? undefined,
+            locmetaVersionByte: parsedMeta.diagnostics.versionByte ?? undefined,
             ownership: ownershipInfo.ownership,
             ownershipReason: ownershipInfo.reason,
             pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
@@ -215,14 +228,16 @@ export function extractAssetsFromDisk(
             status: 'parsed',
             includedInMainTable: false,
             warnings: [
-              `LocMeta v${parsedMeta.version}: NativeCulture=${parsedMeta.nativeCulture || 'none'}, NativeLocRes=${parsedMeta.nativeLocRes || 'none'}, CompiledCultures=[${parsedMeta.compiledCultures.join(', ')}]`,
+              `LocMeta v${parsedMeta.version}: NativeCulture=${parsedMeta.nativeCulture || 'none'}, NativeLocRes=${parsedMeta.nativeLocRes || 'none'}, CompiledCultures=[${parsedMeta.compiledCultures.join(', ')}]${ugcSuffix}`,
               ...parsedMeta.warnings,
             ],
             errors: [],
           });
         } catch (metaErr) {
-          const metaMsg = metaErr instanceof Error ? metaErr.message : String(metaErr);
-          warnings.push(`${fileName}: ${metaMsg}`);
+          const metaDiag = metaErr instanceof LocmetaParseError ? metaErr.diagnostics : headerDiag;
+          const rawMsg = metaErr instanceof Error ? metaErr.message : String(metaErr);
+          const fullDiagMsg = `${fileName}: ${rawMsg} [source=${archiveLabel}, size=${metaDiag.fileSizeBytes}B, offset=${metaDiag.readerOffsetBeforeParse}, first16=${metaDiag.first16BytesHex || 'empty'}]`;
+          warnings.push(fullDiagMsg);
           resourceReports.push({
             id: `res_${pathIdx}_${entries.length}`,
             archivePath: archiveLabel,
@@ -231,6 +246,9 @@ export function extractAssetsFromDisk(
             isEngineResource: isEngine,
             isModResource: isMod,
             localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
+            locmetaHeaderHex: metaDiag.first16BytesHex,
+            locmetaDetectedGuid: metaDiag.detectedGuidHex ?? undefined,
+            locmetaVersionByte: metaDiag.versionByte ?? undefined,
             ownership: ownershipInfo.ownership,
             ownershipReason: ownershipInfo.reason,
             pluginName: ownershipInfo.pluginName ?? targetInfo.pluginName,
@@ -245,7 +263,7 @@ export function extractAssetsFromDisk(
             status: 'error',
             includedInMainTable: false,
             warnings: [],
-            errors: [metaMsg],
+            errors: [fullDiagMsg],
           });
         }
         continue;

@@ -931,14 +931,41 @@ export async function autoAnalyzeAndExtractGame(params: {
     if (!extractionOk || !fs.existsSync(archOutDir)) continue;
 
     const directExts = new Set(['.locres', '.locmeta', '.po', '.pot', '.manifest', '.csv', '.json', '.xml', '.ini', '.srt', '.vtt', '.ttf', '.otf']);
-    const extractedRels = collectFilesRecursively(archOutDir, directExts).filter((rel) => {
-      const ext = path.extname(rel).toLowerCase();
-      if (TEXT_SUBFOLDER_EXTENSIONS.has(ext)) return isGenuineLocalizationTextFile(rel);
-      return true;
-    });
+    const collectDirectExtracted = () =>
+      collectFilesRecursively(archOutDir, directExts).filter((rel) => {
+        const ext = path.extname(rel).toLowerCase();
+        if (TEXT_SUBFOLDER_EXTENSIONS.has(ext)) return isGenuineLocalizationTextFile(rel);
+        return true;
+      });
+    let extractedRels = collectDirectExtracted();
+
+    // Guard against repak exiting 0 without matching any files (e.g. mount-point path discrepancy)
+    if (isPak && targets.length > 0 && extractedRels.length === 0) {
+      const archDirKey = path.dirname(absArch).toLowerCase();
+      if (!cueFallbackRanForDirs.has(archDirKey)) {
+        cueFallbackRanForDirs.add(archDirKey);
+        try {
+          const cueRes = await runUeHelper({
+            toolsDir: params.toolsDir,
+            mode: 'extract-pak-loc',
+            inputPath: path.dirname(absArch),
+            outputPath: archOutDir,
+            aesKey: params.aesKey,
+          });
+          if (cueRes.ok) {
+            ueHelperUsed = true;
+            extractedRels = collectDirectExtracted();
+          }
+        } catch {
+          // Non-fatal; proceed with whatever exists on disk
+        }
+      }
+    }
+
     if (extractedRels.length > 0) {
       const parsedArch = extractAssetsFromDisk(params.projectId, archOutDir, extractedRels, {
         archivePath: arch.relativePath,
+        mountPoint: listRes.info.mountPoint,
         targetLanguage: targetLang,
       });
       appendAll(allEntriesRaw, parsedArch.entries);

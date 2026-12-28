@@ -20,7 +20,7 @@ import {
   verifyLocresRoundTrip,
   writeLocresOptimizedV3,
 } from '../../src/shared/parsers/locresParser.js';
-import { parseLocmeta, writeLocmetaV1 } from '../../src/shared/parsers/locmetaParser.js';
+import { parseLocmeta, writeLocmetaV1, writeLocmetaV2 } from '../../src/shared/parsers/locmetaParser.js';
 import { detectUnrealProjectRootAdaptive } from './ueAdaptivePlanner.js';
 import { serializeSubtitles } from '../../src/shared/parsers/textFormats.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
@@ -1524,14 +1524,17 @@ export function stageLocalizationTargetsToDir(params: {
             (c) => c.toLowerCase() === params.targetLang.trim().toLowerCase(),
           );
           if (!alreadyCompiled) {
+            const metaParams = {
+              nativeCulture: parsedMeta.nativeCulture || target.sourceCulture || 'en',
+              nativeLocRes:
+                parsedMeta.nativeLocRes ||
+                `${parsedMeta.nativeCulture || target.sourceCulture || 'en'}/${target.fileName}`,
+              compiledCultures: mergedCultures,
+            };
             const updatedMetaBin = Buffer.from(
-              writeLocmetaV1({
-                nativeCulture: parsedMeta.nativeCulture || target.sourceCulture || 'en',
-                nativeLocRes:
-                  parsedMeta.nativeLocRes ||
-                  `${parsedMeta.nativeCulture || target.sourceCulture || 'en'}/${target.fileName}`,
-                compiledCultures: mergedCultures,
-              }),
+              parsedMeta.version >= 2
+                ? writeLocmetaV2({ ...metaParams, isUGC: parsedMeta.isUGC })
+                : writeLocmetaV1(metaParams),
             );
             const relMetaPosix = path.posix.join(
               effectiveRoot,
@@ -1545,8 +1548,10 @@ export function stageLocalizationTargetsToDir(params: {
             fs.writeFileSync(absMetaOut, updatedMetaBin);
             stagedRelativePaths.push(relMetaPosix);
           }
-        } catch {
-          // Non-fatal if original .locmeta cannot be parsed cleanly
+        } catch (metaStageErr) {
+          warnings.push(
+            `Could not update ${target.targetName}.locmeta for compiled culture "${params.targetLang}": ${metaStageErr instanceof Error ? metaStageErr.message : String(metaStageErr)}`,
+          );
         }
       }
     }
