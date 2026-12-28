@@ -297,6 +297,7 @@ export async function autoAnalyzeAndExtractGame(params: {
   spawnEnv?: NodeJS.ProcessEnv;
   oodleState?: OodleConfigState;
   onProgress?: (event: ScanProgressEvent) => void;
+  extractStringsOverride?: typeof extractStringsWithUeHelper;
 }): Promise<{
   projectPatch: Partial<GameProject>;
   assets: DiscoveredAsset[];
@@ -315,6 +316,7 @@ export async function autoAnalyzeAndExtractGame(params: {
   const sourceLang = hasExplicitSourceLang ? params.sourceLanguage!.trim() : 'en';
   const targetLang = params.targetLanguage ?? 'ka';
   const adapter = new UnrealEngineAdapter();
+  const runExtractStrings = params.extractStringsOverride ?? extractStringsWithUeHelper;
 
   const inspected = inspectGameDirectory(safeGameDir);
   const steamAppId = detectSteamAppIdFromGameDir(safeGameDir);
@@ -538,7 +540,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       .map((a) => a.relativePath);
     if (looseUassetRels.length > 0) {
       const looseUeJson = path.join(projectExtractRoot, '_qartu_loose_uasset_strings.json');
-      const looseUeRes = await extractStringsWithUeHelper({
+      const looseUeRes = await runExtractStrings({
         toolsDir: params.toolsDir,
         inputPath: safeGameDir,
         outputJsonPath: looseUeJson,
@@ -853,7 +855,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       const extractedUassets = collectFilesRecursively(archOutDir, new Set(['.uasset']));
       if (extractedUassets.length > 0) {
         const ueJson = path.join(archOutDir, '_qartu_uasset_strings.json');
-        const ueRes = await extractStringsWithUeHelper({
+        const ueRes = await runExtractStrings({
           toolsDir: params.toolsDir,
           inputPath: archOutDir,
           outputJsonPath: ueJson,
@@ -914,7 +916,7 @@ export async function autoAnalyzeAndExtractGame(params: {
 
       if (extraOk && fs.existsSync(listing.archOutDir)) {
         const extraUeJson = path.join(listing.archOutDir, '_qartu_uasset_strings_pass2.json');
-        const extraUeRes = await extractStringsWithUeHelper({
+        const extraUeRes = await runExtractStrings({
           toolsDir: params.toolsDir,
           inputPath: listing.archOutDir,
           outputJsonPath: extraUeJson,

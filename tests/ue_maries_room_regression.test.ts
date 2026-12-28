@@ -17,6 +17,7 @@ import {
   validateExtractedLocEntry,
 } from '../src/shared/parsers/locEntryValidator.js';
 import { ueStrCrc32, writeLocresOptimizedV3 } from '../src/shared/parsers/locresParser.js';
+import type { UeHelperStringEntry } from '../electron/services/locToolService.js';
 import type { ArchiveEntry, ExtractionResourceReport, TranslationEntry } from '../src/shared/types.js';
 
 function makeArchiveEntry(relPath: string): ArchiveEntry {
@@ -28,57 +29,6 @@ function makeArchiveEntry(relPath: string): ArchiveEntry {
     compressed: false,
     extension: path.posix.extname(relPath),
   };
-}
-
-function makeFakeUeHelperTool(toolsDir: string, fixtureEntries: unknown[]): void {
-  const ueDir = path.join(toolsDir, 'uehelper');
-  fs.mkdirSync(ueDir, { recursive: true });
-  const fixturePath = path.join(ueDir, 'fixture_entries.json');
-  fs.writeFileSync(
-    fixturePath,
-    JSON.stringify({
-      ok: true,
-      examinedAssets: 18,
-      parsedAssets: 18,
-      entryCount: fixtureEntries.length,
-      entries: fixtureEntries,
-      warnings: [],
-    }),
-  );
-
-  // On Linux, create an executable node script shim named QartuUeHelper.exe (or QartuUeHelper)
-  const exeName = process.platform === 'win32' ? 'QartuUeHelper.exe' : 'QartuUeHelper';
-  const exePath = path.join(ueDir, exeName);
-  const script = `#!/usr/bin/env node
-const fs = require('fs');
-const path = require('path');
-const args = process.argv.slice(2);
-const cmd = args[0];
-if (cmd === '--version') {
-  console.log('QartuUeHelper 1.2.0 (mock-fixture)');
-  process.exit(0);
-}
-if (cmd === 'extract-strings') {
-  const outputJson = args[2];
-  const hasNormal = args.includes('--include-normal-exports');
-  const raw = JSON.parse(fs.readFileSync(${JSON.stringify(fixturePath)}, 'utf-8'));
-  const filtered = hasNormal ? raw.entries : raw.entries.filter((e) => e.assetClass === 'StringTable' || e.assetClass === 'DataTable');
-  fs.mkdirSync(path.dirname(outputJson), { recursive: true });
-  fs.writeFileSync(outputJson, JSON.stringify({ ...raw, entryCount: filtered.length, entries: filtered }));
-  console.log(JSON.stringify({ ok: true, examinedAssets: raw.examinedAssets, parsedAssets: raw.parsedAssets, entryCount: filtered.length, outputJson }));
-  process.exit(0);
-}
-if (cmd === 'scan-archive-fonts') {
-  const outputJson = args[2];
-  fs.mkdirSync(path.dirname(outputJson), { recursive: true });
-  fs.writeFileSync(outputJson, JSON.stringify({ ok: true, fonts: [], warnings: [] }));
-  console.log(JSON.stringify({ ok: true, fontAssetCount: 0, outputJson }));
-  process.exit(0);
-}
-console.log(JSON.stringify({ ok: true, files: [] }));
-`;
-  fs.writeFileSync(exePath, script, { mode: 0o755 });
-  fs.chmodSync(exePath, 0o755);
 }
 
 function makeTempLocresEntries(prefix: string, count: number) {
@@ -133,7 +83,7 @@ test('Scenario 1 & 3 & 4 & 5 & 6: End-to-end localization_and_fonts extracts ~45
     // Create 454 meaningful synthetic game-owned entries spanning NormalExport FText (Base + None), StringTable, DataTable
     // plus 2 speculative FString entries (should NOT be promoted to primary queue)
     // plus 1 Engine FText entry (should be excluded!)
-    const fixtureEntries: unknown[] = [];
+    const fixtureEntries: UeHelperStringEntry[] = [];
     for (let i = 1; i <= 300; i += 1) {
       fixtureEntries.push({
         id: `ft_${i}`,
@@ -208,15 +158,27 @@ test('Scenario 1 & 3 & 4 & 5 & 6: End-to-end localization_and_fonts extracts ~45
       historyType: 'Base',
     });
 
-    makeFakeUeHelperTool(toolsDir, fixtureEntries);
-
     // Run in DEFAULT localization_and_fonts profile WITHOUT explicit sourceLanguage (missing culture metadata!)
+    // Use extractStringsOverride instead of writing a shebang QartuUeHelper.exe shim so the test works
+    // identically on Windows (where plain-text shebang scripts cannot be spawned) and Linux/macOS.
     const result = await autoAnalyzeAndExtractGame({
       projectId: 'proj_ue_mr_test',
       gameDir,
       toolsDir,
       workspaceRoot,
       profile: 'localization_and_fonts',
+      extractStringsOverride: async (extractParams) => {
+        const filtered = extractParams.includeNormalExports
+          ? fixtureEntries
+          : fixtureEntries.filter((e) => e.assetClass === 'StringTable' || e.assetClass === 'DataTable');
+        return {
+          ok: true,
+          entries: filtered,
+          warnings: [],
+          examinedAssets: 18,
+          parsedAssets: 18,
+        };
+      },
     });
 
     // Verify all 454 valid game-owned entries were extracted and promoted in NORMAL mode!
