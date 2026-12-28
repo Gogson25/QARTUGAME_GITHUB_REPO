@@ -175,7 +175,12 @@ export function BuildTestView({
   }
 
   const totalStrings = entries.length;
-  const translatedStrings = entries.filter((e) => e.status === 'translated' || e.status === 'verified').length;
+  const isTranslatedEntry = (e: TranslationEntry) =>
+    e.status === 'translated' ||
+    e.status === 'verified' ||
+    e.status === 'ai_draft' ||
+    (Boolean(e.translatedText?.trim()) && e.translatedText.trim() !== (e.sourceText || '').trim());
+  const translatedStrings = entries.filter(isTranslatedEntry).length;
   const textCoveragePct = totalStrings > 0 ? Math.round((translatedStrings / totalStrings) * 100) : 0;
 
   const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);

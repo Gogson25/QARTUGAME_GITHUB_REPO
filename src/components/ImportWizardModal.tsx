@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   FolderOpen,
   Gamepad2,
@@ -156,6 +158,32 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
   const [extractedAudio, setExtractedAudio] = useState<AudioAsset[]>([]);
   const [extractedSubtitles, setExtractedSubtitles] = useState<SubtitleCue[]>([]);
   const [extractedWarnings, setExtractedWarnings] = useState<string[]>([]);
+  const [copiedWarnings, setCopiedWarnings] = useState(false);
+
+  const handleCopyWarnings = async () => {
+    if (extractedWarnings.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(extractedWarnings.join('\n\n'));
+      setCopiedWarnings(true);
+      setTimeout(() => setCopiedWarnings(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDownloadWarnings = () => {
+    if (extractedWarnings.length === 0) return;
+    const content = extractedWarnings.join('\n\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `qartugame_scan_warnings_${Date.now()}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
   const [autoSummary, setAutoSummary] = useState<AutoExtractionSummary | null>(null);
   const [steamAppId, setSteamAppId] = useState<string | undefined>(undefined);
   const [showAdvancedAssets, setShowAdvancedAssets] = useState(false);
@@ -1298,10 +1326,36 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
             </div>
 
             {extractedWarnings.length > 0 && (
-              <InlineNotice tone="warning" title={isKa ? `გაფრთხილებები (${extractedWarnings.length})` : `Warnings (${extractedWarnings.length})`}>
-                <div className="space-y-0.5 font-mono text-[11px]">
-                  {extractedWarnings.slice(0, 5).map((w, i) => (
-                    <div key={i} className="truncate">
+              <InlineNotice
+                tone="warning"
+                title={isKa ? `გაფრთხილებები (${extractedWarnings.length})` : `Warnings (${extractedWarnings.length})`}
+                action={
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void handleCopyWarnings()}
+                      leftIcon={copiedWarnings ? <Check className="h-3 w-3 text-[var(--qg-success)]" /> : <Copy className="h-3 w-3" />}
+                    >
+                      {copiedWarnings ? (isKa ? 'დაკოპირდა!' : 'Copied!') : (isKa ? 'კოპირება' : 'Copy All')}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={handleDownloadWarnings}
+                      leftIcon={<Download className="h-3 w-3" />}
+                    >
+                      {isKa ? 'შენახვა (.txt)' : 'Save .txt'}
+                    </Button>
+                  </div>
+                }
+              >
+                <div className="max-h-56 overflow-y-auto pr-1 space-y-1.5 font-mono text-[11px] leading-relaxed select-text">
+                  {extractedWarnings.map((w, i) => (
+                    <div
+                      key={i}
+                      className="rounded bg-[var(--qg-surface-elevated)]/40 p-2 border border-[var(--qg-border)]/50 break-words whitespace-pre-wrap select-text text-[var(--qg-text)]"
+                    >
                       {w}
                     </div>
                   ))}

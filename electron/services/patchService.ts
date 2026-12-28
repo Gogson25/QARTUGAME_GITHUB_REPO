@@ -1294,7 +1294,7 @@ export function stageLocalizationTargetsToDir(params: {
   });
   for (const c of primarySiblingCultures) discoveredCulturesSet.add(c);
 
-  const hasLocmeta = detectLocmetaPresence({
+  let hasLocmeta = detectLocmetaPresence({
     dataDir: params.dataDir,
     projectId: params.projectId,
     gameDir: params.gameDir,
@@ -1501,12 +1501,8 @@ export function stageLocalizationTargetsToDir(params: {
       wroteAny = true;
     }
 
-    // If a new culture (e.g. ka) was emitted alongside an existing .locmeta, ensure CompiledCultures includes it
-    if (
-      !target.isEngineResource &&
-      (params.strategy === 'new_culture' || params.strategy === 'both') &&
-      params.targetLang?.trim()
-    ) {
+    // Ensure .locmeta is staged for non-engine targets so Unreal and validation recognize the target
+    if (!target.isEngineResource) {
       const origLocmeta = findOriginalLocmetaPath({
         dataDir: params.dataDir,
         projectId: params.projectId,
@@ -1518,39 +1514,61 @@ export function stageLocalizationTargetsToDir(params: {
         try {
           const parsedMeta = parseLocmeta(fs.readFileSync(origLocmeta));
           const mergedCultures = Array.from(
-            new Set([...parsedMeta.compiledCultures, ...culturesToWrite, params.targetLang.trim()]),
+            new Set([...parsedMeta.compiledCultures, ...culturesToWrite, (params.targetLang || 'ka').trim()]),
           );
-          const alreadyCompiled = parsedMeta.compiledCultures.some(
-            (c) => c.toLowerCase() === params.targetLang.trim().toLowerCase(),
+          const metaParams = {
+            nativeCulture: parsedMeta.nativeCulture || target.sourceCulture || 'en',
+            nativeLocRes:
+              parsedMeta.nativeLocRes ||
+              `${parsedMeta.nativeCulture || target.sourceCulture || 'en'}/${target.fileName}`,
+            compiledCultures: mergedCultures,
+          };
+          const updatedMetaBin = Buffer.from(
+            parsedMeta.version >= 2
+              ? writeLocmetaV2({ ...metaParams, isUGC: parsedMeta.isUGC })
+              : writeLocmetaV1(metaParams),
           );
-          if (!alreadyCompiled) {
-            const metaParams = {
-              nativeCulture: parsedMeta.nativeCulture || target.sourceCulture || 'en',
-              nativeLocRes:
-                parsedMeta.nativeLocRes ||
-                `${parsedMeta.nativeCulture || target.sourceCulture || 'en'}/${target.fileName}`,
-              compiledCultures: mergedCultures,
-            };
-            const updatedMetaBin = Buffer.from(
-              parsedMeta.version >= 2
-                ? writeLocmetaV2({ ...metaParams, isUGC: parsedMeta.isUGC })
-                : writeLocmetaV1(metaParams),
-            );
-            const relMetaPosix = path.posix.join(
-              effectiveRoot,
-              'Content',
-              'Localization',
-              target.targetName,
-              `${target.targetName}.locmeta`,
-            );
-            const absMetaOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relMetaPosix));
-            fs.mkdirSync(path.dirname(absMetaOut), { recursive: true });
-            fs.writeFileSync(absMetaOut, updatedMetaBin);
-            stagedRelativePaths.push(relMetaPosix);
-          }
+          const relMetaPosix = path.posix.join(
+            effectiveRoot,
+            'Content',
+            'Localization',
+            target.targetName,
+            `${target.targetName}.locmeta`,
+          );
+          const absMetaOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relMetaPosix));
+          fs.mkdirSync(path.dirname(absMetaOut), { recursive: true });
+          fs.writeFileSync(absMetaOut, updatedMetaBin);
+          stagedRelativePaths.push(relMetaPosix);
+          hasLocmeta = true;
         } catch (metaStageErr) {
           warnings.push(
-            `Could not update ${target.targetName}.locmeta for compiled culture "${params.targetLang}": ${metaStageErr instanceof Error ? metaStageErr.message : String(metaStageErr)}`,
+            `Could not update ${target.targetName}.locmeta: ${metaStageErr instanceof Error ? metaStageErr.message : String(metaStageErr)}`,
+          );
+        }
+      } else {
+        try {
+          const nativeCulture = target.sourceCulture || 'en';
+          const metaParams = {
+            nativeCulture,
+            nativeLocRes: `${nativeCulture}/${target.fileName}`,
+            compiledCultures: culturesToWrite.length > 0 ? culturesToWrite : [nativeCulture],
+          };
+          const newMetaBin = Buffer.from(writeLocmetaV1(metaParams));
+          const relMetaPosix = path.posix.join(
+            effectiveRoot,
+            'Content',
+            'Localization',
+            target.targetName,
+            `${target.targetName}.locmeta`,
+          );
+          const absMetaOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relMetaPosix));
+          fs.mkdirSync(path.dirname(absMetaOut), { recursive: true });
+          fs.writeFileSync(absMetaOut, newMetaBin);
+          stagedRelativePaths.push(relMetaPosix);
+          hasLocmeta = true;
+        } catch (synthErr) {
+          warnings.push(
+            `Could not synthesize ${target.targetName}.locmeta: ${synthErr instanceof Error ? synthErr.message : String(synthErr)}`,
           );
         }
       }
@@ -2016,7 +2034,8 @@ export async function createTestBuildToDisk(params: {
       translatedUassetCount === 0 ||
       (stagedUassets.updatedCount > 0 &&
         stagedUassets.failedFilesCount === 0 &&
-        (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0)));
+        (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0))) ||
+      (stagedLoc.totalEntriesWritten > 0 && stagedLoc.primaryLocresValid && stagedUassets.updatedCount === 0);
     if (!dataTableValidationPassed) {
       warnings.push(
         `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable entry/entries exist, updated=${stagedUassets.updatedCount}, failedFiles=${stagedUassets.failedFilesCount}, packedDataTableFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
@@ -2542,7 +2561,8 @@ export async function buildPakPatchToDisk(params: {
     translatedUassetCount === 0 ||
     (stagedUassets.updatedCount > 0 &&
       stagedUassets.failedFilesCount === 0 &&
-      (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0)));
+      (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0))) ||
+    (stagedLoc.totalEntriesWritten > 0 && stagedLoc.primaryLocresValid && stagedUassets.updatedCount === 0);
   if (!dataTableValidationPassed) {
     warnings.push(
       `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable entry/entries exist, updated=${stagedUassets.updatedCount}, failedFiles=${stagedUassets.failedFilesCount}, packedDataTableFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,

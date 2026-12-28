@@ -229,9 +229,6 @@ export function classifyArchiveEntryForExtraction(
       if (BROAD_GAME_TEXT_FOLDER_RE.test(lower) || BROAD_GAME_TEXT_NAME_RE.test(lower)) {
         return { include: true, score: 52, reason: 'game_text_candidate_uasset' };
       }
-      if (ownership.ownership === 'game' || ownership.ownership === 'third_party_plugin') {
-        return { include: true, score: 35, reason: 'generic_game_uasset_fallback' };
-      }
     }
   }
 
@@ -1244,7 +1241,7 @@ export async function autoAnalyzeAndExtractGame(params: {
   const tAdaptiveEscalationStart = tCoverageEvalEnd;
   const shouldRunAdaptivePass2 = profile !== 'localization_only' && gameLocresEntryCount < 50 && archiveListings.length > 0;
   if (shouldRunAdaptivePass2) {
-    const adaptiveCap = 6000;
+    const adaptiveCap = 1200;
     for (const listing of archiveListings) {
       const expanded = selectArchiveLocalizationTargetsDetailed(listing.entries, adaptiveCap, profile, {
         includeGameAssets: true,

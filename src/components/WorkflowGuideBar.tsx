@@ -44,7 +44,12 @@ export function WorkflowGuideBar({
   const isKa = lang === 'ka';
   const hasProject = Boolean(project);
   const hasEntries = entries.length > 0;
-  const translatedCount = entries.filter((e) => e.status === 'translated' || e.status === 'verified').length;
+  const isTranslated = (e: TranslationEntry) =>
+    e.status === 'translated' ||
+    e.status === 'verified' ||
+    e.status === 'ai_draft' ||
+    (Boolean(e.translatedText?.trim()) && e.translatedText.trim() !== (e.sourceText || '').trim());
+  const translatedCount = entries.filter(isTranslated).length;
   const errorCount = entries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length;
   const fontsReady =
     fonts.length === 0 || fonts.every((f) => f.hasGeorgianGlyphs || Boolean(f.replacementFontId));
