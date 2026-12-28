@@ -34,6 +34,7 @@ import type { ResourceFingerprint } from '../../src/shared/types.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
 import { detectGameLanguages } from './languageDetector.js';
 import { createTraceId, getAppLogger } from './loggerService.js';
+import { buildLocalizationTargetInventory } from './locresTargetDiscovery.js';
 
 const LOCALIZATION_ASSET_NAME_RE =
   /(localization|stringtable|datatable|dialogue|dialoguewave|voiceline|voice_line|audioline|audio_line|subtit|locres|locmeta|\/fonts\/|\/font\/|fontface|compositefont|typeface|fontstyle|textstyle|st_|dt_|loc_|ui_text)/i;
@@ -900,6 +901,11 @@ export async function autoAnalyzeAndExtractGame(params: {
     elapsedSeconds,
   };
 
+  const targetInventory = buildLocalizationTargetInventory(resourceReports);
+  if (targetInventory.diagnosticWarnings.length > 0) {
+    appendAll(warnings, targetInventory.diagnosticWarnings);
+  }
+
   const summary: AutoExtractionSummary = {
     gameName: inspected.name ?? path.basename(safeGameDir),
     engine: inspected.engine ?? 'Unknown',
@@ -917,6 +923,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     advancedCandidatesCount: advancedCandidates.length,
     counts,
     resources: resourceReports,
+    localizationTargets: targetInventory.items,
     skippedTargets: allSkippedTargets.length > 0 ? allSkippedTargets : undefined,
     resourceFingerprints: resourceFingerprints.length > 0 ? resourceFingerprints : undefined,
     warnings: Array.from(new Set(warnings)),

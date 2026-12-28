@@ -169,6 +169,68 @@ export interface ProjectStats {
 
 export type ExtractionProfile = 'localization_only' | 'localization_and_fonts' | 'full_advanced';
 
+export type LocalizationTargetOwnership = 'game' | 'engine' | 'plugin' | 'unknown';
+
+export interface LocalizationTargetInventoryItem {
+  targetName: string;
+  culture: string;
+  sourcePath: string;
+  archiveOrigin: string;
+  locresVersion?: number;
+  entryCount: number;
+  rawEntryCount: number;
+  parseStatus: 'parsed' | 'skipped' | 'unsupported' | 'error';
+  ownership: LocalizationTargetOwnership;
+  pluginName?: string;
+  layoutKind: 'standard' | 'plugin' | 'l10n' | 'flattened' | 'filename_suffix' | 'custom';
+  includedInMainTable: boolean;
+  exclusionReason?: string;
+  errorDetail?: string;
+  warnings: string[];
+}
+
+export type UnrealCompatibilityState =
+  | 'verified_ue4'
+  | 'verified_ue5'
+  | 'possible_unreal'
+  | 'unsupported_engine'
+  | 'inaccessible';
+
+export type UnrealPackagingProfile =
+  | 'pak'
+  | 'iostore'
+  | 'mixed_pak_iostore'
+  | 'loose'
+  | 'unknown';
+
+export interface DetectedGameItem {
+  name: string;
+  gameDir: string;
+  platform: PlatformSource;
+  steamAppId?: string;
+  epicAppName?: string;
+  epicCatalogItemId?: string;
+  engine?: GameEngineType;
+  engineVersion?: string;
+  compatibilityState?: UnrealCompatibilityState;
+  packagingProfile?: UnrealPackagingProfile;
+  confidenceScore?: number;
+  detectionSignals?: string[];
+  exclusionReason?: string;
+}
+
+export interface ArtworkPreviewResult {
+  key: string;
+  dataUrl?: string;
+  imageUrl?: string;
+  source: ArtworkSource;
+  steamAppId?: string;
+  externalId?: string;
+  titleMatched?: string;
+  cached: boolean;
+  error?: string;
+}
+
 export interface ExtractionResourceReport {
   id: string;
   archivePath: string;
@@ -176,6 +238,9 @@ export interface ExtractionResourceReport {
   detectedLanguage: string;
   isEngineResource: boolean;
   isModResource?: boolean;
+  localizationTarget?: string;
+  locresVersion?: number;
+  ownership?: LocalizationTargetOwnership;
   resourceType: ResourceType;
   extractionCategory?: ExtractionCategory;
   parserUsed:
@@ -1489,6 +1554,7 @@ export interface AutoExtractionSummary {
   advancedCandidatesCount: number;
   counts: ExtractionScanCounts;
   resources: ExtractionResourceReport[];
+  localizationTargets?: LocalizationTargetInventoryItem[];
   skippedTargets?: string[];
   resourceFingerprints?: ResourceFingerprint[];
   warnings: string[];
@@ -2126,7 +2192,7 @@ export interface ElectronQartuAPI {
   appVersion: string;
   selectGameDirectory: () => Promise<string | null>;
   selectFiles: (filters: { name: string; extensions: string[] }[]) => Promise<string[]>;
-  detectInstalledGames: () => Promise<Array<{ name: string; gameDir: string; platform: PlatformSource; steamAppId?: string }>>;
+  detectInstalledGames: (options?: { includeUncertain?: boolean }) => Promise<DetectedGameItem[]>;
   inspectGameFolder: (gameDir: string) => Promise<Partial<GameProject>>;
   scanGameDirectory: (projectId: string, gameDir: string, aesKey?: string) => Promise<{ assets: DiscoveredAsset[]; report: ExtractionReport }>;
   extractAssetsFromGame: (projectId: string, gameDir: string, relativePaths: string[]) => Promise<{
@@ -2405,6 +2471,15 @@ export interface ElectronQartuAPI {
   }) => Promise<ArtworkMetadata>;
   artworkUploadCustom: (projectId: string) => Promise<ArtworkMetadata | null>;
   artworkGetCached: (projectId: string) => Promise<ArtworkMetadata | null>;
+  artworkResolvePreview?: (params: {
+    key: string;
+    gameTitle: string;
+    platform?: PlatformSource;
+    steamAppId?: string;
+    epicAppName?: string;
+    epicCatalogItemId?: string;
+    gameDir?: string;
+  }) => Promise<ArtworkPreviewResult>;
   externalCredsGetStatus: () => Promise<ExternalMetadataProviderStatus>;
   externalCredsSaveTwitch: (clientId: string, clientSecret: string) => Promise<{
     ok: boolean;

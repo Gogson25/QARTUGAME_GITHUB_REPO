@@ -18,15 +18,23 @@ export interface CultureDetectionResult {
 export function detectLocalizationCulture(filePath: string): CultureDetectionResult {
   const clean = filePath.replace(/\\/g, '/');
   const lower = clean.toLowerCase();
-  const isEngineBuiltIn = lower.startsWith('engine/') || lower.includes('/engine/content/localization/');
+  const isEngineBuiltIn =
+    lower.startsWith('engine/') ||
+    lower.includes('/engine/content/localization/') ||
+    lower.includes('/engine/plugins/');
   const isModResource = lower.includes('~mods/') || lower.includes('/~mods');
 
   const segments = clean.split('/').filter(Boolean);
+  const baseName = segments[segments.length - 1] ?? clean;
+  const stem = baseName.replace(/\.(?:locres|locmeta|po|pot|manifest|csv|json|srt|vtt)$/i, '');
+
   const locIdx = segments.findIndex((s) => s.toLowerCase() === 'localization');
   if (locIdx >= 0) {
-    // Standard Unreal structure:
+    // Standard / Plugin structure:
     // Content/Localization/<Target>/<culture>/<File>.locres
-    // or Content/Localization/<culture>/<File>.locres
+    // Plugins/<Plugin>/Content/Localization/<Target>/<culture>/<File>.locres
+    // Content/Localization/<Target>/<Platform>/<culture>/<File>.locres
+    // or Flattened: Content/Localization/<culture>/<Target>.locres
     const afterLoc = segments.slice(locIdx + 1, -1); // exclude filename
     if (afterLoc.length >= 2) {
       const candidateCulture = afterLoc[afterLoc.length - 1];
@@ -38,24 +46,56 @@ export function detectLocalizationCulture(filePath: string): CultureDetectionRes
           localizationTarget: afterLoc[0],
         };
       }
+      const nestedCulture = afterLoc.find((s) => CULTURE_SEGMENT_RE.test(s));
+      if (nestedCulture) {
+        return {
+          culture: nestedCulture,
+          isEngineBuiltIn,
+          isModResource,
+          localizationTarget: afterLoc[0],
+        };
+      }
     }
-    if (afterLoc.length === 1 && CULTURE_SEGMENT_RE.test(afterLoc[0])) {
+    if (afterLoc.length === 1) {
+      if (CULTURE_SEGMENT_RE.test(afterLoc[0])) {
+        return {
+          culture: afterLoc[0],
+          isEngineBuiltIn,
+          isModResource,
+          localizationTarget: stem || undefined,
+        };
+      }
       return {
-        culture: afterLoc[0],
+        culture: 'unknown',
         isEngineBuiltIn,
         isModResource,
+        localizationTarget: afterLoc[0],
       };
     }
   }
 
-  // Fallback check on filename suffix like Game_en.po, Game_ka.locres
-  const baseName = segments[segments.length - 1] ?? clean;
-  const suffixMatch = baseName.match(/[_.-]([a-z]{2}(?:-[A-Z]{2})?)\.(?:locres|locmeta|po|pot|csv|json|srt|vtt)$/i);
-  if (suffixMatch) {
+  // UE L10N override layout: Content/L10N/<culture>/.../<File>.locres
+  const l10nIdx = segments.findIndex((s) => s.toLowerCase() === 'l10n');
+  if (l10nIdx >= 0 && l10nIdx + 1 < segments.length - 1) {
+    const candidateCulture = segments[l10nIdx + 1];
+    if (CULTURE_SEGMENT_RE.test(candidateCulture)) {
+      return {
+        culture: candidateCulture,
+        isEngineBuiltIn,
+        isModResource,
+        localizationTarget: stem || undefined,
+      };
+    }
+  }
+
+  // Fallback check on filename suffix like Game_en.po, Dialogue_ka.locres, UI-pt-BR.locres
+  const suffixMatch = baseName.match(/^(.+?)[_.-]([a-z]{2,3}(?:-[A-Z]{2,4})?)\.(?:locres|locmeta|po|pot|manifest|csv|json|srt|vtt)$/i);
+  if (suffixMatch && CULTURE_SEGMENT_RE.test(suffixMatch[2])) {
     return {
-      culture: suffixMatch[1],
+      culture: suffixMatch[2],
       isEngineBuiltIn,
       isModResource,
+      localizationTarget: suffixMatch[1] || undefined,
     };
   }
 
@@ -63,6 +103,7 @@ export function detectLocalizationCulture(filePath: string): CultureDetectionRes
     culture: 'unknown',
     isEngineBuiltIn,
     isModResource,
+    localizationTarget: /\.(?:locres|locmeta)$/i.test(baseName) ? stem || undefined : undefined,
   };
 }
 

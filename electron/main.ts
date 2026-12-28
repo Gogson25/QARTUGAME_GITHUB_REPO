@@ -57,6 +57,7 @@ import { executeDiagnosticRepairAction, runFullSystemDiagnostics } from './servi
 import { ExternalMetadataCredentialStore, GeminiCredentialStore } from './services/credentialStore.js';
 import {
   fetchAndCacheOfficialArtwork,
+  resolveGameArtworkPreview,
   searchArtworkCandidates,
   selectArtworkCandidate,
   testExternalArtworkProviders,
@@ -114,6 +115,7 @@ import { cancelOllamaInstall, installOllamaWindows, verifyOllamaModelResponse } 
 import {
   detectEpicInstallations,
   detectGameExecutables,
+  detectInstalledGames,
   detectSteamInstallations,
   getLauncherInstallShortcuts,
   inspectGameDirectory,
@@ -368,8 +370,11 @@ function registerIpcHandlers() {
     return result.filePaths;
   });
 
-  ipcMain.handle('game:detectInstalled', async () => {
-    return [...detectSteamInstallations(), ...detectEpicInstallations()];
+  ipcMain.handle('game:detectInstalled', async (_event, options: unknown) => {
+    const includeUncertain = Boolean(
+      options && typeof options === 'object' && (options as { includeUncertain?: boolean }).includeUncertain,
+    );
+    return detectInstalledGames({ includeUncertain });
   });
 
   ipcMain.handle('game:inspectFolder', async (_event, gameDir: unknown) => {
@@ -2006,6 +2011,35 @@ function registerIpcHandlers() {
   ipcMain.handle('artwork:getCached', async (_event, projectId: unknown) =>
     typeof projectId === 'string' ? db.getArtworkCache(projectId) : null,
   );
+  ipcMain.handle('artwork:resolvePreview', async (_event, params: unknown) => {
+    if (!params || typeof params !== 'object') {
+      return { key: '', source: 'placeholder', cached: false, error: 'Invalid preview request' };
+    }
+    const p = params as {
+      key: string;
+      gameTitle: string;
+      platform?: 'steam' | 'epic' | 'manual' | 'file';
+      steamAppId?: string;
+      epicAppName?: string;
+      epicCatalogItemId?: string;
+      gameDir?: string;
+    };
+    if (typeof p.gameTitle !== 'string' || !p.gameTitle.trim()) {
+      return { key: p.key || '', source: 'placeholder', cached: false, error: 'gameTitle required' };
+    }
+    const creds = externalCreds.getCredentials();
+    return resolveGameArtworkPreview({
+      key: typeof p.key === 'string' ? p.key : undefined,
+      gameTitle: p.gameTitle,
+      platform: p.platform,
+      steamAppId: typeof p.steamAppId === 'string' ? p.steamAppId : undefined,
+      epicAppName: typeof p.epicAppName === 'string' ? p.epicAppName : undefined,
+      epicCatalogItemId: typeof p.epicCatalogItemId === 'string' ? p.epicCatalogItemId : undefined,
+      gameDir: typeof p.gameDir === 'string' ? p.gameDir : undefined,
+      cacheRoot: artworkCacheRoot,
+      ...creds,
+    });
+  });
   ipcMain.handle('artwork:searchCandidates', async (_event, params: unknown) => {
     if (!params || typeof params !== 'object') return [];
     const p = params as { gameTitle: string; steamAppId?: string; gameDir?: string };

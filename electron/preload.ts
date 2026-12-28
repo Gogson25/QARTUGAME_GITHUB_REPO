@@ -22,7 +22,8 @@ const api: ElectronQartuAPI = {
   appVersion: (ipcRenderer.sendSync('app:getVersion') as string) || '1.0.1',
   selectGameDirectory: () => ipcRenderer.invoke('fs:selectGameDirectory') as Promise<string | null>,
   selectFiles: (filters) => ipcRenderer.invoke('fs:selectFiles', filters) as Promise<string[]>,
-  detectInstalledGames: () => ipcRenderer.invoke('game:detectInstalled') as ReturnType<ElectronQartuAPI['detectInstalledGames']>,
+  detectInstalledGames: (options) =>
+    ipcRenderer.invoke('game:detectInstalled', options) as ReturnType<ElectronQartuAPI['detectInstalledGames']>,
   inspectGameFolder: (gameDir) => ipcRenderer.invoke('game:inspectFolder', gameDir) as Promise<Partial<GameProject>>,
   scanGameDirectory: (projectId, gameDir, aesKey) =>
     ipcRenderer.invoke('game:scanDirectory', projectId, gameDir, aesKey) as ReturnType<ElectronQartuAPI['scanGameDirectory']>,
@@ -220,6 +221,8 @@ const api: ElectronQartuAPI = {
     ipcRenderer.invoke('artwork:uploadCustom', projectId) as ReturnType<ElectronQartuAPI['artworkUploadCustom']>,
   artworkGetCached: (projectId) =>
     ipcRenderer.invoke('artwork:getCached', projectId) as ReturnType<ElectronQartuAPI['artworkGetCached']>,
+  artworkResolvePreview: (params) =>
+    ipcRenderer.invoke('artwork:resolvePreview', params) as ReturnType<NonNullable<ElectronQartuAPI['artworkResolvePreview']>>,
   externalCredsGetStatus: () =>
     ipcRenderer.invoke('externalCreds:getStatus') as ReturnType<ElectronQartuAPI['externalCredsGetStatus']>,
   externalCredsSaveTwitch: (clientId, clientSecret) =>

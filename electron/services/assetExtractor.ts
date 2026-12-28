@@ -27,6 +27,7 @@ import {
 } from '../../src/shared/parsers/textFormats.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
+import { parseLocresTargetPath } from './locresTargetDiscovery.js';
 
 export function extractAssetsFromDisk(
   projectId: string,
@@ -57,8 +58,9 @@ export function extractAssetsFromDisk(
     const relPath = relativePaths[pathIdx];
     const cleanRel = relPath.replace(/\\/g, '/');
     const cultureInfo = detectLocalizationCulture(cleanRel);
+    const targetInfo = parseLocresTargetPath(cleanRel);
     const isMod = cultureInfo.isModResource || archiveLabel.toLowerCase().includes('~mods');
-    const isEngine = cultureInfo.isEngineBuiltIn;
+    const isEngine = cultureInfo.isEngineBuiltIn || targetInfo.ownership === 'engine';
 
     let absPath: string;
     try {
@@ -102,6 +104,7 @@ export function extractAssetsFromDisk(
     let excludedCount = 0;
     let fileSizeBytes = 0;
     let sha256: string | undefined;
+    let locresVersion: number | undefined;
     let parserUsed: ExtractionResourceReport['parserUsed'] = 'none';
     let resourceType: ResourceType = 'TEXT_RESOURCE';
 
@@ -144,10 +147,12 @@ export function extractAssetsFromDisk(
         resourceType = 'LOCALIZATION_RESOURCE';
         const buf = fs.readFileSync(absPath);
         const parsed = parseLocres(buf);
+        locresVersion = parsed.version;
         const pw = parsed.warnings.map((w) => `${fileName}: ${w}`);
         appendAll(warnings, pw);
         appendAll(fileWarnings, pw);
         const detectedSourceLang = cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'en';
+        const targetTag = targetInfo.targetName ? `target:${targetInfo.targetName}` : undefined;
         for (const item of parsed.entries) {
           pushValidated({
             id: `${projectId}_loc_${entries.length + fileEntries.length + 1}`,
@@ -166,7 +171,7 @@ export function extractAssetsFromDisk(
             translationSource: 'none',
             aiGenerated: false,
             bookmarked: false,
-            tags: [],
+            tags: targetTag ? [targetTag] : [],
             notes: '',
           });
         }
@@ -180,6 +185,8 @@ export function extractAssetsFromDisk(
           detectedLanguage: cultureInfo.culture,
           isEngineResource: isEngine,
           isModResource: isMod,
+          localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
+          ownership: targetInfo.ownership,
           resourceType,
           parserUsed,
           rawEntriesFound: 0,
@@ -471,6 +478,9 @@ export function extractAssetsFromDisk(
           detectedLanguage: cultureInfo.culture,
           isEngineResource: isEngine,
           isModResource: isMod,
+          localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
+          locresVersion,
+          ownership: targetInfo.ownership,
           resourceType,
           extractionCategory: category,
           parserUsed,
@@ -497,6 +507,9 @@ export function extractAssetsFromDisk(
         detectedLanguage: cultureInfo.culture,
         isEngineResource: isEngine,
         isModResource: isMod,
+        localizationTarget: cultureInfo.localizationTarget ?? targetInfo.targetName,
+        locresVersion,
+        ownership: targetInfo.ownership,
         resourceType,
         parserUsed,
         rawEntriesFound: rawCount,

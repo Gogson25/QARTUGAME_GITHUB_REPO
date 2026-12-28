@@ -248,12 +248,13 @@ export function ThemeStudioPanel({
   };
 
   const handleToggleFavorite = (id: string) => {
-    const nextFavs = toggleFavoritePreset(draft.favorites, id);
-    const updatedDraft = migrateThemeSettings({ ...draft, favorites: nextFavs });
+    const cleanId = id.trim();
+    if (!cleanId) return;
+    const nextFavs = toggleFavoritePreset(committedRef.current.favorites, cleanId);
     const updatedCommitted = migrateThemeSettings({ ...committedRef.current, favorites: nextFavs });
-    setDraft(updatedDraft);
     committedRef.current = updatedCommitted;
     propSignatureRef.current = serializeComparable(updatedCommitted);
+    setDraft((prev) => migrateThemeSettings({ ...prev, favorites: nextFavs }));
     onSaveTheme(updatedCommitted);
   };
 
@@ -406,6 +407,8 @@ export function ThemeStudioPanel({
     const merged = migrateThemeSettings({
       ...item.settings,
       savedThemes: draft.savedThemes,
+      favorites: committedRef.current.favorites,
+      recentPresetIds: committedRef.current.recentPresetIds,
     });
     commitTheme(merged, isKa ? `გამოყენებულია: ${item.name}` : `Applied: ${item.name}`);
   };
@@ -436,7 +439,18 @@ export function ThemeStudioPanel({
   };
 
   const handleDeleteSaved = (id: string) => {
-    persistSavedThemes(draft.savedThemes.filter((s) => s.id !== id));
+    const nextList = draft.savedThemes.filter((s) => s.id !== id);
+    const nextFavs = committedRef.current.favorites.filter((fid) => fid !== id);
+    const updated: NormalizedThemeSettings = { ...draft, savedThemes: nextList, favorites: nextFavs };
+    const committedUpdated: NormalizedThemeSettings = {
+      ...committedRef.current,
+      savedThemes: nextList,
+      favorites: nextFavs,
+    };
+    setDraft(updated);
+    committedRef.current = committedUpdated;
+    propSignatureRef.current = serializeComparable(committedUpdated);
+    onSaveTheme(committedUpdated);
   };
 
   const handleExportTheme = (name: string, settingsToExport: ThemeSettings) => {
@@ -508,6 +522,10 @@ export function ThemeStudioPanel({
   const favoritePresets = useMemo(
     () => THEME_PRESETS.filter((p) => isPresetFavorited(draft.favorites, p.id)),
     [draft.favorites],
+  );
+  const favoriteCustomThemes = useMemo(
+    () => draft.savedThemes.filter((s) => isPresetFavorited(draft.favorites, s.id)),
+    [draft.savedThemes, draft.favorites],
   );
 
   const presetMatchesQuery = (p: ThemePalette, q: string) => {
@@ -602,7 +620,7 @@ export function ThemeStudioPanel({
     { id: 'signature', label: isKa ? 'საფირმო' : 'Signature', count: THEME_PRESETS.filter((p) => p.category === 'signature').length },
     { id: 'atmospheric', label: isKa ? 'ატმოსფერ.' : 'Atmospheric', count: THEME_PRESETS.filter((p) => p.category === 'atmospheric').length },
     { id: 'classic', label: isKa ? 'კლასიკური' : 'Classic', count: THEME_PRESETS.filter((p) => p.category === 'classic').length },
-    { id: 'favorites', label: isKa ? 'რჩეული' : 'Favorites', count: favoritePresets.length },
+    { id: 'favorites', label: isKa ? 'რჩეული' : 'Favorites', count: favoritePresets.length + favoriteCustomThemes.length },
   ];
 
   const colorGroups: Array<{
@@ -818,15 +836,19 @@ export function ThemeStudioPanel({
               )}
 
               {/* Grouped Preset Cards */}
-              {visiblePresetGroups.length === 0 || visiblePresetGroups.every((g) => g.items.length === 0) ? (
+              {presetCategory === 'favorites' &&
+              favoritePresets.filter((p) => presetMatchesQuery(p, normalizedQuery)).length === 0 &&
+              favoriteCustomThemes.filter((s) => !normalizedQuery || s.name.toLowerCase().includes(normalizedQuery)).length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--qg-border-strong)] bg-[var(--qg-surface)]/50 px-6 py-10 text-center text-xs text-[var(--qg-text-muted)]">
-                  {presetCategory === 'favorites'
-                    ? isKa
-                      ? 'რჩეული თემები ჯერ არ გაქვს. დააჭირე გულის აიქონს ნებისმიერ თემაზე.'
-                      : 'No favorites yet. Click the heart icon on any theme preset to pin it here.'
-                    : isKa
-                      ? 'ამ ძიებით თემა ვერ მოიძებნა.'
-                      : 'No theme presets match your search.'}
+                  {isKa
+                    ? 'რჩეული თემები ჯერ არ გაქვს. დააჭირე გულის აიქონს ნებისმიერ თემაზე.'
+                    : 'No favorites yet. Click the heart icon on any theme preset or custom theme to pin it here.'}
+                </div>
+              ) : visiblePresetGroups.length === 0 || (presetCategory !== 'favorites' && visiblePresetGroups.every((g) => g.items.length === 0)) ? (
+                <div className="rounded-xl border border-dashed border-[var(--qg-border-strong)] bg-[var(--qg-surface)]/50 px-6 py-10 text-center text-xs text-[var(--qg-text-muted)]">
+                  {isKa
+                    ? 'ამ ძიებით თემა ვერ მოიძებნა.'
+                    : 'No theme presets match your search.'}
                 </div>
               ) : (
                 <div className="space-y-5">
@@ -877,7 +899,7 @@ export function ThemeStudioPanel({
                                     animated={hoveredPresetId === preset.id || draft.presetId === preset.id}
                                   />
                                   <span
-                                    className="pointer-events-none absolute right-2 top-2 rounded px-1.5 py-0.5 font-mono text-[8.5px] font-semibold backdrop-blur-[2px]"
+                                    className="pointer-events-none absolute bottom-2 left-2 rounded px-1.5 py-0.5 font-mono text-[8.5px] font-semibold backdrop-blur-[2px]"
                                     style={{
                                       backgroundColor: 'rgba(0,0,0,0.58)',
                                       color: preset.palette.accentSoft,
@@ -917,18 +939,27 @@ export function ThemeStudioPanel({
                               <button
                                 type="button"
                                 onClick={(e) => {
+                                  e.preventDefault();
                                   e.stopPropagation();
                                   handleToggleFavorite(preset.id);
                                 }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleToggleFavorite(preset.id);
+                                  }
+                                }}
+                                aria-pressed={fav}
                                 aria-label={fav ? (isKa ? 'რჩეულიდან ამოშლა' : 'Remove favorite') : (isKa ? 'რჩეულებში დამატება' : 'Add to favorites')}
                                 title={fav ? (isKa ? 'რჩეულიდან ამოშლა' : 'Remove from favorites') : (isKa ? 'რჩეულებში დამატება' : 'Pin to favorites')}
-                                className={`absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border backdrop-blur-sm transition-colors ${
+                                className={`absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-md border backdrop-blur-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qg-accent)] ${
                                   fav
-                                    ? 'border-rose-400/50 bg-rose-500/25 text-rose-300'
-                                    : 'border-white/12 bg-black/40 text-white/65 hover:border-white/30 hover:text-white'
+                                    ? 'border-rose-400/70 bg-rose-500/30 text-rose-200 shadow-sm'
+                                    : 'border-white/20 bg-black/55 text-white/80 hover:border-white/45 hover:bg-black/75 hover:text-white'
                                 }`}
                               >
-                                <Heart className={`h-3 w-3 ${fav ? 'fill-current' : ''}`} />
+                                <Heart className={`h-3.5 w-3.5 ${fav ? 'fill-current' : ''}`} />
                               </button>
                             </div>
                           );
@@ -936,6 +967,72 @@ export function ThemeStudioPanel({
                       </div>
                     </div>
                   ))}
+
+                  {/* Favorited Custom Saved Themes */}
+                  {presetCategory === 'favorites' &&
+                    favoriteCustomThemes.filter((s) => !normalizedQuery || s.name.toLowerCase().includes(normalizedQuery)).length > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                          <span className="font-semibold text-[var(--qg-text)]">
+                            {isKa ? 'რჩეული მორგებული თემები' : 'Favorite Custom Themes'}
+                          </span>
+                          <span className="text-[11px] text-[var(--qg-text-muted)] tabular-nums">
+                            {favoriteCustomThemes.filter((s) => !normalizedQuery || s.name.toLowerCase().includes(normalizedQuery)).length}
+                          </span>
+                        </div>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {favoriteCustomThemes
+                            .filter((s) => !normalizedQuery || s.name.toLowerCase().includes(normalizedQuery))
+                            .map((item) => {
+                              const tok = resolveFullThemeTokens(item.settings);
+                              return (
+                                <div
+                                  key={`fav-custom-${item.id}`}
+                                  className="flex items-center justify-between gap-3 rounded-xl border border-[var(--qg-border)] bg-[var(--qg-surface)] px-3 py-2.5"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplySaved(item)}
+                                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                                  >
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                      {[tok.palette.canvas, tok.palette.accent, tok.palette.ai].map((c, idx) => (
+                                        <span
+                                          key={`${item.id}-sw-${idx}`}
+                                          className="h-4 w-4 rounded border border-white/15"
+                                          style={{ backgroundColor: c }}
+                                        />
+                                      ))}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="truncate text-xs font-semibold text-[var(--qg-text)]">
+                                        {item.name}
+                                      </div>
+                                      <div className="truncate text-[10px] text-[var(--qg-text-muted)]">
+                                        {tok.palette.accent}
+                                      </div>
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      handleToggleFavorite(item.id);
+                                    }}
+                                    aria-pressed={true}
+                                    aria-label={isKa ? 'რჩეულიდან ამოშლა' : 'Remove favorite'}
+                                    title={isKa ? 'რჩეულიდან ამოშლა' : 'Remove from favorites'}
+                                    className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/15"
+                                  >
+                                    <Heart className="h-3.5 w-3.5 fill-current" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
                 </div>
               )}
             </div>
@@ -1566,6 +1663,32 @@ export function ThemeStudioPanel({
                           <Button variant="subtle" size="xs" onClick={() => handleApplySaved(item)}>
                             {isKa ? 'ჩართვა' : 'Apply'}
                           </Button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleToggleFavorite(item.id);
+                            }}
+                            aria-pressed={isPresetFavorited(draft.favorites, item.id)}
+                            aria-label={
+                              isPresetFavorited(draft.favorites, item.id)
+                                ? isKa ? 'რჩეულიდან ამოშლა' : 'Remove favorite'
+                                : isKa ? 'რჩეულებში დამატება' : 'Add to favorites'
+                            }
+                            title={
+                              isPresetFavorited(draft.favorites, item.id)
+                                ? isKa ? 'რჩეულიდან ამოშლა' : 'Remove from favorites'
+                                : isKa ? 'რჩეულებში დამატება' : 'Pin to favorites'
+                            }
+                            className={`rounded-md p-1.5 transition-colors ${
+                              isPresetFavorited(draft.favorites, item.id)
+                                ? 'text-rose-400 hover:bg-rose-500/15'
+                                : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-hover)] hover:text-[var(--qg-text)]'
+                            }`}
+                          >
+                            <Heart className={`h-3.5 w-3.5 ${isPresetFavorited(draft.favorites, item.id) ? 'fill-current' : ''}`} />
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

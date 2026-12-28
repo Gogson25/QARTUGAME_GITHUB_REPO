@@ -12,9 +12,11 @@ import {
 } from 'lucide-react';
 import type {
   ArchiveInspectionStatus,
+  ArtworkSource,
   AssetCategory,
   AudioAsset,
   AutoExtractionSummary,
+  DetectedGameItem,
   DiscoveredAsset,
   ExtractionReport,
   GameEngineType,
@@ -71,6 +73,30 @@ function joinFsPath(baseDir: string, relPath: string): string {
   const cleanRel = relPath.replace(/^[\\/]+/, '').replace(/[\\/]+/g, sep);
   return `${cleanBase}${sep}${cleanRel}`;
 }
+
+function getGameArtworkKey(game: {
+  platform?: PlatformSource;
+  steamAppId?: string;
+  epicCatalogItemId?: string;
+  epicAppName?: string;
+  gameDir?: string;
+  name?: string;
+}): string {
+  const cleanSteam = game.steamAppId?.trim();
+  if (cleanSteam && /^\d+$/.test(cleanSteam)) return `steam_${cleanSteam}`;
+  const cleanEpic = game.epicCatalogItemId?.trim() || game.epicAppName?.trim();
+  if (cleanEpic) return `epic_${cleanEpic.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
+  if (game.gameDir?.trim()) return `dir_${game.gameDir.trim().toLowerCase()}`;
+  return `title_${(game.name ?? 'game').trim().toLowerCase()}`;
+}
+
+type ArtworkPreviewEntry = {
+  status: 'loading' | 'loaded' | 'error';
+  dataUrl?: string;
+  imageUrl?: string;
+  source?: ArtworkSource;
+  steamAppId?: string;
+};
 
 const ARCHIVE_STATUS_LABELS: Record<ArchiveInspectionStatus, { ka: string; en: string; cls: string }> = {
   ready_to_inspect: { ka: 'მზადაა შესამოწმებლად', en: 'Ready to inspect', cls: 'text-sky-300 border-sky-500/30 bg-sky-500/10' },
@@ -135,17 +161,21 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
   const [showAdvancedAssets, setShowAdvancedAssets] = useState(false);
   const [report, setReport] = useState<ExtractionReport | null>(null);
   const [totalBytes, setTotalBytes] = useState(0);
-  const [launcherShortcuts, setLauncherShortcuts] = useState<
-    Array<{ name: string; gameDir: string; platform: PlatformSource; steamAppId?: string }>
-  >([]);
+  const [launcherShortcuts, setLauncherShortcuts] = useState<DetectedGameItem[]>([]);
   const [launcherFilter, setLauncherFilter] = useState<'all' | 'steam' | 'epic'>('all');
+  const [includeUncertainGames, setIncludeUncertainGames] = useState(false);
   const [shortcutsLoading, setShortcutsLoading] = useState(false);
   const [shortcutsSearched, setShortcutsSearched] = useState(false);
   const [shortcutsPanelOpen, setShortcutsPanelOpen] = useState(false);
+  const [selectedPlatform, setSelectedPlatform] = useState<PlatformSource>('manual');
+  const [epicAppName, setEpicAppName] = useState<string | undefined>(undefined);
+  const [epicCatalogItemId, setEpicCatalogItemId] = useState<string | undefined>(undefined);
+  const [artworkByKey, setArtworkByKey] = useState<Record<string, ArtworkPreviewEntry>>({});
 
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cancelledScanRef = useRef(false);
+  const artworkRequestedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!open) {
@@ -183,10 +213,100 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       setReport(null);
       setTotalBytes(0);
       setLauncherShortcuts([]);
+      setIncludeUncertainGames(false);
       setShortcutsSearched(false);
       setShortcutsPanelOpen(false);
+      setSelectedPlatform('manual');
+      setEpicAppName(undefined);
+      setEpicCatalogItemId(undefined);
+      setArtworkByKey({});
+      artworkRequestedRef.current.clear();
     }
   }, [open]);
+
+  const requestArtworkPreview = async (
+    game: {
+      name: string;
+      gameDir?: string;
+      platform?: PlatformSource;
+      steamAppId?: string;
+      epicAppName?: string;
+      epicCatalogItemId?: string;
+    },
+    forceRetry = false,
+  ) => {
+    const cleanTitle = game.name.trim();
+    if (!cleanTitle) return;
+    const key = getGameArtworkKey(game);
+    if (!forceRetry && artworkRequestedRef.current.has(key)) return;
+    artworkRequestedRef.current.add(key);
+
+    setArtworkByKey((prev) => ({
+      ...prev,
+      [key]: prev[key]?.dataUrl ? prev[key] : { status: 'loading' },
+    }));
+
+    if (isDesktop && window.qartuAPI?.artworkResolvePreview) {
+      try {
+        const res = await window.qartuAPI.artworkResolvePreview({
+          key,
+          gameTitle: cleanTitle,
+          platform: game.platform,
+          steamAppId: game.steamAppId,
+          epicAppName: game.epicAppName,
+          epicCatalogItemId: game.epicCatalogItemId,
+          gameDir: game.gameDir,
+        });
+        if (res?.dataUrl || res?.imageUrl) {
+          setArtworkByKey((prev) => ({
+            ...prev,
+            [key]: {
+              status: 'loaded',
+              dataUrl: res.dataUrl,
+              imageUrl: res.imageUrl,
+              source: res.source,
+              steamAppId: res.steamAppId ?? game.steamAppId,
+            },
+          }));
+          if (res.steamAppId && !steamAppId && key === getGameArtworkKey({ platform: selectedPlatform, steamAppId, epicCatalogItemId, epicAppName, gameDir, name: gameName })) {
+            setSteamAppId(res.steamAppId);
+          }
+          return;
+        }
+      } catch {
+        // Fall through to Steam CDN direct hint or error state
+      }
+    }
+
+    if (game.steamAppId && /^\d+$/.test(game.steamAppId.trim())) {
+      const appId = game.steamAppId.trim();
+      setArtworkByKey((prev) => ({
+        ...prev,
+        [key]: {
+          status: 'loaded',
+          imageUrl: `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900_2x.jpg`,
+          source: 'steam',
+          steamAppId: appId,
+        },
+      }));
+      return;
+    }
+
+    setArtworkByKey((prev) => ({ ...prev, [key]: { status: 'error' } }));
+  };
+
+  const activeArtworkKey = getGameArtworkKey({
+    platform: selectedPlatform,
+    steamAppId,
+    epicCatalogItemId,
+    epicAppName,
+    gameDir,
+    name: gameName,
+  });
+  const activeArtwork = artworkByKey[activeArtworkKey];
+  const activeCoverUrl = activeArtwork?.dataUrl || activeArtwork?.imageUrl;
+  const activeCoverSource = activeArtwork?.source;
+  const activeCoverLoading = activeArtwork?.status === 'loading';
 
   const isKa = lang === 'ka';
 
@@ -265,8 +385,13 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       const selected = await window.qartuAPI.selectGameDirectory();
       if (!selected) return;
       setImportMode('folder');
+      setSelectedPlatform('manual');
+      setSteamAppId(undefined);
+      setEpicAppName(undefined);
+      setEpicCatalogItemId(undefined);
       setGameDir(selected);
       const inspected = await window.qartuAPI.inspectGameFolder(selected);
+      const resolvedName = inspected.name || selected.split(/[\\/]/).pop() || '';
       if (inspected.name) setGameName(inspected.name);
       if (inspected.executable) setExecutable(inspected.executable);
       if (inspected.engine) setEngine(inspected.engine);
@@ -281,21 +406,32 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
         setAntiCheatName(undefined);
       }
       setScanDone(false);
+      if (resolvedName) {
+        void requestArtworkPreview({
+          name: resolvedName,
+          gameDir: selected,
+          platform: 'manual',
+        });
+      }
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Folder inspection failed');
     }
   };
 
-  const handleLoadLauncherShortcuts = async (platform: 'steam' | 'epic') => {
+  const handleLoadLauncherShortcuts = async (platform: 'steam' | 'epic', includeUncertain = includeUncertainGames) => {
     if (!isDesktop || !window.qartuAPI) return;
     setLauncherFilter(platform);
     setShortcutsPanelOpen(true);
     setShortcutsLoading(true);
     setScanError(null);
     try {
-      const list = await window.qartuAPI.detectInstalledGames();
+      const list = await window.qartuAPI.detectInstalledGames({ includeUncertain });
       setLauncherShortcuts(list);
       setShortcutsSearched(true);
+      // Resolve official artwork asynchronously without blocking game listing
+      for (const game of list) {
+        void requestArtworkPreview(game);
+      }
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Failed to detect installed games.');
     } finally {
@@ -303,24 +439,25 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
     }
   };
 
-  const handleSelectLauncherGame = async (game: {
-    name: string;
-    gameDir: string;
-    platform: PlatformSource;
-    steamAppId?: string;
-  }) => {
+  const handleSelectLauncherGame = async (game: DetectedGameItem) => {
     setScanError(null);
     setImportMode('folder');
+    setSelectedPlatform(game.platform);
     setGameDir(game.gameDir);
     setGameName(game.name);
-    if (game.steamAppId) setSteamAppId(game.steamAppId);
+    setSteamAppId(game.steamAppId);
+    setEpicAppName(game.epicAppName);
+    setEpicCatalogItemId(game.epicCatalogItemId);
+    if (game.engine && game.engine !== 'Unknown') setEngine(game.engine);
+    if (game.engineVersion) setEngineVersion(game.engineVersion);
     setScanDone(false);
+    void requestArtworkPreview(game);
     if (isDesktop && window.qartuAPI) {
       try {
         const inspected = await window.qartuAPI.inspectGameFolder(game.gameDir);
-        if (inspected.name) setGameName(inspected.name);
+        if (inspected.name && !game.name) setGameName(inspected.name);
         if (inspected.executable) setExecutable(inspected.executable);
-        if (inspected.engine) setEngine(inspected.engine);
+        if (inspected.engine && inspected.engine !== 'Unknown') setEngine(inspected.engine);
         if (inspected.engineVersion) setEngineVersion(inspected.engineVersion);
         if (inspected.archiveFormats) setArchiveFormats(inspected.archiveFormats);
         setDetectedPatchInstallPath(inspected.patchInstallPath?.trim() || '');
@@ -379,7 +516,23 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
           setAutoSummary(autoRes.summary);
           if (autoRes.projectPatch.engine) setEngine(autoRes.projectPatch.engine);
           if (autoRes.projectPatch.engineVersion) setEngineVersion(autoRes.projectPatch.engineVersion);
-          if (autoRes.projectPatch.steamAppId) setSteamAppId(autoRes.projectPatch.steamAppId);
+          if (autoRes.projectPatch.steamAppId) {
+            setSteamAppId(autoRes.projectPatch.steamAppId);
+            void requestArtworkPreview({
+              name: autoRes.summary.gameName || gameName,
+              gameDir,
+              platform: 'steam',
+              steamAppId: autoRes.projectPatch.steamAppId,
+            });
+          } else if (!activeCoverUrl && (autoRes.summary.gameName || gameName)) {
+            void requestArtworkPreview({
+              name: autoRes.summary.gameName || gameName,
+              gameDir,
+              platform: selectedPlatform,
+              epicAppName,
+              epicCatalogItemId,
+            });
+          }
           if (autoRes.summary.detectedCultures.length > 0 && !autoRes.summary.detectedCultures.includes(sourceLang)) {
             setSourceLang(autoRes.summary.detectedCultures[0]);
           }
@@ -542,8 +695,9 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       engine,
       engineVersion: engineVersion || (engine === 'UE5' ? '5.x' : engine === 'UE4' ? '4.x' : 'Generic'),
       gameDir: gameDir || 'Imported files',
-      platform: steamAppId ? 'steam' : importMode === 'files' ? 'file' : 'manual',
-      steamAppId,
+      platform: steamAppId ? 'steam' : selectedPlatform !== 'manual' ? selectedPlatform : importMode === 'files' ? 'file' : 'manual',
+      steamAppId: steamAppId || activeArtwork?.steamAppId,
+      coverUrl: activeCoverUrl,
       installSizeBytes: totalBytes,
       sourceLanguage: sourceLang,
       targetLanguage: targetLang,
@@ -801,7 +955,20 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                           : 'Detected Epic Games'}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <label className="mr-1 inline-flex cursor-pointer items-center gap-1 text-[10.5px] text-[var(--qg-text-muted)]">
+                      <input
+                        type="checkbox"
+                        checked={includeUncertainGames}
+                        onChange={(e) => {
+                          const nextVal = e.target.checked;
+                          setIncludeUncertainGames(nextVal);
+                          void handleLoadLauncherShortcuts(launcherFilter === 'epic' ? 'epic' : 'steam', nextVal);
+                        }}
+                        className="h-3 w-3 rounded accent-[var(--qg-accent)]"
+                      />
+                      <span>{isKa ? 'სავარაუდო UE' : 'Uncertain'}</span>
+                    </label>
                     {(['all', 'steam', 'epic'] as const).map((plat) => (
                       <button
                         key={plat}
@@ -821,7 +988,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                 {shortcutsLoading ? (
                   <div className="flex items-center gap-2 py-4 text-xs text-[var(--qg-text-muted)]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>{isKa ? 'ბიბლიოთეკების სკანირება…' : 'Scanning installed libraries…'}</span>
+                    <span>{isKa ? 'დამოწმებული UE4/UE5 თამაშების ძებნა…' : 'Scanning verified UE4/UE5 installations…'}</span>
                   </div>
                 ) : (() => {
                   const filtered = launcherShortcuts.filter((g) =>
@@ -831,36 +998,64 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     return (
                       <p className="py-2 text-xs text-[var(--qg-text-muted)]">
                         {isKa
-                          ? 'ამ ლაუნჩერში დაყენებული თამაშები ვერ მოიძებნა. გამოიყენეთ „საქაღალდის არჩევა“.'
-                          : 'No installed games detected for this launcher. Use Select Folder to browse manually.'}
+                          ? 'ამ ლაუნჩერში დამოწმებული UE4/UE5 თამაშები ვერ მოიძებნა. გამოიყენეთ „საქაღალდის არჩევა“ ან ჩართეთ „სავარაუდო UE“.'
+                          : 'No verified UE4/UE5 games detected for this launcher. Use Select Folder or toggle Uncertain.'}
                       </p>
                     );
                   }
                   return (
-                    <div className="max-h-52 divide-y divide-[var(--qg-border)] overflow-y-auto rounded-lg border border-[var(--qg-border)]">
-                      {filtered.map((game) => (
-                        <button
-                          key={`${game.platform}:${game.gameDir}`}
-                          type="button"
-                          onClick={() => void handleSelectLauncherGame(game)}
-                          className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--qg-surface)]"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate font-medium text-[var(--qg-text)]">{game.name}</span>
-                              <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 text-[9.5px] uppercase text-[var(--qg-text-muted)]">
-                                {game.platform}
-                              </span>
+                    <div className="max-h-60 divide-y divide-[var(--qg-border)] overflow-y-auto rounded-lg border border-[var(--qg-border)]">
+                      {filtered.map((game) => {
+                        const artKey = getGameArtworkKey(game);
+                        const art = artworkByKey[artKey];
+                        const isSelected = gameDir === game.gameDir;
+                        return (
+                          <button
+                            key={`${game.platform}:${game.gameDir}`}
+                            type="button"
+                            onClick={() => void handleSelectLauncherGame(game)}
+                            className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors ${
+                              isSelected ? 'bg-[var(--qg-accent)]/12' : 'hover:bg-[var(--qg-surface)]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <CoverImage
+                                src={art?.dataUrl || art?.imageUrl}
+                                alt={game.name}
+                                title={game.name}
+                                source={art?.source}
+                                loading={art?.status === 'loading'}
+                                compact
+                                className="h-12 w-9 shrink-0 rounded-md border border-[var(--qg-border)]"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate font-medium text-[var(--qg-text)]">{game.name}</span>
+                                  <span className="rounded border border-[var(--qg-border)] bg-[var(--qg-surface)] px-1.5 py-0.5 text-[9.5px] uppercase text-[var(--qg-text-muted)]">
+                                    {game.platform}
+                                  </span>
+                                  {game.engine && game.engine !== 'Unknown' && (
+                                    <span className="rounded border border-[var(--qg-accent)]/30 bg-[var(--qg-accent)]/10 px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--qg-accent-soft)]">
+                                      {game.engine}
+                                    </span>
+                                  )}
+                                  {game.compatibilityState === 'possible_unreal' && (
+                                    <span className="rounded border border-[var(--qg-warning)]/30 bg-[var(--qg-warning)]/10 px-1.5 py-0.5 text-[9.5px] text-[var(--qg-warning)]">
+                                      {isKa ? 'გადაამოწმე' : 'Verify'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="truncate font-mono text-[10.5px] text-[var(--qg-text-muted)]">
+                                  {game.gameDir}
+                                </div>
+                              </div>
                             </div>
-                            <div className="truncate font-mono text-[10.5px] text-[var(--qg-text-muted)]">
-                              {game.gameDir}
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-[10.5px] font-medium text-[var(--qg-accent-soft)]">
-                            {isKa ? 'არჩევა' : 'Select'}
-                          </span>
-                        </button>
-                      ))}
+                            <span className="shrink-0 text-[10.5px] font-medium text-[var(--qg-accent-soft)]">
+                              {isSelected ? (isKa ? 'არჩეულია' : 'Selected') : (isKa ? 'არჩევა' : 'Select')}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   );
                 })()}
@@ -1008,24 +1203,40 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
         {/* STEP 2: Scan */}
         {step === 2 && (
           <Panel className="bg-[var(--qg-canvas)] p-5 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1 space-y-1">
-                <h3 className="text-sm font-semibold text-[var(--qg-text)]">
-                  {scanning
-                    ? isKa
-                      ? 'მიმდინარეობს სკანირება და ამოღება…'
-                      : 'Scanning & Extracting Localization Resources…'
-                    : scanDone
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                <CoverImage
+                  src={activeCoverUrl}
+                  alt={gameName || 'Selected game'}
+                  title={gameName || 'Game Project'}
+                  source={activeCoverSource}
+                  loading={activeCoverLoading}
+                  compact
+                  className="h-20 w-14 shrink-0 rounded-lg border border-[var(--qg-border)]"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  {gameName && (
+                    <div className="truncate text-[11px] font-medium text-[var(--qg-accent-soft)]">
+                      {gameName}
+                    </div>
+                  )}
+                  <h3 className="text-sm font-semibold text-[var(--qg-text)]">
+                    {scanning
                       ? isKa
-                        ? 'სკანირება წარმატებით დასრულდა'
-                        : 'Scan & Extraction Complete'
-                      : isKa
-                        ? 'მზადაა სკანირებისთვის'
-                        : 'Ready to Scan'}
-                </h3>
-                <p className="truncate font-mono text-[11px] text-[var(--qg-text-muted)]">
-                  {currentFile || (isKa ? 'დააჭირე დაწყებას ფაილების გასაანალიზებლად.' : 'Start scan to inspect files.')}
-                </p>
+                        ? 'მიმდინარეობს სკანირება და ამოღება…'
+                        : 'Scanning & Extracting Localization Resources…'
+                      : scanDone
+                        ? isKa
+                          ? 'სკანირება წარმატებით დასრულდა'
+                          : 'Scan & Extraction Complete'
+                        : isKa
+                          ? 'მზადაა სკანირებისთვის'
+                          : 'Ready to Scan'}
+                  </h3>
+                  <p className="truncate font-mono text-[11px] text-[var(--qg-text-muted)]">
+                    {currentFile || (isKa ? 'დააჭირე დაწყებას ფაილების გასაანალიზებლად.' : 'Start scan to inspect files.')}
+                  </p>
+                </div>
               </div>
               {!scanning && (
                 <Button
@@ -1374,8 +1585,27 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
         {step === 5 && (
           <div className="flex flex-col gap-5 sm:flex-row">
             <CoverImage
+              src={activeCoverUrl}
               alt={gameName}
               title={gameName || 'Game Project'}
+              source={activeCoverSource}
+              showBadge={Boolean(activeCoverUrl)}
+              loading={activeCoverLoading}
+              onRetry={() => {
+                if (gameName.trim()) {
+                  void requestArtworkPreview(
+                    {
+                      name: gameName,
+                      gameDir,
+                      platform: selectedPlatform,
+                      steamAppId,
+                      epicAppName,
+                      epicCatalogItemId,
+                    },
+                    true,
+                  );
+                }
+              }}
               className="h-52 w-40 shrink-0 rounded-xl border border-[var(--qg-border)]"
             />
             <div className="flex-1 space-y-4">

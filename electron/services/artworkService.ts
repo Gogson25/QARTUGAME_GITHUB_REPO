@@ -1,6 +1,12 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { ArtworkCandidate, ArtworkMetadata } from '../../src/shared/types.js';
+import type {
+  ArtworkCandidate,
+  ArtworkMetadata,
+  ArtworkPreviewResult,
+  PlatformSource,
+} from '../../src/shared/types.js';
 import type { QartuDatabase } from './database.js';
 import { getAppLogger } from './loggerService.js';
 
@@ -666,3 +672,201 @@ export async function testExternalArtworkProviders(params: {
 
   return { steamOk, igdbOk, rawgOk, details };
 }
+
+/**
+ * Generates a stable, collision-resistant cache identity for a game across
+ * discovery, selection, scanning, confirmation, and project creation.
+ * Prefers store identifiers (Steam AppID, Epic CatalogItemId/AppName) over display names.
+ */
+export function buildArtworkIdentityKey(params: {
+  platform?: PlatformSource;
+  steamAppId?: string;
+  epicCatalogItemId?: string;
+  epicAppName?: string;
+  gameDir?: string;
+  gameTitle: string;
+}): string {
+  const cleanSteam = params.steamAppId?.trim();
+  if (cleanSteam && /^\d+$/.test(cleanSteam)) {
+    return `steam_${cleanSteam}`;
+  }
+  const cleanEpic = params.epicCatalogItemId?.trim() || params.epicAppName?.trim();
+  if (cleanEpic) {
+    const safeEpic = cleanEpic.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    return `epic_${safeEpic}`;
+  }
+  if (params.gameDir && params.gameDir.trim()) {
+    const hash = crypto.createHash('sha1').update(params.gameDir.trim().toLowerCase()).digest('hex').slice(0, 16);
+    return `dir_${hash}`;
+  }
+  const norm = normalizeGameTitleForSearch(params.gameTitle).toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32);
+  const hash = crypto.createHash('sha1').update(params.gameTitle.trim().toLowerCase()).digest('hex').slice(0, 8);
+  return `title_${norm || 'game'}_${hash}`;
+}
+
+const previewMemoryCache = new Map<string, ArtworkPreviewResult>();
+const inFlightPreviews = new Map<string, Promise<ArtworkPreviewResult>>();
+
+export function clearArtworkPreviewCache(): void {
+  previewMemoryCache.clear();
+  inFlightPreviews.clear();
+}
+
+function readDiskCachedPreview(cacheRoot: string, identityKey: string): ArtworkPreviewResult | null {
+  const previewDir = path.join(cacheRoot, 'previews');
+  if (!fs.existsSync(previewDir)) return null;
+  const safeKey = sanitizeProjectFileId(identityKey);
+  const metaPath = path.join(previewDir, `${safeKey}.json`);
+  for (const ext of ['.jpg', '.png', '.webp']) {
+    const imgPath = path.join(previewDir, `${safeKey}${ext}`);
+    if (!fs.existsSync(imgPath)) continue;
+    try {
+      const buf = fs.readFileSync(imgPath);
+      if (buf.byteLength < 1024) continue;
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      let storedMeta: { source?: ArtworkPreviewResult['source']; steamAppId?: string; externalId?: string; titleMatched?: string; imageUrl?: string } = {};
+      if (fs.existsSync(metaPath)) {
+        storedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as typeof storedMeta;
+      }
+      return {
+        key: identityKey,
+        dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+        imageUrl: storedMeta.imageUrl,
+        source: storedMeta.source ?? 'steam',
+        steamAppId: storedMeta.steamAppId,
+        externalId: storedMeta.externalId,
+        titleMatched: storedMeta.titleMatched,
+        cached: true,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function writeDiskCachedPreview(
+  cacheRoot: string,
+  identityKey: string,
+  meta: ArtworkMetadata,
+): void {
+  if (!meta.dataUrl) return;
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(meta.dataUrl);
+  if (!match) return;
+  const previewDir = path.join(cacheRoot, 'previews');
+  fs.mkdirSync(previewDir, { recursive: true });
+  const safeKey = sanitizeProjectFileId(identityKey);
+  const ext = match[1].includes('png') ? '.png' : match[1].includes('webp') ? '.webp' : '.jpg';
+  fs.writeFileSync(path.join(previewDir, `${safeKey}${ext}`), Buffer.from(match[2], 'base64'));
+  fs.writeFileSync(
+    path.join(previewDir, `${safeKey}.json`),
+    JSON.stringify({
+      source: meta.source,
+      steamAppId: meta.steamAppId,
+      titleMatched: meta.titleMatched,
+      imageUrl: meta.remoteUrl,
+      updatedAt: meta.updatedAt,
+    }),
+    'utf-8',
+  );
+}
+
+/**
+ * Resolves and caches official cover artwork for any game during discovery, selection,
+ * scanning, and confirmation — deduplicating concurrent requests and keying by stable ID.
+ */
+export async function resolveGameArtworkPreview(params: {
+  key?: string;
+  gameTitle: string;
+  platform?: PlatformSource;
+  steamAppId?: string;
+  epicAppName?: string;
+  epicCatalogItemId?: string;
+  gameDir?: string;
+  cacheRoot: string;
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  rawgApiKey?: string;
+}): Promise<ArtworkPreviewResult> {
+  const identityKey = params.key?.trim() || buildArtworkIdentityKey(params);
+  const memHit = previewMemoryCache.get(identityKey);
+  if (memHit && memHit.dataUrl) {
+    return { ...memHit, cached: true };
+  }
+
+  const diskHit = readDiskCachedPreview(params.cacheRoot, identityKey);
+  if (diskHit) {
+    previewMemoryCache.set(identityKey, diskHit);
+    return diskHit;
+  }
+
+  const existingPromise = inFlightPreviews.get(identityKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async (): Promise<ArtworkPreviewResult> => {
+    const logger = getAppLogger();
+    try {
+      const candidates = await searchArtworkCandidates({
+        gameTitle: params.gameTitle,
+        steamAppId: params.steamAppId,
+        gameDir: params.gameDir,
+        twitchClientId: params.twitchClientId,
+        twitchClientSecret: params.twitchClientSecret,
+        rawgApiKey: params.rawgApiKey,
+      });
+
+      const previewCacheRoot = path.join(params.cacheRoot, 'previews');
+      for (const cand of candidates) {
+        try {
+          const downloaded = await downloadAndCacheImage({
+            projectId: identityKey,
+            cacheRoot: previewCacheRoot,
+            candidate: cand,
+          });
+          writeDiskCachedPreview(params.cacheRoot, identityKey, downloaded);
+          const result: ArtworkPreviewResult = {
+            key: identityKey,
+            dataUrl: downloaded.dataUrl,
+            imageUrl: downloaded.remoteUrl,
+            source: downloaded.source,
+            steamAppId: downloaded.steamAppId ?? params.steamAppId,
+            externalId: cand.externalId,
+            titleMatched: downloaded.titleMatched,
+            cached: false,
+          };
+          previewMemoryCache.set(identityKey, result);
+          return result;
+        } catch {
+          // Try next candidate in fallback chain
+        }
+      }
+
+      const empty: ArtworkPreviewResult = {
+        key: identityKey,
+        source: 'placeholder',
+        steamAppId: params.steamAppId,
+        titleMatched: params.gameTitle,
+        cached: false,
+        error: 'No official artwork candidate could be resolved.',
+      };
+      logger?.warn('artwork:preview', `No artwork resolved for "${params.gameTitle}" (${identityKey})`);
+      return empty;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger?.warn('artwork:preview', `Preview resolution failed for "${params.gameTitle}": ${msg}`);
+      return {
+        key: identityKey,
+        source: 'placeholder',
+        steamAppId: params.steamAppId,
+        cached: false,
+        error: msg,
+      };
+    } finally {
+      inFlightPreviews.delete(identityKey);
+    }
+  })();
+
+  inFlightPreviews.set(identityKey, task);
+  return task;
+}
+
