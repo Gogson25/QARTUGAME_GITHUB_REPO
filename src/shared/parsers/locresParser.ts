@@ -31,6 +31,20 @@ export interface LocresEntry {
   sourceText?: string;
 }
 
+export interface LocresIntegrityReport {
+  stringArrayOffset: number | null;
+  stringTableCount: number;
+  refCountSum: number | null;
+  outOfBoundsIndexCount: number;
+  minStringIndex: number | null;
+  maxStringIndex: number | null;
+  trailingBytes: number;
+  namespaceSectionEndOffset: number;
+  stringArrayEndOffset: number | null;
+  totalByteLength: number;
+  valid: boolean;
+}
+
 export interface LocresFile {
   version: 0 | 1 | 2 | 3;
   headerVersionLabel: string;
@@ -38,6 +52,7 @@ export interface LocresFile {
   uniqueValueCount: number;
   entries: LocresEntry[];
   warnings: string[];
+  integrity?: LocresIntegrityReport;
 }
 
 class BinaryReader {
@@ -274,6 +289,9 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
 
   let version: 0 | 1 | 2 | 3 = 0;
   let localizedStringTable: string[] = [];
+  let stringArrayOffsetValue: number | null = null;
+  let stringArrayEndOffset: number | null = null;
+  let refCountSum: number | null = null;
 
   if (hasMagic(bytes)) {
     reader.readBytes(16); // skip magic
@@ -284,6 +302,7 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
     version = rawVer;
 
     const stringArrayOffset = Number(reader.readInt64AsBigInt());
+    stringArrayOffsetValue = stringArrayOffset;
     if (stringArrayOffset >= 0 && stringArrayOffset < reader.length) {
       const savedOffset = reader.offset;
       reader.offset = stringArrayOffset;
@@ -292,14 +311,19 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
         throw new Error(`Invalid localized string array count: ${strCount}`);
       }
       localizedStringTable = new Array<string>(strCount);
+      let refSum = 0;
       for (let i = 0; i < strCount; i += 1) {
         const text = reader.readFString();
         if (version >= 2) {
-          // refCount (int32)
-          reader.readInt32();
+          const refCount = reader.readInt32();
+          refSum += refCount;
         }
         localizedStringTable[i] = text;
       }
+      if (version >= 2) {
+        refCountSum = refSum;
+      }
+      stringArrayEndOffset = reader.offset;
       reader.offset = savedOffset;
     } else {
       warnings.push('Localized string array offset out of bounds; attempting inline parsing.');
@@ -319,6 +343,9 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
   }
 
   const entries: LocresEntry[] = [];
+  let outOfBoundsIndexCount = 0;
+  let minStringIndex: number | null = null;
+  let maxStringIndex: number | null = null;
   for (let nsIdx = 0; nsIdx < namespaceCount; nsIdx += 1) {
     const ns = reader.readFTextKey(version).text;
     const keyCount = reader.readUInt32();
@@ -333,9 +360,12 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
         value = reader.readFString();
       } else {
         const stringIndex = reader.readInt32();
+        if (minStringIndex === null || stringIndex < minStringIndex) minStringIndex = stringIndex;
+        if (maxStringIndex === null || stringIndex > maxStringIndex) maxStringIndex = stringIndex;
         if (stringIndex >= 0 && stringIndex < localizedStringTable.length) {
           value = localizedStringTable[stringIndex];
         } else {
+          outOfBoundsIndexCount += 1;
           warnings.push(`Out-of-bounds string index ${stringIndex} for ${ns}::${keyInfo.text}`);
         }
       }
@@ -346,6 +376,22 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
         value,
       });
     }
+  }
+
+  const namespaceSectionEndOffset = reader.offset;
+  let trailingBytes = 0;
+  if (version === 0) {
+    trailingBytes = Math.max(0, reader.length - namespaceSectionEndOffset);
+  } else if (stringArrayOffsetValue !== null && stringArrayEndOffset !== null) {
+    const gapBetweenSections = Math.max(0, stringArrayOffsetValue - namespaceSectionEndOffset);
+    const bytesAfterStringArray = Math.max(0, reader.length - stringArrayEndOffset);
+    trailingBytes = gapBetweenSections + bytesAfterStringArray;
+  }
+  if (trailingBytes > 0) {
+    warnings.push(`Detected ${trailingBytes} unexpected trailing/gap byte(s) in .locres binary.`);
+  }
+  if (version >= 2 && refCountSum !== null && refCountSum !== entries.length) {
+    warnings.push(`.locres string table refCount sum (${refCountSum}) differs from entry record count (${entries.length}).`);
   }
 
   const uniqueValues = new Set<string>();
@@ -366,6 +412,22 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
     uniqueValueCount: uniqueValues.size,
     entries,
     warnings,
+    integrity: {
+      stringArrayOffset: stringArrayOffsetValue,
+      stringTableCount: localizedStringTable.length,
+      refCountSum,
+      outOfBoundsIndexCount,
+      minStringIndex,
+      maxStringIndex,
+      trailingBytes,
+      namespaceSectionEndOffset,
+      stringArrayEndOffset,
+      totalByteLength: reader.length,
+      valid:
+        outOfBoundsIndexCount === 0 &&
+        trailingBytes === 0 &&
+        (version < 2 || refCountSum === null || refCountSum === entries.length),
+    },
   };
 }
 

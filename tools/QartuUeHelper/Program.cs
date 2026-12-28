@@ -91,6 +91,10 @@ internal static class Program
         EngineVersion.VER_UE4_20,
         EngineVersion.VER_UE4_19,
         EngineVersion.VER_UE4_18,
+        EngineVersion.VER_UE4_17,
+        EngineVersion.VER_UE4_16,
+        EngineVersion.VER_UE4_15,
+        EngineVersion.VER_UE4_14,
     };
 
     private static readonly EGame[] CandidateCueVersions =
@@ -110,6 +114,10 @@ internal static class Program
         EGame.GAME_UE4_20,
         EGame.GAME_UE4_19,
         EGame.GAME_UE4_18,
+        EGame.GAME_UE4_17,
+        EGame.GAME_UE4_16,
+        EGame.GAME_UE4_15,
+        EGame.GAME_UE4_14,
     };
 
     private static FString MakeUeString(string value)
@@ -124,7 +132,7 @@ internal static class Program
         {
             if (args.Length == 0 || args[0] is "--version" or "-v" or "--help" or "-h")
             {
-                Console.WriteLine("QartuUeHelper 1.2.0 (CUE4Parse Apache-2.0 + UAssetAPI MIT)");
+                Console.WriteLine("QartuUeHelper 1.3.0 (CUE4Parse Apache-2.0 + UAssetAPI MIT)");
                 return 0;
             }
 
@@ -163,15 +171,67 @@ internal static class Program
     }
 
     private static EngineVersion? LastSucceededUAssetVersion;
+    private static EGame? LastSucceededCueVersion;
+
+    private static bool? IsLikelyUe5PackageHeader(string uassetPath)
+    {
+        try
+        {
+            using var fs = new FileStream(uassetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length < 16) return null;
+            Span<byte> hdr = stackalloc byte[16];
+            if (fs.Read(hdr) < 16) return null;
+            uint tag = BitConverter.ToUInt32(hdr[..4]);
+            if (tag != 0x9E2A83C1u) return null;
+            int legacyVer = BitConverter.ToInt32(hdr[4..8]);
+            // UE5 packages use LegacyFileVersion <= -8; UE4 packages use >= -7.
+            if (legacyVer <= -8) return true;
+            if (legacyVer >= -7 && legacyVer < 0) return false;
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private static (UAsset? Asset, EngineVersion? Version, string? Error) TryLoadUAsset(string uassetPath)
     {
         string? lastError = null;
-        var orderedVersions = LastSucceededUAssetVersion.HasValue
-            ? new[] { LastSucceededUAssetVersion.Value }.Concat(CandidateUAssetVersions.Where(v => v != LastSucceededUAssetVersion.Value))
-            : CandidateUAssetVersions.AsEnumerable();
+        bool? likelyUe5 = IsLikelyUe5PackageHeader(uassetPath);
+        IEnumerable<EngineVersion> candidates = CandidateUAssetVersions;
 
-        foreach (var ver in orderedVersions)
+        if (likelyUe5 == true)
+        {
+            candidates = CandidateUAssetVersions.Where(v => v >= EngineVersion.VER_UE5_0);
+        }
+        else if (likelyUe5 == false)
+        {
+            candidates = CandidateUAssetVersions.Where(v => v < EngineVersion.VER_UE5_0);
+        }
+
+        // Once the project UE version is locked, try that version first + a small bounded neighbor window
+        // so corrupt/unsupported assets never stall for 19x full retries.
+        var orderedList = new List<EngineVersion>();
+        if (LastSucceededUAssetVersion.HasValue)
+        {
+            orderedList.Add(LastSucceededUAssetVersion.Value);
+            foreach (var v in candidates)
+            {
+                if (v != LastSucceededUAssetVersion.Value) orderedList.Add(v);
+            }
+            // Limit retries to at most 4 candidates once the project's UE version has been verified
+            if (orderedList.Count > 4)
+            {
+                orderedList = orderedList.Take(4).ToList();
+            }
+        }
+        else
+        {
+            orderedList.AddRange(candidates);
+        }
+
+        foreach (var ver in orderedList)
         {
             try
             {
@@ -633,11 +693,23 @@ internal static class Program
             return;
         }
 
-        // Handle UE5 OptionalPropertyData or custom wrapper properties exposing a nested PropertyData
-        object? nestedPropData = TryReadMemberObject(prop, "Value");
+        // Handle UE5 OptionalPropertyData, SetPropertyData, or custom wrapper properties exposing nested PropertyData items
+        object? nestedPropData = TryReadMemberObject(prop, "Value") ?? TryReadMemberObject(prop, "Elements");
         if (nestedPropData is PropertyData innerProp && !ReferenceEquals(innerProp, prop))
         {
             CollectPropertiesInternal(innerProp, ns, nextKey, assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
+        }
+        else if (nestedPropData is System.Collections.IEnumerable propEnum && nestedPropData is not string)
+        {
+            int idx = 0;
+            foreach (object? item in propEnum)
+            {
+                if (item is PropertyData itemProp && !ReferenceEquals(itemProp, prop))
+                {
+                    CollectPropertiesInternal(itemProp, ns, $"{nextKey}[{idx}]", assetClass, relPath, results, dedupe, exportClass, objectPath, ueVersion, ref ftextFound);
+                }
+                idx++;
+            }
         }
     }
 
@@ -694,21 +766,154 @@ internal static class Program
         ));
     }
 
+    private static (bool Ok, string Value, int NextOffset) TryReadBinaryUeFString(byte[] data, int offset, int maxLen = 4096)
+    {
+        if (offset < 0 || offset + 4 > data.Length) return (false, string.Empty, offset);
+        int rawLen = BitConverter.ToInt32(data, offset);
+        int pos = offset + 4;
+        if (rawLen == 0) return (true, string.Empty, pos);
+        if (rawLen > 0)
+        {
+            if (rawLen > maxLen || pos + rawLen > data.Length) return (false, string.Empty, offset);
+            // Valid UE ANSI/UTF-8 FString ends in NUL (0x00)
+            if (data[pos + rawLen - 1] != 0) return (false, string.Empty, offset);
+            // Reject control characters (except \t, \r, \n) inside ANSI strings
+            for (int i = 0; i < rawLen - 1; i++)
+            {
+                byte b = data[pos + i];
+                if (b < 0x20 && b != (byte)'\t' && b != (byte)'\r' && b != (byte)'\n')
+                {
+                    return (false, string.Empty, offset);
+                }
+            }
+            string s = Encoding.UTF8.GetString(data, pos, rawLen - 1);
+            return (true, s, pos + rawLen);
+        }
+        int charCount = -rawLen;
+        int byteCount = charCount * 2;
+        if (charCount <= 0 || charCount > maxLen || pos + byteCount > data.Length) return (false, string.Empty, offset);
+        if (data[pos + byteCount - 2] != 0 || data[pos + byteCount - 1] != 0) return (false, string.Empty, offset);
+        string u16 = Encoding.Unicode.GetString(data, pos, byteCount - 2);
+        return (true, u16, pos + byteCount);
+    }
+
+    private static int TryExtractBinaryFallbackFTextFromUexp(
+        string uexpPath,
+        string relPath,
+        List<ExtractedEntryDto> entries,
+        HashSet<string> dedupe,
+        ref int ftextValuesDiscovered
+    )
+    {
+        if (!File.Exists(uexpPath)) return 0;
+        byte[] data = File.ReadAllBytes(uexpPath);
+        if (data.Length < 20 || data.Length > 16 * 1024 * 1024) return 0;
+
+        string fileNs = Path.GetFileNameWithoutExtension(relPath);
+        int found = 0;
+        // Scan for cooked UE4/UE5 FText::Base pattern: Flags (uint32 < 16), HistoryType=0x00, Namespace (FString), Key (FString 1..96), SourceString (FString)
+        for (int i = 0; i <= data.Length - 20; i++)
+        {
+            uint flags = BitConverter.ToUInt32(data, i);
+            if (flags > 15) continue;
+            byte historyType = data[i + 4];
+            if (historyType != 0x00) continue;
+
+            var (okNs, nsStr, posAfterNs) = TryReadBinaryUeFString(data, i + 5, 128);
+            if (!okNs) continue;
+            var (okKey, keyStr, posAfterKey) = TryReadBinaryUeFString(data, posAfterNs, 128);
+            if (!okKey || string.IsNullOrWhiteSpace(keyStr)) continue;
+            // UE FText Key is typically 32 hex chars or a clean identifier key without whitespace
+            if (keyStr.Length < 6 || keyStr.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))) continue;
+
+            var (okSrc, srcStr, posAfterSrc) = TryReadBinaryUeFString(data, posAfterKey, 4096);
+            if (!okSrc || string.IsNullOrWhiteSpace(srcStr)) continue;
+            if (!LooksLikeReadableSentence(srcStr)) continue;
+
+            string effectiveNs = string.IsNullOrWhiteSpace(nsStr) ? fileNs : nsStr.Trim();
+            ftextValuesDiscovered++;
+            found++;
+            AddIfValid(
+                effectiveNs,
+                $"BinaryFallback.{keyStr.Trim()}",
+                srcStr,
+                "NormalExport",
+                relPath,
+                entries,
+                dedupe,
+                sourceKind: "ftext",
+                historyType: "BinaryFallback_Base",
+                exportClass: "UnparsedUexpFallback",
+                objectPath: Path.GetFileNameWithoutExtension(relPath),
+                owningPackage: relPath,
+                namespaceRaw: string.IsNullOrWhiteSpace(nsStr) ? null : nsStr,
+                cultureInvariant: false,
+                ueVersion: "UE4/UE5_Fallback"
+            );
+            i = posAfterSrc - 1;
+        }
+        return found;
+    }
+
+    private static string[] ResolveExtractStringsFileList(string input, string? fileListPath, string? skipListPath)
+    {
+        HashSet<string>? skipSet = null;
+        if (!string.IsNullOrWhiteSpace(skipListPath) && File.Exists(skipListPath))
+        {
+            var rawSkip = JsonSerializer.Deserialize<string[]>(File.ReadAllText(skipListPath)) ?? Array.Empty<string>();
+            skipSet = new HashSet<string>(
+                rawSkip.Select(p => Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(input, p))),
+                StringComparer.OrdinalIgnoreCase
+            );
+        }
+
+        string[] candidates;
+        if (!string.IsNullOrWhiteSpace(fileListPath) && File.Exists(fileListPath))
+        {
+            var rawList = JsonSerializer.Deserialize<string[]>(File.ReadAllText(fileListPath)) ?? Array.Empty<string>();
+            candidates = rawList
+                .Select(p => Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(input, p)))
+                .Where(p => File.Exists(p) && p.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        else if (File.Exists(input))
+        {
+            candidates = new[] { input };
+        }
+        else
+        {
+            candidates = Directory.GetFiles(input, "*.uasset", SearchOption.AllDirectories);
+        }
+
+        if (skipSet != null && skipSet.Count > 0)
+        {
+            return candidates.Where(c => !skipSet.Contains(Path.GetFullPath(c))).ToArray();
+        }
+        return candidates;
+    }
+
     private static int RunExtractStrings(string[] args)
     {
-        if (args.Length < 2) return WriteError("Usage: extract-strings <inputPathOrDir> <outputJsonPath> [--include-normal-exports]");
+        if (args.Length < 2) return WriteError("Usage: extract-strings <inputPathOrDir> <outputJsonPath> [--include-normal-exports] [--file-list <json>] [--skip-list <json>]");
         string input = Path.GetFullPath(args[0]);
         string outputJson = Path.GetFullPath(args[1]);
         bool includeNormalExports = args.Any(a => string.Equals(a, "--include-normal-exports", StringComparison.OrdinalIgnoreCase));
+        string? fileListPath = null;
+        string? skipListPath = null;
+        for (int i = 2; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "--file-list", StringComparison.OrdinalIgnoreCase)) fileListPath = Path.GetFullPath(args[i + 1]);
+            else if (string.Equals(args[i], "--skip-list", StringComparison.OrdinalIgnoreCase)) skipListPath = Path.GetFullPath(args[i + 1]);
+        }
+
         if (!File.Exists(input) && !Directory.Exists(input))
         {
             return WriteError($"Input path does not exist: {input}");
         }
 
         string rootDir = File.Exists(input) ? Path.GetDirectoryName(input) ?? "." : input;
-        string[] files = File.Exists(input)
-            ? new[] { input }
-            : Directory.GetFiles(input, "*.uasset", SearchOption.AllDirectories);
+        string[] files = ResolveExtractStringsFileList(input, fileListPath, skipListPath);
 
         var entries = new List<ExtractedEntryDto>();
         var warnings = new List<string>();
@@ -721,6 +926,7 @@ internal static class Program
         int kismetTextConstantsFound = 0;
         int blueprintPackagesDiscovered = 0;
         int blueprintPackagesParsed = 0;
+        int binaryFallbackRecoveredCount = 0;
 
         foreach (string file in files)
         {
@@ -733,6 +939,16 @@ internal static class Program
             var (asset, ver, err) = TryLoadUAsset(file);
             if (asset is null)
             {
+                int fallbackFound = TryExtractBinaryFallbackFTextFromUexp(companionUexp, relPath, entries, dedupe, ref ftextValuesDiscovered);
+                if (fallbackFound > 0)
+                {
+                    binaryFallbackRecoveredCount += fallbackFound;
+                    parsedAssets++;
+                    if (isBpPath) blueprintPackagesParsed++;
+                    warnings.Add($"{relPath}: UAssetAPI failed ({err ?? "parse error"}); recovered {fallbackFound} structured FText record(s) via binary .uexp fallback.");
+                    continue;
+                }
+
                 string reason = err ?? "Unable to parse cooked .uasset package.";
                 if (!File.Exists(companionUexp))
                 {
@@ -823,6 +1039,7 @@ internal static class Program
             kismetTextConstantsFound,
             blueprintPackagesDiscovered,
             blueprintPackagesParsed,
+            binaryFallbackRecoveredCount,
             entryCount = entries.Count,
             entries,
             warnings,
@@ -840,6 +1057,7 @@ internal static class Program
             kismetTextConstantsFound,
             blueprintPackagesDiscovered,
             blueprintPackagesParsed,
+            binaryFallbackRecoveredCount,
             entryCount = entries.Count,
             outputJson,
             warningCount = warnings.Count,
@@ -1186,7 +1404,11 @@ internal static class Program
 
     private static DefaultFileProvider? MountProvider(string sourceDir, string? aesHex)
     {
-        foreach (var eGame in CandidateCueVersions)
+        var ordered = LastSucceededCueVersion.HasValue
+            ? new[] { LastSucceededCueVersion.Value }.Concat(CandidateCueVersions.Where(v => v != LastSucceededCueVersion.Value))
+            : CandidateCueVersions.AsEnumerable();
+
+        foreach (var eGame in ordered)
         {
             try
             {
@@ -1198,9 +1420,15 @@ internal static class Program
                 }
                 if (p.Files.Count > 0)
                 {
+                    LastSucceededCueVersion = eGame;
                     return p;
                 }
                 p.Dispose();
+                // If Initialize() found zero VFS files regardless of version, do not burn 18x retries
+                if (!Directory.EnumerateFiles(sourceDir, "*.utoc", SearchOption.AllDirectories).Any())
+                {
+                    return null;
+                }
             }
             catch
             {
@@ -2168,10 +2396,12 @@ internal static class Program
                     int uiScanned = 0;
                     foreach (var kv in provider.Files)
                     {
-                        if (uiScanned >= 2000) break;
+                        if (uiScanned >= 500) break;
                         string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
                         string lower = vPath.ToLowerInvariant();
                         if (!lower.EndsWith(".uasset")) continue;
+                        // Skip Engine UI widgets to avoid reading hundreds of engine assets unnecessarily
+                        if (lower.StartsWith("engine/") || lower.Contains("/engine/content/")) continue;
                         if (!IsUiWidgetCandidatePath(lower)) continue;
                         uiScanned++;
 

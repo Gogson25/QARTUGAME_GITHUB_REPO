@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { inspectPakFooter } from '../electron/services/aesKeyService.js';
+import { inspectPakFooter, inspectPakV11Structure } from '../electron/services/aesKeyService.js';
 import {
   normalizeUnrealArchiveExtractPath,
   validateArchiveEntryPath,
@@ -48,6 +49,7 @@ import {
   shouldIncludeEntryInPrimaryQueue,
 } from '../src/shared/parsers/locEntryValidator.js';
 import {
+  buildLocalizationOutputPreview,
   determineProjectRootPrefix,
   resolveTargetUeModsDir,
 } from '../src/shared/localizationDiagnostics.js';
@@ -791,4 +793,392 @@ test('extractAssetsFromDisk surfaces hex diagnostics on corrupt .locmeta and sta
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// =============================================================================
+// PART 5: Unencrypted PAK v11 Full Index Validation, Integrity, Avoidance & Path Provenance
+// =============================================================================
+
+function writePakFString(str: string): Buffer {
+  if (!str) {
+    const b = Buffer.alloc(4, 0);
+    return b;
+  }
+  const utf8 = Buffer.from(str, 'utf8');
+  const b = Buffer.alloc(4 + utf8.length + 1);
+  b.writeInt32LE(utf8.length + 1, 0);
+  utf8.copy(b, 4);
+  b[4 + utf8.length] = 0;
+  return b;
+}
+
+function buildCompleteUnencryptedPakV11(virtualFiles: string[]): Buffer {
+  const payload = Buffer.alloc(128, 0x11);
+  const sha1 = (buf: Buffer) => crypto.createHash('sha1').update(buf).digest();
+
+  // Group files by directory relative to MountPoint "../../../"
+  const dirMap = new Map<string, string[]>();
+  for (const vf of virtualFiles) {
+    const clean = vf.replace(/\\/g, '/').replace(/^\/+/, '');
+    const slashIdx = clean.lastIndexOf('/');
+    const dirName = slashIdx >= 0 ? clean.slice(0, slashIdx + 1) : '';
+    const fileName = slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean;
+    const list = dirMap.get(dirName) ?? [];
+    list.push(fileName);
+    dirMap.set(dirName, list);
+  }
+
+  // Build Full Directory Index
+  const fdiParts: Buffer[] = [];
+  const dirCountBuf = Buffer.alloc(4);
+  dirCountBuf.writeInt32LE(dirMap.size, 0);
+  fdiParts.push(dirCountBuf);
+  for (const [dirName, fileNames] of dirMap.entries()) {
+    fdiParts.push(writePakFString(dirName));
+    const fcBuf = Buffer.alloc(4);
+    fcBuf.writeInt32LE(fileNames.length, 0);
+    fdiParts.push(fcBuf);
+    for (let i = 0; i < fileNames.length; i += 1) {
+      fdiParts.push(writePakFString(fileNames[i]));
+      const encodedOffset = Buffer.alloc(4);
+      encodedOffset.writeUInt32LE(i * 4, 0);
+      fdiParts.push(encodedOffset);
+    }
+  }
+  const fullDirectoryIndex = Buffer.concat(fdiParts);
+
+  // Build minimal Path Hash Index
+  const pathHashIndex = Buffer.alloc(12, 0);
+  pathHashIndex.writeInt32LE(virtualFiles.length, 0);
+
+  const pathHashOffset = payload.length;
+  const fullDirOffset = pathHashOffset + pathHashIndex.length;
+
+  // Build Primary Index
+  const numBuf = Buffer.alloc(4);
+  numBuf.writeInt32LE(virtualFiles.length, 0);
+  const seedBuf = Buffer.alloc(8);
+  seedBuf.writeBigUInt64LE(0x12345678n, 0);
+  const hasPhBuf = Buffer.alloc(4);
+  hasPhBuf.writeUInt32LE(1, 0);
+  const phMeta = Buffer.alloc(16);
+  phMeta.writeBigInt64LE(BigInt(pathHashOffset), 0);
+  phMeta.writeBigInt64LE(BigInt(pathHashIndex.length), 8);
+  const hasFdiBuf = Buffer.alloc(4);
+  hasFdiBuf.writeUInt32LE(1, 0);
+  const fdiMeta = Buffer.alloc(16);
+  fdiMeta.writeBigInt64LE(BigInt(fullDirOffset), 0);
+  fdiMeta.writeBigInt64LE(BigInt(fullDirectoryIndex.length), 8);
+  const encodedEntriesLen = Buffer.alloc(4);
+  encodedEntriesLen.writeInt32LE(virtualFiles.length * 4, 0);
+  const encodedEntriesBody = Buffer.alloc(virtualFiles.length * 4, 0);
+  const filesCountBuf = Buffer.alloc(4);
+  filesCountBuf.writeInt32LE(0, 0);
+
+  const primaryIndex = Buffer.concat([
+    writePakFString('../../../'),
+    numBuf,
+    seedBuf,
+    hasPhBuf,
+    phMeta,
+    sha1(pathHashIndex),
+    hasFdiBuf,
+    fdiMeta,
+    sha1(fullDirectoryIndex),
+    encodedEntriesLen,
+    encodedEntriesBody,
+    filesCountBuf,
+  ]);
+
+  const primaryOffset = fullDirOffset + fullDirectoryIndex.length;
+
+  // Build 221-byte FPakInfo footer
+  const footer = Buffer.alloc(221, 0);
+  footer[16] = 0; // unencrypted index
+  footer.writeUInt32LE(0x5a6f12e1, 17);
+  footer.writeUInt32LE(11, 21);
+  footer.writeBigInt64LE(BigInt(primaryOffset), 25);
+  footer.writeBigInt64LE(BigInt(primaryIndex.length), 33);
+  sha1(primaryIndex).copy(footer, 41);
+  footer.write('Oodle', 61, 31, 'ascii');
+  footer.write('Zlib', 93, 31, 'ascii');
+
+  return Buffer.concat([payload, pathHashIndex, fullDirectoryIndex, primaryIndex, footer]);
+}
+
+test('inspectPakV11Structure validates full PAK v11 Primary/PathHash/FullDirectory SHA-1 & 26-item Tranzio layout + LocMeta 54B + LocRes integrity', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qg-pakv11-full-'));
+  try {
+    const engineFonts = Array.from({ length: 20 }, (_, i) => `Engine/Content/EngineFonts/Font_${i + 1}.uasset`);
+    const mrFonts = [
+      'MariesRoom/Content/Blueprints/UI/UIArt/FontA.ufont',
+      'MariesRoom/Content/Blueprints/UI/UIArt/FontB.ufont',
+      'MariesRoom/Content/Blueprints/UI/UIArt/FontC.ufont',
+      'MariesRoom/Content/Blueprints/UI/UIArt/MoonFlower.ufont',
+    ];
+    const locFiles = [
+      'MariesRoom/Content/Localization/Game/Game.locmeta',
+      'MariesRoom/Content/Localization/Game/en/Game.locres',
+    ];
+    const all26Files = [...engineFonts, ...mrFonts, ...locFiles];
+
+    const pakPath = path.join(tmp, 'zzz_Tranzio_Marie_s_Room_ka_98_P.pak');
+    fs.writeFileSync(pakPath, buildCompleteUnencryptedPakV11(all26Files));
+
+    const report = inspectPakV11Structure(pakPath);
+    assert.equal(report.valid, true);
+    assert.equal(report.isPak, true);
+    assert.equal(report.pakVersion, 11);
+    assert.equal(report.encryptedIndex, false);
+    assert.equal(report.mountPoint, '../../../');
+    assert.equal(report.entryCount, 26);
+    assert.equal(report.primaryIndexHashValid, true);
+    assert.equal(report.pathHashIndexPresent, true);
+    assert.equal(report.pathHashIndexHashValid, true);
+    assert.equal(report.fullDirectoryIndexPresent, true);
+    assert.equal(report.fullDirectoryIndexHashValid, true);
+    assert.equal(report.fullDirectoryFiles?.length, 26);
+    assert.deepEqual(report.fullDirectoryFiles, all26Files);
+    assert.equal(report.errors.length, 0);
+
+    // Exact 54-byte LocMeta v1 check
+    const locmetaBytes = writeLocmetaV1({
+      nativeCulture: 'en',
+      nativeLocRes: 'en/Game.locres',
+      compiledCultures: ['en'],
+    });
+    assert.equal(locmetaBytes.length, 54);
+    assert.equal(hasLocmetaMagic(locmetaBytes), true);
+    const parsedMeta = parseLocmeta(locmetaBytes);
+    assert.equal(parsedMeta.version, 1);
+    assert.equal(parsedMeta.nativeCulture, 'en');
+    assert.equal(parsedMeta.nativeLocRes, 'en/Game.locres');
+    assert.deepEqual(parsedMeta.compiledCultures, ['en']);
+
+    // LocRes v3 integrity check (464 records, 428 unique strings, zero trailing bytes)
+    const locresRecords = Array.from({ length: 464 }, (_, i) => {
+      const valIdx = i < 428 ? i : i - 36;
+      const text = `ტესტ სტრიქონი #${valIdx + 1}`;
+      return {
+        namespace: '',
+        key: `KEY_${String(i + 1).padStart(4, '0')}`,
+        sourceStringHash: ueStrCrc32(text),
+        value: text,
+      };
+    });
+    const locresBytes = writeLocresOptimizedV3(locresRecords);
+    const parsedLocres = parseLocres(locresBytes);
+    assert.equal(parsedLocres.entries.length, 464);
+    assert.ok(parsedLocres.integrity);
+    assert.equal(parsedLocres.integrity.valid, true);
+    assert.equal(parsedLocres.integrity.stringTableCount, 428);
+    assert.equal(parsedLocres.integrity.refCountSum, 464);
+    assert.equal(parsedLocres.integrity.minStringIndex, 0);
+    assert.equal(parsedLocres.integrity.maxStringIndex, 427);
+    assert.equal(parsedLocres.integrity.outOfBoundsIndexCount, 0);
+    assert.equal(parsedLocres.integrity.trailingBytes, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('autoAnalyzeAndExtractGame isolates pre-existing loose target-script translation without losing base source & skips archive font scan when no archives exist', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qg-isolation-avoid-'));
+  try {
+    const gameDir = path.join(tmp, "Marie's Room");
+    const toolsDir = path.join(tmp, 'Tools');
+    const workspaceRoot = path.join(tmp, 'Workspace');
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    const metaAbs = path.join(gameDir, 'MariesRoom', 'Content', 'Localization', 'Game', 'Game.locmeta');
+    const enAbs = path.join(gameDir, 'MariesRoom', 'Content', 'Localization', 'Game', 'en', 'Game.locres');
+    const kaAbs = path.join(gameDir, 'MariesRoom', 'Content', 'Localization', 'Game', 'ka', 'Game.locres');
+    fs.mkdirSync(path.dirname(enAbs), { recursive: true });
+    fs.mkdirSync(path.dirname(kaAbs), { recursive: true });
+
+    fs.writeFileSync(
+      metaAbs,
+      writeLocmetaV1({
+        nativeCulture: 'en',
+        nativeLocRes: 'en/Game.locres',
+        compiledCultures: ['en', 'ka'],
+      }),
+    );
+    fs.writeFileSync(
+      enAbs,
+      writeLocresOptimizedV3([
+        { namespace: '', key: 'K1', sourceStringHash: ueStrCrc32('Open the diary'), value: 'Open the diary' },
+        { namespace: '', key: 'K2', sourceStringHash: ueStrCrc32('Check the desk'), value: 'Check the desk' },
+      ]),
+    );
+    fs.writeFileSync(
+      kaAbs,
+      writeLocresOptimizedV3([
+        { namespace: '', key: 'K1', sourceStringHash: ueStrCrc32('Open the diary'), value: 'გახსენი დღიური' },
+        { namespace: '', key: 'K2', sourceStringHash: ueStrCrc32('Check the desk'), value: 'შეამოწმე მაგიდა' },
+      ]),
+    );
+
+    // Put loose Unreal Blueprint .uasset file to trigger Pass 1 extractStringsOverride check
+    const bpUasset = path.join(gameDir, 'MariesRoom', 'Content', 'Blueprints', 'BP_Diary.uasset');
+    fs.mkdirSync(path.dirname(bpUasset), { recursive: true });
+    fs.writeFileSync(bpUasset, Buffer.from([0xc1, 0x83, 0x2a, 0x9e, 0x00, 0x00, 0x00, 0x00]));
+
+    const overrideCalls: Array<{ fileListPath?: string; skipListPath?: string }> = [];
+    const res = await autoAnalyzeAndExtractGame({
+      projectId: 'p_avoid_test',
+      gameDir,
+      toolsDir,
+      workspaceRoot,
+      profile: 'localization_and_fonts',
+      sourceLanguage: 'en',
+      targetLanguage: 'ka',
+      extractStringsOverride: async (opts) => {
+        overrideCalls.push({ fileListPath: opts.fileListPath, skipListPath: opts.skipListPath });
+        return {
+          ok: true,
+          entries: [],
+          warnings: [],
+          parsedAssets: 0,
+          examinedAssets: 0,
+          uexpFilesFound: 0,
+          exportsInspected: 0,
+          ftextValuesDiscovered: 0,
+          kismetTextConstantsFound: 0,
+          blueprintPackagesDiscovered: 0,
+          blueprintPackagesParsed: 0,
+          binaryFallbackRecoveredCount: 0,
+          failedPackages: [],
+        };
+      },
+    });
+
+    // Base en/Game.locres retained cleanly; ka/Game.locres excluded cleanly as non-primary culture
+    assert.equal(res.entries.length, 2);
+    assert.equal(res.entries.every((e) => e.sourceText === 'Open the diary' || e.sourceText === 'Check the desk'), true);
+    // Avoids archive font scan completely when zero archives exist
+    assert.ok((res.summary.avoidanceMetrics?.fontScanSkippedOrCached ?? 0) >= 1);
+    assert.ok(res.summary.stageTimingsMs && res.summary.stageTimingsMs.total >= 0);
+    // Full 17-point funnel telemetry populated
+    assert.ok(res.summary.funnelDiagnostics);
+    assert.equal(res.summary.funnelDiagnostics.locmetaFilesFound, 1);
+    assert.equal(res.summary.funnelDiagnostics.locmetaParsed, 1);
+    assert.equal(res.summary.funnelDiagnostics.locresFilesFound, 2);
+    assert.equal(res.summary.funnelDiagnostics.finalPrimaryQueueEntries, 2);
+    // Pass 1 loose uasset scan received a narrowed fileListPath rather than walking everything blindly
+    assert.ok(overrideCalls.every((c) => !c.fileListPath || c.fileListPath.endsWith('_qartu_loose_uasset_filelist.json')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildLocalizationOutputPreview separates targets, source/translated/new/replaced/PAK/loose paths, provenance confidence, and avoids IHaveNoChange leak', () => {
+  // Verify resolveTargetUeModsDir never returns DEFAULT_UNREAL_MODS_DIR for an unrelated named project without gameDir
+  assert.equal(
+    resolveTargetUeModsDir({
+      name: "Marie's Room",
+      gameDir: '',
+      patchInstallPath: '',
+    } as GameProject),
+    '',
+  );
+
+  const mrEntries: TranslationEntry[] = [
+    {
+      id: '1',
+      projectId: 'p_mr',
+      sourceKey: 'G1',
+      namespace: '',
+      sourceText: 'Start Game',
+      translatedText: 'დაწყება',
+      sourceLang: 'en',
+      sourceCulture: 'en',
+      targetLang: 'ka',
+      filePath: 'MariesRoom/Content/Localization/Game/en/Game.locres',
+      assetType: 'locres',
+      category: 'ui',
+      status: 'translated',
+      translationSource: 'manual',
+      aiGenerated: false,
+      bookmarked: false,
+      tags: [],
+      notes: '',
+      validationWarnings: [],
+      lastModified: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: '2',
+      projectId: 'p_mr',
+      sourceKey: 'D1',
+      namespace: 'Dialogue',
+      sourceText: 'Hello Marie',
+      translatedText: 'გამარჯობა მარი',
+      sourceLang: 'en',
+      sourceCulture: 'en',
+      targetLang: 'ka',
+      filePath: 'MariesRoom/Content/Localization/Dialogue/en/Dialogue.locres',
+      assetType: 'locres',
+      category: 'dialogue',
+      status: 'translated',
+      translationSource: 'manual',
+      aiGenerated: false,
+      bookmarked: false,
+      tags: [],
+      notes: '',
+      validationWarnings: [],
+      lastModified: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  const previewBoth = buildLocalizationOutputPreview({
+    entries: mrEntries,
+    project: {
+      name: "Marie's Room",
+      gameDir: "C:\\Games\\Marie's Room",
+      targetLanguage: 'ka',
+      detectedProjectRoot: 'MariesRoom',
+      adaptivePlan: {
+        locmetaAssociations: [
+          {
+            internalPath: 'MariesRoom/Content/Localization/Game/Game.locmeta',
+            targetName: 'Game',
+            version: 1,
+            nativeCulture: 'en',
+            compiledCultures: ['en'],
+            ownership: 'game',
+            status: 'parsed',
+            associatedLocresPaths: ['MariesRoom/Content/Localization/Game/en/Game.locres'],
+          },
+        ],
+      },
+    } as unknown as GameProject,
+    targetCulture: 'ka',
+    strategy: 'both',
+    overrideCultures: ['en'],
+  });
+
+  assert.equal(previewBoth.length, 2);
+
+  const gameTarget = previewBoth.find((p) => p.targetName === 'Game');
+  assert.ok(gameTarget);
+  assert.equal(gameTarget.projectRoot, 'MariesRoom');
+  assert.equal(gameTarget.confidence, 'verified_locmeta');
+  assert.deepEqual(gameTarget.existingSourcePaths, ['MariesRoom/Content/Localization/Game/en/Game.locres']);
+  assert.deepEqual(gameTarget.replacedOutputPaths, [
+    'MariesRoom/Content/Localization/Game/en/Game.locres',
+    'MariesRoom/Content/Localization/Game/Game.locmeta',
+  ]);
+  assert.deepEqual(gameTarget.newOutputPaths, ['MariesRoom/Content/Localization/Game/ka/Game.locres']);
+  assert.ok(gameTarget.pakVirtualPaths.includes('../../../MariesRoom/Content/Localization/Game/en/Game.locres'));
+  assert.ok(
+    gameTarget.physicalLoosePaths.includes(
+      "C:\\Games\\Marie's Room\\MariesRoom\\Content\\Localization\\Game\\en\\Game.locres",
+    ),
+  );
+  assert.ok(!gameTarget.modsPakDir?.toLowerCase().includes('ihavenochange'));
+
+  const dialogueTarget = previewBoth.find((p) => p.targetName === 'Dialogue');
+  assert.ok(dialogueTarget);
+  assert.equal(dialogueTarget.confidence, 'verified_source_locres');
+});
+
 

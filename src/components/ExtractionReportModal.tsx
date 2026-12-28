@@ -7,6 +7,11 @@ import type {
   ExtractionResourceReport,
   ExtractionScanCounts,
   InterfaceLang,
+  PreexistingTranslationModInfo,
+  ScanAvoidanceMetrics,
+  ScanFunnelDiagnostics,
+  ScanMode,
+  ScanStageTimingsMs,
   UeAdaptiveExtractionPlan,
 } from '../shared/types';
 import { Button, InlineNotice, ModalShell, SearchInput, SegmentedControl, StatusText } from './ui/Primitives';
@@ -24,6 +29,11 @@ interface ExtractionReportModalProps {
   ownershipBreakdown?: ExtractionOwnershipBreakdown;
   blueprintDiagnostics?: BlueprintExtractionDiagnostics;
   adaptivePlan?: UeAdaptiveExtractionPlan;
+  scanMode?: ScanMode;
+  detectedMods?: PreexistingTranslationModInfo[];
+  stageTimingsMs?: ScanStageTimingsMs;
+  avoidanceMetrics?: ScanAvoidanceMetrics;
+  funnelDiagnostics?: ScanFunnelDiagnostics;
   nextRecommendedAction?: string;
   counts?: ExtractionScanCounts;
   resources: ExtractionResourceReport[];
@@ -44,6 +54,11 @@ export function ExtractionReportModal({
   ownershipBreakdown,
   blueprintDiagnostics,
   adaptivePlan,
+  scanMode,
+  detectedMods,
+  stageTimingsMs,
+  avoidanceMetrics,
+  funnelDiagnostics,
   nextRecommendedAction,
   counts,
   resources,
@@ -240,6 +255,56 @@ export function ExtractionReportModal({
             {adaptivePlan.incompleteCoverageWarning && (
               <div className="mt-2 rounded-lg border border-[var(--qg-warning)]/40 bg-[var(--qg-warning)]/10 px-2.5 py-1.5 text-[11px] text-[var(--qg-warning)]">
                 {adaptivePlan.incompleteCoverageWarning}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(scanMode || stageTimingsMs || avoidanceMetrics || funnelDiagnostics) && (
+          <div className="rounded-xl border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-3.5 text-[11px]">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--qg-text)]">
+                {isKa ? 'სკანირების ფაზები, აცილება და ძაბრი' : 'Scan Telemetry, Avoidance & 17-Point Funnel'}
+              </div>
+              {scanMode && (
+                <span className="font-mono text-[10px] text-[var(--qg-accent-soft)]">
+                  mode={scanMode}
+                  {detectedMods && detectedMods.length > 0 ? ` · mods=${detectedMods.length}` : ''}
+                </span>
+              )}
+            </div>
+            {detectedMods && detectedMods.length > 0 && (
+              <div className="mb-2 rounded-lg border border-[var(--qg-warning)]/35 bg-[var(--qg-warning)]/10 px-2.5 py-1.5 font-mono text-[10px] text-[var(--qg-warning)]">
+                {detectedMods.map((m) => `${m.path} (${m.detectedScripts.join(',') || m.kind}, ${m.entryCount} entries)`).join(' · ')}
+              </div>
+            )}
+            {stageTimingsMs && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-[var(--qg-text-secondary)]">
+                <span>Total: {(stageTimingsMs.total / 1000).toFixed(2)}s</span>
+                <span>Inventory: {stageTimingsMs.inventory}ms</span>
+                <span>Loc: {stageTimingsMs.targetedLoc}ms</span>
+                <span>Escalation: {stageTimingsMs.adaptiveEscalation}ms</span>
+                <span>Fonts: {stageTimingsMs.fonts}ms</span>
+                <span>Filter: {stageTimingsMs.languageAndFilter}ms</span>
+              </div>
+            )}
+            {avoidanceMetrics && (
+              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-[var(--qg-success)]">
+                <span>Pass1 UAssets skipped in Pass2: {avoidanceMetrics.pass2SkippedPass1Uassets}</span>
+                <span>Font scans skipped/cached: {avoidanceMetrics.fontScanSkippedOrCached}</span>
+                <span>Duplicate ops avoided: {avoidanceMetrics.duplicateOperationsAvoided}</span>
+                <span>Cached reused: {avoidanceMetrics.cachedResourcesReused}</span>
+              </div>
+            )}
+            {funnelDiagnostics && (
+              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--qg-text-muted)]">
+                <span>Containers: {funnelDiagnostics.discoveredContainers}</span>
+                <span>Indexed: {funnelDiagnostics.listedArchiveEntries.toLocaleString()}</span>
+                <span>LocPaths: {funnelDiagnostics.targetedLocPaths}</span>
+                <span>LocMeta: {funnelDiagnostics.locmetaParsed}/{funnelDiagnostics.locmetaFilesFound}</span>
+                <span>LocRes: {funnelDiagnostics.locresParsed}/{funnelDiagnostics.locresFilesFound}</span>
+                <span>UAsset: {funnelDiagnostics.uassetPackagesParsed}/{funnelDiagnostics.uassetPackagesFound}</span>
+                <span>Final Queue: {funnelDiagnostics.finalPrimaryQueueEntries}</span>
               </div>
             )}
           </div>

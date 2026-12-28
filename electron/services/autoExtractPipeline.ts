@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -13,7 +14,12 @@ import type {
   GameFontAsset,
   GameProject,
   OodleConfigState,
+  PreexistingTranslationModInfo,
+  ScanAvoidanceMetrics,
+  ScanFunnelDiagnostics,
+  ScanMode,
   ScanProgressEvent,
+  ScanStageTimingsMs,
   SubtitleCue,
   TranslationEntry,
 } from '../../src/shared/types.js';
@@ -401,6 +407,12 @@ export async function autoAnalyzeAndExtractGame(params: {
 }> {
   const safeGameDir = assertExistingDirectory(params.gameDir);
   const startMs = Date.now();
+  let tInventoryEnd = startMs;
+  let tTargetedLocEnd = startMs;
+  let tCoverageEvalEnd = startMs;
+  let tAdaptiveEscalationEnd = startMs;
+  let tFontsEnd = startMs;
+
   const warnings: string[] = [];
   const profile: ExtractionProfile = params.profile ?? 'localization_and_fonts';
   const hasExplicitSourceLang = Boolean(params.sourceLanguage && params.sourceLanguage.trim() && params.sourceLanguage !== 'unknown');
@@ -419,6 +431,21 @@ export async function autoAnalyzeAndExtractGame(params: {
   const subtitles: SubtitleCue[] = [];
   const audioAssets: AudioAsset[] = [];
   const advancedCandidates: TranslationEntry[] = [];
+
+  // Avoidance & funnel tracking accumulators
+  let cachedResourcesReused = 0;
+  let duplicateOperationsAvoided = 0;
+  let pass2SkippedPass1Uassets = 0;
+  let fontScanSkippedOrCached = 0;
+  let escalatedResources = 0;
+  let totalListedArchiveEntries = 0;
+  let totalTargetedLocPaths = 0;
+  let totalExtractedLocFiles = 0;
+
+  // Track parsed localization resource hashes by normalized path + sha256 to avoid duplicate parsing
+  const parsedLocContentCache = new Set<string>();
+  const GEORGIAN_CHAR_RE = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+  const detectedModsList: PreexistingTranslationModInfo[] = [];
 
   // 1. Scan loose files on disk (always filter out non-localization JSON/INI/CSV/XML)
   const looseSupportedRels = assets
@@ -439,6 +466,8 @@ export async function autoAnalyzeAndExtractGame(params: {
     .map((a) => a.relativePath);
 
   const looseAudioRels = assets.filter((a) => a.category === 'audio' && !a.isEngineBuiltIn).map((a) => a.relativePath);
+  tInventoryEnd = Date.now();
+  const tTargetedLocStart = tInventoryEnd;
 
   const looseExtract = extractAssetsFromDisk(params.projectId, safeGameDir, looseSupportedRels, {
     targetLanguage: targetLang,
@@ -453,6 +482,29 @@ export async function autoAnalyzeAndExtractGame(params: {
   }
   appendAll(subtitles, looseExtract.subtitles);
   appendAll(resourceReports, looseExtract.resourceReports);
+
+  for (const r of looseExtract.resourceReports) {
+    if ((r.resourceType === 'LOCALIZATION_RESOURCE' || r.resourceType === 'TEXT_RESOURCE') && r.status === 'parsed' && r.sha256) {
+      const norm = normalizeVirtualArchivePath(r.internalPath).toLowerCase();
+      parsedLocContentCache.add(`${norm}::${r.sha256}`);
+      const matchingEntries = looseExtract.entries.filter(
+        (e) => normalizeVirtualArchivePath(e.filePath).toLowerCase() === norm,
+      );
+      const hasGeorgianInNonKaFolder =
+        targetLang.toLowerCase().split('-')[0] === 'ka' &&
+        !isSameCultureFamily(r.detectedLanguage, 'ka') &&
+        matchingEntries.some((e) => GEORGIAN_CHAR_RE.test(e.sourceText));
+      if (hasGeorgianInNonKaFolder || r.isModResource) {
+        detectedModsList.push({
+          path: r.internalPath,
+          kind: 'loose',
+          cultures: [r.detectedLanguage || 'unknown'],
+          entryCount: matchingEntries.length,
+          detectedScripts: hasGeorgianInNonKaFolder ? ['georgian'] : [],
+        });
+      }
+    }
+  }
 
   // Audio assets scan
   const audioExts = new Set(['.wav', '.ogg', '.mp3', '.flac', '.bnk', '.wem']);
@@ -626,6 +678,7 @@ export async function autoAnalyzeAndExtractGame(params: {
         objectPath: ue.objectPath,
         owningPackage: ue.owningPackage ?? cleanUassetPath,
         ownership: ownershipInfo.ownership,
+        isModResource: /~mods|[\\/].*_p\.pak$/i.test(archiveLabel),
       };
 
       const prev = assetCounts.get(cleanUassetPath);
@@ -652,6 +705,7 @@ export async function autoAnalyzeAndExtractGame(params: {
         internalPath: assetPath,
         detectedLanguage: hasExplicitSourceLang ? sourceLang : 'unknown',
         isEngineResource: info.ownership.isEngineFamily,
+        isModResource: /~mods|[\\/].*_p\.pak$/i.test(archiveLabel),
         ownership: info.ownership.ownership,
         ownershipReason: info.ownership.reason,
         pluginName: info.ownership.pluginName,
@@ -679,7 +733,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
   };
 
-  // 1b. Also inspect loose game-owned .uasset/.uexp files on disk (including Blueprints without keyword filenames)
+  // 1b. Also inspect loose game-owned .uasset/.uexp files on disk (pass explicit file list so helper never walks all directories blindly)
   if (profile !== 'localization_only') {
     const looseUassetRels = assets
       .filter((a) => {
@@ -698,11 +752,14 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
     if (looseUassetRels.length > 0) {
       const looseUeJson = path.join(projectExtractRoot, '_qartu_loose_uasset_strings.json');
+      const looseListJson = path.join(projectExtractRoot, '_qartu_loose_uasset_filelist.json');
+      fs.writeFileSync(looseListJson, JSON.stringify(looseUassetRels), 'utf-8');
       const looseUeRes = await runExtractStrings({
         toolsDir: params.toolsDir,
         inputPath: safeGameDir,
         outputJsonPath: looseUeJson,
         includeNormalExports: true,
+        fileListPath: looseListJson,
       });
       if (looseUeRes.ok) {
         ueHelperUsed = true;
@@ -717,12 +774,22 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
   }
 
-  // 2. Selective archive inspection & extraction
+  // 2. Selective archive inspection & extraction — base game archives FIRST, ~mods/*_P.pak separated & evaluated cleanly
+  const seenArchiveAbs = new Set<string>();
   const archiveAssets = assets
     .filter((a) => a.category === 'archive' && !a.isEngineBuiltIn)
+    .filter((a) => {
+      const resolved = path.resolve(safeGameDir, a.relativePath).toLowerCase();
+      if (seenArchiveAbs.has(resolved)) {
+        duplicateOperationsAvoided += 1;
+        return false;
+      }
+      seenArchiveAbs.add(resolved);
+      return true;
+    })
     .sort((a, b) => {
-      const aMod = a.relativePath.toLowerCase().includes('~mods') ? 0 : 1;
-      const bMod = b.relativePath.toLowerCase().includes('~mods') ? 0 : 1;
+      const aMod = /~mods/i.test(a.relativePath) ? 1 : 0;
+      const bMod = /~mods/i.test(b.relativePath) ? 1 : 0;
       return aMod - bMod || a.sizeBytes - b.sizeBytes;
     });
 
@@ -736,14 +803,17 @@ export async function autoAnalyzeAndExtractGame(params: {
     arch: DiscoveredAsset;
     absArch: string;
     archOutDir: string;
+    isModArchive: boolean;
     mountPoint?: string;
     entries: ArchiveEntry[];
     extractedPaths: Set<string>;
+    pass1UassetRels: Set<string>;
   }> = [];
 
   for (let i = 0; i < archiveAssets.length; i += 1) {
     const arch = archiveAssets[i];
     archivesInspectedCount += 1;
+    const isModArchive = /~mods/i.test(arch.relativePath);
     const absArch = assertPathInside(safeGameDir, path.join(safeGameDir, arch.relativePath));
     const footerInfo = arch.format === '.pak' ? inspectPakFooter(absArch) : null;
 
@@ -772,6 +842,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       params.aesKey,
       { spawnEnv: params.spawnEnv, oodleState: params.oodleState },
     );
+    totalListedArchiveEntries += listRes.entries.length;
 
     const hasSiblingIoStore =
       arch.format === '.utoc' ||
@@ -800,6 +871,7 @@ export async function autoAnalyzeAndExtractGame(params: {
         internalPath: '/',
         detectedLanguage: 'unknown',
         isEngineResource: false,
+        isModResource: isModArchive,
         resourceType: arch.format === '.pak' ? 'PAK_ARCHIVE' : 'IOSTORE_CONTAINER',
         parserUsed: 'none',
         rawEntriesFound: 0,
@@ -830,6 +902,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       mountPoint: listRes.info.mountPoint,
     });
     const targets = targetSelection.selected;
+    totalTargetedLocPaths += targets.length;
     if (targetSelection.skipped.length > 0) {
       skippedByCapCount += targetSelection.skipped.length;
       appendAll(allSkippedTargets, targetSelection.skipped.map((p) => `${arch.relativePath}::${p}`));
@@ -848,6 +921,7 @@ export async function autoAnalyzeAndExtractGame(params: {
           internalPath: skippedPath,
           detectedLanguage: 'unknown',
           isEngineResource: skipOwnership.isEngineFamily,
+          isModResource: isModArchive,
           ownership: skipOwnership.ownership,
           ownershipReason: skipOwnership.reason,
           pluginName: skipOwnership.pluginName,
@@ -867,15 +941,18 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
 
     const archOutDir = path.join(projectExtractRoot, `arch_${i}_${path.basename(arch.relativePath, arch.format)}`);
-    archiveListings.push({
+    const listingObj = {
       index: i,
       arch,
       absArch,
       archOutDir,
+      isModArchive,
       mountPoint: listRes.info.mountPoint,
       entries: listRes.entries,
       extractedPaths: new Set(targets.map((p) => p.replace(/\\/g, '/').toLowerCase())),
-    });
+      pass1UassetRels: new Set<string>(),
+    };
+    archiveListings.push(listingObj);
 
     if (targets.length === 0) continue;
 
@@ -962,22 +1039,73 @@ export async function autoAnalyzeAndExtractGame(params: {
       }
     }
 
+    totalExtractedLocFiles += extractedRels.length;
     if (extractedRels.length > 0) {
-      const parsedArch = extractAssetsFromDisk(params.projectId, archOutDir, extractedRels, {
-        archivePath: arch.relativePath,
-        mountPoint: listRes.info.mountPoint,
-        targetLanguage: targetLang,
-      });
-      appendAll(allEntriesRaw, parsedArch.entries);
-      for (const f of parsedArch.fonts) {
-        fonts.push({
-          ...f,
-          id: makeFontAssetId(params.projectId, f.internalPath),
-        });
+      // Deduplicate identical extracted localization resources (same normalized virtual path + SHA-256)
+      const relsToParse: string[] = [];
+      for (const rel of extractedRels) {
+        const ext = path.extname(rel).toLowerCase();
+        if (ext === '.locres' || ext === '.locmeta' || ext === '.po' || ext === '.pot' || ext === '.manifest') {
+          try {
+            const absF = path.join(archOutDir, rel);
+            const h = crypto.createHash('sha256').update(fs.readFileSync(absF)).digest('hex');
+            const norm = normalizeVirtualArchivePath(rel, listRes.info.mountPoint).toLowerCase();
+            const cacheKey = `${norm}::${h}`;
+            if (!isModArchive && parsedLocContentCache.has(cacheKey)) {
+              cachedResourcesReused += 1;
+              duplicateOperationsAvoided += 1;
+              continue;
+            }
+            parsedLocContentCache.add(cacheKey);
+          } catch {
+            // Fall through to normal parse on read error
+          }
+        }
+        relsToParse.push(rel);
       }
-      appendAll(subtitles, parsedArch.subtitles);
-      appendAll(warnings, parsedArch.warnings);
-      appendAll(resourceReports, parsedArch.resourceReports);
+
+      if (relsToParse.length > 0) {
+        const parsedArch = extractAssetsFromDisk(params.projectId, archOutDir, relsToParse, {
+          archivePath: arch.relativePath,
+          mountPoint: listRes.info.mountPoint,
+          targetLanguage: targetLang,
+        });
+        for (const e of parsedArch.entries) {
+          allEntriesRaw.push(isModArchive ? { ...e, isModResource: true } : e);
+        }
+        for (const f of parsedArch.fonts) {
+          fonts.push({
+            ...f,
+            id: makeFontAssetId(params.projectId, f.internalPath),
+          });
+        }
+        appendAll(subtitles, parsedArch.subtitles);
+        appendAll(warnings, parsedArch.warnings);
+        for (const r of parsedArch.resourceReports) {
+          resourceReports.push(isModArchive ? { ...r, isModResource: true } : r);
+        }
+
+        // Record pre-existing mod or target-script-in-source-culture resources
+        const archModScripts = new Set<string>();
+        const archModCultures = new Set<string>();
+        let archGeorgianCount = 0;
+        for (const e of parsedArch.entries) {
+          if (targetLang.toLowerCase().split('-')[0] === 'ka' && GEORGIAN_CHAR_RE.test(e.sourceText)) {
+            archModScripts.add('georgian');
+            archGeorgianCount += 1;
+          }
+          if (e.sourceCulture && e.sourceCulture !== 'unknown') archModCultures.add(e.sourceCulture);
+        }
+        if (isModArchive || (archGeorgianCount > 0 && !isSameCultureFamily(Array.from(archModCultures)[0] || '', 'ka'))) {
+          detectedModsList.push({
+            path: arch.relativePath,
+            kind: 'pak',
+            cultures: Array.from(archModCultures),
+            entryCount: parsedArch.entries.length,
+            detectedScripts: Array.from(archModScripts),
+          });
+        }
+      }
     }
     // Extract embedded font binaries (.ufont) if profile includes fonts
     if (profile !== 'localization_only') {
@@ -1074,6 +1202,9 @@ export async function autoAnalyzeAndExtractGame(params: {
     if (profile !== 'localization_only') {
       const extractedUassets = collectFilesRecursively(archOutDir, new Set(['.uasset']));
       const extractedUexps = collectFilesRecursively(archOutDir, new Set(['.uexp']));
+      for (const urel of extractedUassets) {
+        listingObj.pass1UassetRels.add(urel.replace(/\\/g, '/').toLowerCase());
+      }
       bpUassetFilesFound += extractedUassets.length;
       bpUexpFilesFound += extractedUexps.length;
       if (extractedUassets.length > 0) {
@@ -1097,15 +1228,20 @@ export async function autoAnalyzeAndExtractGame(params: {
       }
     }
   }
+  tTargetedLocEnd = Date.now();
+  const tCoverageEvalStart = tTargetedLocEnd;
 
-  // 2a. Adaptive Pass 2: if no substantial game-owned .locres (50+ entries) was found, automatically expand
+  // 2a. Adaptive Pass 2: if no substantial BASE game-owned .locres (50+ entries) was found, automatically expand
   // to ALL non-heavy game-owned .uasset/.uexp files (never skip just because Pass 1 found 3 stray strings!)
   const gameLocresEntryCount = allEntriesRaw.filter(
     (e) =>
       e.assetType === 'locres' &&
+      !e.isModResource &&
       !isEngineOwnedOwnership(e.ownership) &&
       !e.filePath.toLowerCase().startsWith('engine/'),
   ).length;
+  tCoverageEvalEnd = Date.now();
+  const tAdaptiveEscalationStart = tCoverageEvalEnd;
   const shouldRunAdaptivePass2 = profile !== 'localization_only' && gameLocresEntryCount < 50 && archiveListings.length > 0;
   if (shouldRunAdaptivePass2) {
     const adaptiveCap = 6000;
@@ -1120,6 +1256,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       if (additionalTargets.length === 0) continue;
 
       adaptiveEscalationTriggered = true;
+      escalatedResources += additionalTargets.length;
       const isPak = listing.arch.format === '.pak';
       let extraOk = false;
       if (isPak) {
@@ -1143,32 +1280,68 @@ export async function autoAnalyzeAndExtractGame(params: {
         }
       }
 
-      if (extraOk && fs.existsSync(listing.archOutDir)) {
-        const extraUassets = collectFilesRecursively(listing.archOutDir, new Set(['.uasset']));
-        const extraUexps = collectFilesRecursively(listing.archOutDir, new Set(['.uexp']));
-        bpUassetFilesFound = Math.max(bpUassetFilesFound, extraUassets.length);
-        bpUexpFilesFound = Math.max(bpUexpFilesFound, extraUexps.length);
-        const extraUeJson = path.join(listing.archOutDir, '_qartu_uasset_strings_pass2.json');
-        const extraUeRes = await runExtractStrings({
-          toolsDir: params.toolsDir,
-          inputPath: listing.archOutDir,
-          outputJsonPath: extraUeJson,
-          includeNormalExports: true,
-        });
-        if (extraUeRes.ok) {
-          ueHelperUsed = true;
-          examinedAssetsCount += extraUeRes.examinedAssets ?? extraUeRes.parsedAssets ?? additionalTargets.length;
-          recordUeHelperDiagnostics(extraUeRes, listing.arch.relativePath, `res_ue_p2_${listing.index}`);
-          if (extraUeRes.entries.length > 0) {
-            ingestUeHelperEntries(
-              extraUeRes.entries,
-              listing.arch.relativePath,
-              listing.mountPoint,
-              `res_ue_p2_${listing.index}`,
-            );
+      if (!extraOk) {
+        const archDirKey = path.dirname(listing.absArch).toLowerCase();
+        if (!cueFallbackRanForDirs.has(`${archDirKey}::p2`)) {
+          cueFallbackRanForDirs.add(`${archDirKey}::p2`);
+          try {
+            const cueRes = await runUeHelper({
+              toolsDir: params.toolsDir,
+              mode: 'extract-pak-loc',
+              inputPath: path.dirname(listing.absArch),
+              outputPath: listing.archOutDir,
+              aesKey: params.aesKey,
+            });
+            if (cueRes.ok) {
+              ueHelperUsed = true;
+              extraOk = true;
+            }
+          } catch {
+            // Non-fatal
           }
-        } else if (extraUeRes.error) {
-          warnings.push(`${listing.arch.relativePath} (adaptive QartuUeHelper): ${extraUeRes.error}`);
+        }
+      }
+
+      if (extraOk && fs.existsSync(listing.archOutDir)) {
+        const allArchUassets = collectFilesRecursively(listing.archOutDir, new Set(['.uasset']));
+        const allArchUexps = collectFilesRecursively(listing.archOutDir, new Set(['.uexp']));
+        bpUassetFilesFound = Math.max(bpUassetFilesFound, allArchUassets.length);
+        bpUexpFilesFound = Math.max(bpUexpFilesFound, allArchUexps.length);
+
+        // Incremental Pass 2: ONLY parse .uasset files newly unpacked in Pass 2 — NEVER re-parse Pass 1 .uasset files!
+        const newPass2Uassets = allArchUassets.filter(
+          (urel) => !listing.pass1UassetRels.has(urel.replace(/\\/g, '/').toLowerCase()),
+        );
+        const skippedPass1Here = allArchUassets.length - newPass2Uassets.length;
+        pass2SkippedPass1Uassets += skippedPass1Here;
+        duplicateOperationsAvoided += skippedPass1Here;
+
+        if (newPass2Uassets.length > 0) {
+          const pass2ListJson = path.join(listing.archOutDir, '_qartu_uasset_pass2_filelist.json');
+          fs.writeFileSync(pass2ListJson, JSON.stringify(newPass2Uassets), 'utf-8');
+          const extraUeJson = path.join(listing.archOutDir, '_qartu_uasset_strings_pass2.json');
+          const extraUeRes = await runExtractStrings({
+            toolsDir: params.toolsDir,
+            inputPath: listing.archOutDir,
+            outputJsonPath: extraUeJson,
+            includeNormalExports: true,
+            fileListPath: pass2ListJson,
+          });
+          if (extraUeRes.ok) {
+            ueHelperUsed = true;
+            examinedAssetsCount += extraUeRes.examinedAssets ?? extraUeRes.parsedAssets ?? newPass2Uassets.length;
+            recordUeHelperDiagnostics(extraUeRes, listing.arch.relativePath, `res_ue_p2_${listing.index}`);
+            if (extraUeRes.entries.length > 0) {
+              ingestUeHelperEntries(
+                extraUeRes.entries,
+                listing.arch.relativePath,
+                listing.mountPoint,
+                `res_ue_p2_${listing.index}`,
+              );
+            }
+          } else if (extraUeRes.error) {
+            warnings.push(`${listing.arch.relativePath} (adaptive QartuUeHelper): ${extraUeRes.error}`);
+          }
         }
       }
       if (expanded.skipped.length > 0) {
@@ -1186,12 +1359,15 @@ export async function autoAnalyzeAndExtractGame(params: {
       );
     }
   }
+  tAdaptiveEscalationEnd = Date.now();
+  const tFontsStart = tAdaptiveEscalationEnd;
 
-  // 2b. Discover game-specific UI & FontFace/CompositeFont .uasset fonts on initial import
+  // 2b. Discover game-specific UI & FontFace/CompositeFont .uasset fonts on initial import (cached & skipped when no archives exist)
   if (profile !== 'localization_only') {
     const fontScanCache = path.join(projectExtractRoot, '_font_scan_cache');
     fs.mkdirSync(fontScanCache, { recursive: true });
     const archiveFontScanJson = path.join(fontScanCache, 'archive-fonts.json');
+    const archiveFontSigJson = path.join(fontScanCache, 'archive-fonts-sig.json');
     const fontIndexByNormPath = new Map<string, number>();
     for (let idx = 0; idx < fonts.length; idx += 1) {
       const norm = fonts[idx].internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
@@ -1238,53 +1414,126 @@ export async function autoAnalyzeAndExtractGame(params: {
       }
     };
 
-    const archFontScanRes = await runUeHelper({
-      toolsDir: params.toolsDir,
-      mode: 'scan-archive-fonts',
-      inputPath: safeGameDir,
-      outputPath: fontScanCache,
-      extraJsonPath: archiveFontScanJson,
-      aesKey: params.aesKey,
-    });
-    if (archFontScanRes.ok && fs.existsSync(archiveFontScanJson)) {
-      ueHelperUsed = true;
-      try {
-        const parsed = JSON.parse(fs.readFileSync(archiveFontScanJson, 'utf-8')) as {
-          fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
-        };
-        if (Array.isArray(parsed.fonts)) {
-          registerDiscoveredFontDtos(parsed.fonts, 'CUE4Parse');
-        }
-      } catch {
-        // Non-fatal: fallback inspect-fonts below still covers extracted assets
-      }
+    if (archiveAssets.length === 0) {
+      // No .pak/.utoc containers on disk — skip CUE4Parse archive font mount completely!
+      fontScanSkippedOrCached += 1;
+      duplicateOperationsAvoided += 1;
     } else {
-      const inspectRes = await runUeHelper({
-        toolsDir: params.toolsDir,
-        mode: 'inspect-fonts',
-        inputPath: projectExtractRoot,
-        outputPath: fontScanCache,
-      });
-      if (inspectRes.ok && inspectRes.stdout.trim()) {
-        ueHelperUsed = true;
+      // Check persistent mtime+size signature cache before spawning heavy CUE4Parse mount
+      const archSignature = archiveAssets.map((a) => {
         try {
-          const parsed = JSON.parse(inspectRes.stdout) as {
-            fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
-          };
-          if (Array.isArray(parsed.fonts)) {
-            registerDiscoveredFontDtos(parsed.fonts);
+          const abs = path.join(safeGameDir, a.relativePath);
+          const st = fs.statSync(abs);
+          return `${a.relativePath}|${st.size}|${st.mtimeMs}`;
+        } catch {
+          return `${a.relativePath}|${a.sizeBytes}|0`;
+        }
+      }).join(';');
+
+      let servedFromCache = false;
+      if (fs.existsSync(archiveFontScanJson) && fs.existsSync(archiveFontSigJson)) {
+        try {
+          const sigObj = JSON.parse(fs.readFileSync(archiveFontSigJson, 'utf-8')) as { signature?: string };
+          if (sigObj.signature === archSignature) {
+            const parsed = JSON.parse(fs.readFileSync(archiveFontScanJson, 'utf-8')) as {
+              fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
+            };
+            if (Array.isArray(parsed.fonts)) {
+              registerDiscoveredFontDtos(parsed.fonts, 'CUE4Parse (cached)');
+              servedFromCache = true;
+              fontScanSkippedOrCached += 1;
+              cachedResourcesReused += 1;
+              duplicateOperationsAvoided += 1;
+            }
           }
         } catch {
-          // ignore unparseable inspect-fonts stdout
+          // Cache invalid — regenerate below
+        }
+      }
+
+      if (!servedFromCache) {
+        const archFontScanRes = await runUeHelper({
+          toolsDir: params.toolsDir,
+          mode: 'scan-archive-fonts',
+          inputPath: safeGameDir,
+          outputPath: fontScanCache,
+          extraJsonPath: archiveFontScanJson,
+          aesKey: params.aesKey,
+        });
+        if (archFontScanRes.ok && fs.existsSync(archiveFontScanJson)) {
+          ueHelperUsed = true;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(archiveFontScanJson, 'utf-8')) as {
+              fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
+            };
+            if (Array.isArray(parsed.fonts)) {
+              registerDiscoveredFontDtos(parsed.fonts, 'CUE4Parse');
+              fs.writeFileSync(archiveFontSigJson, JSON.stringify({ signature: archSignature }), 'utf-8');
+            }
+          } catch {
+            // Non-fatal
+          }
+        } else if (collectFilesRecursively(projectExtractRoot, new Set(['.uasset', '.ufont', '.ttf', '.otf'])).length > 0) {
+          const inspectRes = await runUeHelper({
+            toolsDir: params.toolsDir,
+            mode: 'inspect-fonts',
+            inputPath: projectExtractRoot,
+            outputPath: fontScanCache,
+          });
+          if (inspectRes.ok && inspectRes.stdout.trim()) {
+            ueHelperUsed = true;
+            try {
+              const parsed = JSON.parse(inspectRes.stdout) as {
+                fonts?: Array<Parameters<typeof inspectDiscoveredFontDtoToAsset>[0]['dto']>;
+              };
+              if (Array.isArray(parsed.fonts)) {
+                registerDiscoveredFontDtos(parsed.fonts);
+              }
+            } catch {
+              // ignore unparseable inspect-fonts stdout
+            }
+          }
+        } else {
+          fontScanSkippedOrCached += 1;
+          duplicateOperationsAvoided += 1;
         }
       }
     }
   }
+  tFontsEnd = Date.now();
+  const tLangFilterStart = tFontsEnd;
+
+  // Separate pre-existing translated ~mods entries from base game entries so existing mods do not mask/corrupt base extraction
+  const baseEntriesRaw = allEntriesRaw.filter((e) => !e.isModResource);
+  const modEntriesRaw = allEntriesRaw.filter((e) => Boolean(e.isModResource));
+  const effectiveEntriesRaw =
+    baseEntriesRaw.length > 0
+      ? baseEntriesRaw
+      : modEntriesRaw;
+  if (baseEntriesRaw.length > 0 && modEntriesRaw.length > 0) {
+    warnings.push(
+      `Isolated ${modEntriesRaw.length} entry/entries from pre-existing mod archive(s) (~mods/*_P.pak) so base game source strings (${baseEntriesRaw.length}) remain intact.`,
+    );
+  }
+
+  let scanMode: ScanMode = 'original_game';
+  if (baseEntriesRaw.length > 0 && modEntriesRaw.length > 0) {
+    scanMode = 'mixed';
+  } else if (baseEntriesRaw.length === 0 && modEntriesRaw.length > 0) {
+    scanMode = 'preexisting_translation_pak';
+  } else if (detectedModsList.some((m) => m.kind === 'pak')) {
+    scanMode = 'preexisting_translation_pak';
+  } else if (detectedModsList.some((m) => m.kind === 'loose')) {
+    scanMode = 'preexisting_loose_translations';
+  }
 
   // 3. Automatic Multi-Signal Language Detection & Strict Primary Table Filtering
   const langDetection = detectGameLanguages({
-    resourceReports,
-    entries: allEntriesRaw,
+    resourceReports:
+      baseEntriesRaw.length > 0
+        ? resourceReports.filter((r) => !r.isModResource)
+        : resourceReports,
+    entries: effectiveEntriesRaw,
     gameDir: safeGameDir,
   });
   const detectedCultures = Array.from(
@@ -1384,6 +1633,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     }
   }
 
+  const bpDropReasons: Record<string, number> = {};
   const bpRejectionReasons: Record<string, number> = {};
   let bpRejectedCount = 0;
   let bpDeduplicatedCount = 0;
@@ -1394,8 +1644,11 @@ export async function autoAnalyzeAndExtractGame(params: {
     bpRejectedCount += 1;
     bpRejectionReasons[reason] = (bpRejectionReasons[reason] ?? 0) + 1;
   };
+  const bumpFunnelDrop = (reason: string) => {
+    bpDropReasons[reason] = (bpDropReasons[reason] ?? 0) + 1;
+  };
 
-  for (const entry of allEntriesRaw) {
+  for (const entry of effectiveEntriesRaw) {
     const isUePackageEntry = entry.parserUsed === 'QartuUeHelper' || entry.assetType === 'uasset';
     if (entry.assetType === 'locres') locresEntriesCount += 1;
     else if (entry.assetType === 'string_table') stringTableEntriesCount += 1;
@@ -1405,6 +1658,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     const inclusion = shouldIncludeEntryInPrimaryQueue(entry, selectedPrimaryCulture, profile);
     if (!inclusion.include) {
       excludedEntriesCount += 1;
+      bumpFunnelDrop(inclusion.reason ?? 'excluded');
       if (isUePackageEntry) bumpBpRejection(inclusion.reason ?? 'excluded');
       if (inclusion.reason === 'engine_plugin_resource') ownershipBreakdown.enginePluginExcluded += 1;
       else if (inclusion.reason === 'engine_builtin_resource') ownershipBreakdown.engineExcluded += 1;
@@ -1428,6 +1682,7 @@ export async function autoAnalyzeAndExtractGame(params: {
 
     if (!check.valid) {
       invalidCount += 1;
+      bumpFunnelDrop(`invalid:${check.reason ?? 'unknown'}`);
       if (isUePackageEntry) bumpBpRejection(`invalid:${check.reason ?? 'unknown'}`);
       continue;
     }
@@ -1437,6 +1692,7 @@ export async function autoAnalyzeAndExtractGame(params: {
     const sig = `${entryCulture}::${entry.namespace}::${entry.sourceKey}::${entry.sourceText}`;
     if (globalSig.has(sig)) {
       duplicateCount += 1;
+      bumpFunnelDrop('duplicate_entry');
       if (isUePackageEntry) bpDeduplicatedCount += 1;
       continue;
     }
@@ -1459,15 +1715,16 @@ export async function autoAnalyzeAndExtractGame(params: {
   for (const cand of advancedCandidates) {
     if (cand.assetType === 'string_table') stringTableEntriesCount += 1;
     else if (cand.assetType === 'data_table') dataTableEntriesCount += 1;
+    const reason =
+      cand.ownership === 'engine_plugin'
+        ? 'engine_plugin_resource'
+        : cand.ownership === 'engine'
+          ? 'engine_builtin_resource'
+          : cand.sourceKind === 'fstring'
+            ? 'unverified_uasset_fstring'
+            : 'advanced_candidate_excluded';
+    bumpFunnelDrop(reason);
     if (cand.parserUsed === 'QartuUeHelper' || cand.assetType === 'uasset') {
-      const reason =
-        cand.ownership === 'engine_plugin'
-          ? 'engine_plugin_resource'
-          : cand.ownership === 'engine'
-            ? 'engine_builtin_resource'
-            : cand.sourceKind === 'fstring'
-              ? 'unverified_uasset_fstring'
-              : 'advanced_candidate_excluded';
       bumpBpRejection(reason);
     }
     if (cand.ownership === 'engine_plugin') ownershipBreakdown.enginePluginExcluded += 1;
@@ -1500,7 +1757,56 @@ export async function autoAnalyzeAndExtractGame(params: {
     failedPaths: bpFailedPackages.map((fp) => fp.path),
   };
 
-  const elapsedSeconds = Math.round((Date.now() - startMs) / 1000);
+  const nowMs = Date.now();
+  const elapsedSeconds = Math.round((nowMs - startMs) / 1000);
+  const stageTimingsMs: ScanStageTimingsMs = {
+    inventory: Math.max(0, tInventoryEnd - startMs),
+    targetedLoc: Math.max(0, tTargetedLocEnd - tTargetedLocStart),
+    coverageEval: Math.max(0, tCoverageEvalEnd - tCoverageEvalStart),
+    adaptiveEscalation: Math.max(0, tAdaptiveEscalationEnd - tAdaptiveEscalationStart),
+    fonts: Math.max(0, tFontsEnd - tFontsStart),
+    languageAndFilter: Math.max(0, nowMs - tLangFilterStart),
+    total: Math.max(0, nowMs - startMs),
+  };
+
+  const skippedByOwnership = ownershipBreakdown.engineExcluded + ownershipBreakdown.enginePluginExcluded;
+  const avoidanceMetrics: ScanAvoidanceMetrics = {
+    totalScannedResources: assets.length + totalListedArchiveEntries,
+    totalParsedResources: resourceReports.filter((r) => r.status === 'parsed').length,
+    cachedResourcesReused,
+    duplicateOperationsAvoided,
+    skippedByOwnership,
+    escalatedResources,
+    pass2SkippedPass1Uassets,
+    fontScanSkippedOrCached,
+  };
+
+  const locmetaDiscoveredReports = resourceReports.filter(
+    (r) => r.resourceType === 'LOCALIZATION_RESOURCE' && r.internalPath.toLowerCase().endsWith('.locmeta'),
+  );
+  const locresDiscoveredReports = resourceReports.filter(
+    (r) => r.resourceType === 'LOCALIZATION_RESOURCE' && r.internalPath.toLowerCase().endsWith('.locres'),
+  );
+  const funnelDiagnostics: ScanFunnelDiagnostics = {
+    discoveredContainers: archiveAssets.length,
+    listedArchiveEntries: totalListedArchiveEntries,
+    targetedLocPaths: totalTargetedLocPaths,
+    extractedLocFiles: totalExtractedLocFiles + looseSupportedRels.length,
+    locmetaFilesFound: locmetaDiscoveredReports.length,
+    locmetaParsed: locmetaDiscoveredReports.filter((r) => r.status === 'parsed').length,
+    locresFilesFound: locresDiscoveredReports.length,
+    locresParsed: locresDiscoveredReports.filter((r) => r.status === 'parsed').length,
+    uassetPackagesFound: blueprintDiagnostics.uassetFilesFound,
+    uassetPackagesParsed: blueprintDiagnostics.packagesParsed,
+    uassetExportsInspected: blueprintDiagnostics.exportsInspected,
+    ftextCandidatesFound: blueprintDiagnostics.ftextValuesDiscovered,
+    kismetTextConstFound: blueprintDiagnostics.kismetTextConstantsFound,
+    rawExtractedEntries: effectiveEntriesRaw.length,
+    entriesValidated: filteredEntries.length + duplicateCount,
+    entriesDeduplicated: duplicateCount,
+    finalPrimaryQueueEntries: filteredEntries.length,
+    droppedReasons: bpDropReasons,
+  };
 
   const counts: ExtractionScanCounts = {
     archivesInspected: archivesInspectedCount,
@@ -1596,6 +1902,8 @@ export async function autoAnalyzeAndExtractGame(params: {
     engine: inspected.engine ?? 'Unknown',
     steamAppId,
     profile,
+    scanMode,
+    detectedMods: detectedModsList.length > 0 ? detectedModsList : undefined,
     totalArchivesScanned: archivesInspectedCount,
     extractedLocalizationFiles: extractedLocalizationFilesCount,
     extractedFontFiles: fonts.length,
@@ -1614,6 +1922,9 @@ export async function autoAnalyzeAndExtractGame(params: {
     blueprintDiagnostics,
     adaptivePlan,
     locmetaFiles: adaptivePlan.locmetaAssociations.length > 0 ? adaptivePlan.locmetaAssociations : undefined,
+    stageTimingsMs,
+    avoidanceMetrics,
+    funnelDiagnostics,
     nextRecommendedAction,
     adaptiveEscalationTriggered,
     counts,

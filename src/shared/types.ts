@@ -414,6 +414,7 @@ export interface TranslationEntry {
   objectPath?: string;
   owningPackage?: string;
   ownership?: LocalizationTargetOwnership;
+  isModResource?: boolean;
 }
 
 export interface ValidationIssue {
@@ -1682,11 +1683,85 @@ export interface UeAdaptiveExtractionPlan {
   };
 }
 
+export type ScanMode =
+  | 'original_game'
+  | 'preexisting_loose_translations'
+  | 'preexisting_translation_pak'
+  | 'mixed';
+
+export interface PreexistingTranslationModInfo {
+  path: string;
+  kind: 'pak' | 'loose';
+  cultures: string[];
+  entryCount: number;
+  detectedScripts: string[];
+}
+
+export interface ScanStageTimingsMs {
+  inventory: number;
+  targetedLoc: number;
+  coverageEval: number;
+  adaptiveEscalation: number;
+  fonts: number;
+  languageAndFilter: number;
+  total: number;
+}
+
+export interface ScanAvoidanceMetrics {
+  totalScannedResources: number;
+  totalParsedResources: number;
+  cachedResourcesReused: number;
+  duplicateOperationsAvoided: number;
+  skippedByOwnership: number;
+  escalatedResources: number;
+  pass2SkippedPass1Uassets: number;
+  fontScanSkippedOrCached: number;
+}
+
+export interface ScanFunnelDiagnostics {
+  discoveredContainers: number;
+  listedArchiveEntries: number;
+  targetedLocPaths: number;
+  extractedLocFiles: number;
+  locmetaFilesFound: number;
+  locmetaParsed: number;
+  locresFilesFound: number;
+  locresParsed: number;
+  uassetPackagesFound: number;
+  uassetPackagesParsed: number;
+  uassetExportsInspected: number;
+  ftextCandidatesFound: number;
+  kismetTextConstFound: number;
+  rawExtractedEntries: number;
+  entriesValidated: number;
+  entriesDeduplicated: number;
+  finalPrimaryQueueEntries: number;
+  droppedReasons: Record<string, number>;
+}
+
+export interface LocalizationOutputPathPreviewItem {
+  targetName: string;
+  projectRoot: string;
+  sourceCulture: string;
+  ownership: LocalizationTargetOwnership;
+  existingSourcePaths: string[];
+  existingTranslatedPaths: string[];
+  newOutputPaths: string[];
+  replacedOutputPaths: string[];
+  pakVirtualPaths: string[];
+  physicalLoosePaths: string[];
+  modsPakDir?: string;
+  confidence: 'verified_locmeta' | 'verified_source_locres' | 'inferred_from_project_root';
+  confidenceDetail: string;
+}
+
 export interface AutoExtractionSummary {
   gameName: string;
   engine: GameEngineType;
   steamAppId?: string;
   profile: ExtractionProfile;
+  scanMode?: ScanMode;
+  detectedMods?: PreexistingTranslationModInfo[];
   totalArchivesScanned: number;
   extractedLocalizationFiles: number;
   extractedFontFiles: number;
@@ -1705,6 +1780,9 @@ export interface AutoExtractionSummary {
   blueprintDiagnostics?: BlueprintExtractionDiagnostics;
   adaptivePlan?: UeAdaptiveExtractionPlan;
   locmetaFiles?: LocmetaInspectionRecord[];
+  stageTimingsMs?: ScanStageTimingsMs;
+  avoidanceMetrics?: ScanAvoidanceMetrics;
+  funnelDiagnostics?: ScanFunnelDiagnostics;
   nextRecommendedAction?: string;
   adaptiveEscalationTriggered?: boolean;
   counts: ExtractionScanCounts;

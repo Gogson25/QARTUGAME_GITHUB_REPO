@@ -1501,6 +1501,22 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                     )}
                   </div>
                 )}
+                {(autoSummary.scanMode || autoSummary.stageTimingsMs) && (
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[var(--qg-text-muted)]">
+                    {autoSummary.scanMode && <span>Mode: {autoSummary.scanMode}</span>}
+                    {autoSummary.detectedMods && autoSummary.detectedMods.length > 0 && (
+                      <span className="text-[var(--qg-warning)]">
+                        Mod isolated: {autoSummary.detectedMods.map((m) => m.path).join(', ')}
+                      </span>
+                    )}
+                    {autoSummary.stageTimingsMs && (
+                      <span>Total: {(autoSummary.stageTimingsMs.total / 1000).toFixed(2)}s</span>
+                    )}
+                    {autoSummary.avoidanceMetrics && autoSummary.avoidanceMetrics.pass2SkippedPass1Uassets > 0 && (
+                      <span>Pass1 skipped in Pass2: {autoSummary.avoidanceMetrics.pass2SkippedPass1Uassets}</span>
+                    )}
+                  </div>
+                )}
               </InlineNotice>
             )}
 

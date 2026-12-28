@@ -1,5 +1,6 @@
 import type {
   CultureActivationStrategy,
+  ExtractionResourceReport,
   FontBuildManifestEntry,
   FontRenderingReport,
   FontVerificationStage,
@@ -9,6 +10,9 @@ import type {
   GameProject,
   IntegrationApplyMode,
   LocalizationActivationReport,
+  LocalizationOutputPathPreviewItem,
+  LocalizationTargetOwnership,
+  LocmetaInspectionRecord,
   PakIndexVerificationReport,
   TranslationEntry,
   UserFontItem,
@@ -150,10 +154,11 @@ export function resolveTargetUeModsDir(project?: GameProject | null, explicitOve
       return DEFAULT_UNREAL_MODS_DIR;
     }
 
-    if (project.gameDir?.trim()) {
-      const inferred = inferUnrealRootFromModsPath(project.gameDir);
+    const cleanGameDir = project.gameDir?.trim();
+    if (cleanGameDir && cleanGameDir.toLowerCase() !== 'imported files') {
+      const inferred = inferUnrealRootFromModsPath(cleanGameDir);
       if (inferred) return inferred.modsDir;
-      const clean = project.gameDir.trim().replace(/[\\/]+$/, '');
+      const clean = cleanGameDir.replace(/[\\/]+$/, '');
       const sep = clean.includes('\\') && !clean.includes('/') ? '\\' : '/';
       const rootPrefix = determineProjectRootPrefix(project);
       if (rootPrefix && rootPrefix.toLowerCase() !== 'game' && rootPrefix.toLowerCase() !== 'content') {
@@ -161,6 +166,9 @@ export function resolveTargetUeModsDir(project?: GameProject | null, explicitOve
       }
       return `${clean}${sep}Content${sep}Paks${sep}~mods`;
     }
+
+    // Named project without a gameDir/patchInstallPath must not fall back to another game's ~mods folder
+    return '';
   }
 
   return DEFAULT_UNREAL_MODS_DIR;
@@ -904,6 +912,207 @@ export function previewLocalizationOutputPaths(params: {
   }
 
   return cultures.map((c) => `${root}/Content/Localization/${target}/${c}/${file}`);
+}
+
+/**
+ * Builds structured, provenance-verified per-target localization output previews separating
+ * existing source paths, pre-existing translated paths, newly created vs replaced output paths,
+ * virtual PAK paths (`../../../...`), and physical loose paths.
+ */
+export function buildLocalizationOutputPreview(params: {
+  entries: TranslationEntry[];
+  project?: GameProject | null;
+  fonts?: GameFontAsset[];
+  targetCulture: string;
+  strategy: CultureActivationStrategy;
+  overrideCultures: string[];
+  locmetaRecords?: LocmetaInspectionRecord[];
+  resourceReports?: ExtractionResourceReport[];
+  modsPakDir?: string;
+}): LocalizationOutputPathPreviewItem[] {
+  const targetCulture = (params.targetCulture || params.project?.targetLanguage || 'ka').trim() || 'ka';
+  const targetCultureLower = targetCulture.toLowerCase();
+  const fallbackRoot = determineProjectRootPrefix(params.project, params.fonts);
+  const overrideList = params.overrideCultures.length > 0 ? params.overrideCultures : ['en'];
+  const fallbackCulture = overrideList[0] || 'en';
+
+  const locmetaPool =
+    params.locmetaRecords ?? params.project?.adaptivePlan?.locmetaAssociations ?? [];
+  const reportPool =
+    params.resourceReports ?? params.project?.lastExtractionResources ?? [];
+
+  const detectedTargets = detectLocalizationTargetsFromEntries(
+    params.entries,
+    fallbackRoot,
+    fallbackCulture,
+  );
+  const nonEngineTargets = detectedTargets.filter((t) => !t.isEngineResource && t.projectRoot !== 'Engine');
+  let activeTargets = nonEngineTargets.length > 0 ? nonEngineTargets : detectedTargets;
+
+  if (activeTargets.length === 0) {
+    const primaryMeta =
+      locmetaPool.find((m) => m.ownership === 'game' || m.ownership === 'third_party_plugin' || m.ownership === 'plugin') ??
+      locmetaPool[0];
+    const syntheticTargetName = primaryMeta?.targetName || 'Game';
+    const syntheticCulture = primaryMeta?.nativeCulture || fallbackCulture;
+    activeTargets = [
+      {
+        projectRoot: fallbackRoot || 'Game',
+        targetName: syntheticTargetName,
+        sourceCulture: syntheticCulture,
+        fileName: `${syntheticTargetName}.locres`,
+        isEngineResource: false,
+        entries: [],
+      },
+    ];
+  }
+
+  const resolvedModsDir = params.modsPakDir?.trim() || resolveTargetUeModsDir(params.project);
+  const rawGameDir = params.project?.gameDir?.trim() || '';
+  const hasPhysicalGameDir =
+    rawGameDir.length > 0 &&
+    rawGameDir.toLowerCase() !== 'imported files' &&
+    isAbsoluteFsPath(rawGameDir);
+  const gameDirClean = rawGameDir.replace(/[\\/]+$/, '');
+  const osSep = gameDirClean.includes('\\') && !gameDirClean.includes('/') ? '\\' : '/';
+
+  const normPath = (p: string) => p.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^(\.\.\/)+/, '');
+
+  return activeTargets.map((target) => {
+    const root = target.projectRoot === 'Engine' ? 'Engine' : target.projectRoot || fallbackRoot || 'Game';
+    const targetName = target.targetName || 'Game';
+    const fileName = target.fileName || `${targetName}.locres`;
+    const isEngine = target.isEngineResource || root.toLowerCase() === 'engine';
+
+    const matchedMeta = locmetaPool.find((m) => {
+      const mNorm = normPath(m.internalPath).toLowerCase();
+      const targetMatch = m.targetName.toLowerCase() === targetName.toLowerCase();
+      if (!targetMatch) return false;
+      if (isEngine) return m.ownership === 'engine' || m.ownership === 'engine_plugin';
+      if (root && mNorm.startsWith(`${root.toLowerCase()}/`)) return true;
+      return m.ownership !== 'engine' && m.ownership !== 'engine_plugin';
+    });
+
+    const ownership: LocalizationTargetOwnership = isEngine
+      ? matchedMeta?.ownership || 'engine'
+      : matchedMeta?.ownership || 'game';
+
+    const targetLocToken = `/content/localization/${targetName.toLowerCase()}/`;
+    const matchingReports = reportPool.filter((r) => {
+      const np = normPath(r.internalPath).toLowerCase();
+      return np.endsWith('.locres') && (np.includes(targetLocToken) || np.endsWith(`/${fileName.toLowerCase()}`));
+    });
+
+    const existingSourceSet = new Map<string, string>();
+    const existingTranslatedSet = new Map<string, string>();
+
+    const recordExistingPath = (rawPath: string, opts?: { isMod?: boolean; cultureHint?: string }) => {
+      const clean = normPath(rawPath);
+      if (!clean || !clean.toLowerCase().endsWith('.locres')) return;
+      const key = clean.toLowerCase();
+      const det = detectLocalizationCulture(clean);
+      const cult = (opts?.cultureHint || det.culture || '').trim().toLowerCase();
+      const isTranslated =
+        Boolean(opts?.isMod) ||
+        (cult !== '' && cult !== 'unknown' && cult === targetCultureLower);
+      if (isTranslated) {
+        if (!existingTranslatedSet.has(key)) existingTranslatedSet.set(key, clean);
+      } else {
+        if (!existingSourceSet.has(key)) existingSourceSet.set(key, clean);
+      }
+    };
+
+    for (const e of target.entries) {
+      if ((e.filePath || '').toLowerCase().endsWith('.locres')) {
+        recordExistingPath(e.filePath, {
+          isMod: Boolean(e.isModResource),
+          cultureHint: e.sourceCulture || e.sourceLang,
+        });
+      }
+    }
+    for (const rep of matchingReports) {
+      recordExistingPath(rep.internalPath, {
+        isMod: Boolean(rep.isModResource) || /[/\\]~mods[/\\]/i.test(rep.archivePath || ''),
+        cultureHint: rep.detectedLanguage,
+      });
+    }
+    for (const assoc of matchedMeta?.associatedLocresPaths ?? []) {
+      recordExistingPath(assoc);
+    }
+
+    const existingSourcePaths = Array.from(existingSourceSet.values());
+    const existingTranslatedPaths = Array.from(existingTranslatedSet.values());
+
+    const desiredLocresPaths = previewLocalizationOutputPaths({
+      projectRoot: root,
+      targetName,
+      fileName,
+      targetCulture,
+      strategy: params.strategy,
+      overrideCultures: overrideList,
+    });
+
+    const desiredOutputPaths = [...desiredLocresPaths];
+    if (
+      matchedMeta &&
+      (params.strategy === 'new_culture' || params.strategy === 'both')
+    ) {
+      const metaRel = `${root}/Content/Localization/${targetName}/${targetName}.locmeta`;
+      if (!desiredOutputPaths.some((p) => p.toLowerCase() === metaRel.toLowerCase())) {
+        desiredOutputPaths.push(metaRel);
+      }
+    }
+
+    const existingAllLower = new Set<string>([
+      ...existingSourcePaths.map((p) => p.toLowerCase()),
+      ...existingTranslatedPaths.map((p) => p.toLowerCase()),
+      ...(matchedMeta ? [normPath(matchedMeta.internalPath).toLowerCase()] : []),
+    ]);
+
+    const replacedOutputPaths: string[] = [];
+    const newOutputPaths: string[] = [];
+    for (const outPath of desiredOutputPaths) {
+      if (existingAllLower.has(normPath(outPath).toLowerCase())) {
+        replacedOutputPaths.push(outPath);
+      } else {
+        newOutputPaths.push(outPath);
+      }
+    }
+
+    const pakVirtualPaths = desiredOutputPaths.map((p) => `../../../${normPath(p)}`);
+    const physicalLoosePaths = hasPhysicalGameDir
+      ? desiredOutputPaths.map((p) => `${gameDirClean}${osSep}${normPath(p).replace(/\//g, osSep)}`)
+      : [];
+
+    let confidence: LocalizationOutputPathPreviewItem['confidence'];
+    let confidenceDetail: string;
+    if (matchedMeta && matchedMeta.status === 'parsed') {
+      confidence = 'verified_locmeta';
+      confidenceDetail = `Verified from ${normPath(matchedMeta.internalPath)} (v${matchedMeta.version}, native=${matchedMeta.nativeCulture || target.sourceCulture})`;
+    } else if (existingSourcePaths.length > 0 || existingTranslatedPaths.length > 0) {
+      confidence = 'verified_source_locres';
+      confidenceDetail = `Verified from discovered ${existingSourcePaths[0] || existingTranslatedPaths[0]}`;
+    } else {
+      confidence = 'inferred_from_project_root';
+      confidenceDetail = `Inferred from project root "${root}" (target "${targetName}", no base .locmeta/.locres present)`;
+    }
+
+    return {
+      targetName,
+      projectRoot: root,
+      sourceCulture: target.sourceCulture || matchedMeta?.nativeCulture || fallbackCulture,
+      ownership,
+      existingSourcePaths,
+      existingTranslatedPaths,
+      newOutputPaths,
+      replacedOutputPaths,
+      pakVirtualPaths,
+      physicalLoosePaths,
+      modsPakDir: resolvedModsDir || undefined,
+      confidence,
+      confidenceDetail,
+    };
+  });
 }
 
 export function diagnoseLocalizationActivation(params: {

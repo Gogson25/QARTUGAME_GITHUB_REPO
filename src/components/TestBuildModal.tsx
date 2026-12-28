@@ -24,14 +24,12 @@ import type {
   WorkflowStage,
 } from '../shared/types';
 import {
+  buildLocalizationOutputPreview,
   computeFontCoveragePct,
-  DEFAULT_UNREAL_MODS_DIR,
   detectAllSourceCultures,
-  detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
   parseCultureList,
-  previewLocalizationOutputPaths,
   resolveTargetUeModsDir,
 } from '../shared/localizationDiagnostics';
 import {
@@ -447,15 +445,14 @@ export function TestBuildModal({
         </InlineNotice>
 
         {(() => {
-          const targets = detectLocalizationTargetsFromEntries(entries, undefined, overrideCulture || 'en');
-          const primary = targets.find((t) => !t.isEngineResource) ?? targets[0];
-          const previewPaths = previewLocalizationOutputPaths({
-            projectRoot: primary?.projectRoot || 'Game',
-            targetName: primary?.targetName || 'Game',
-            fileName: primary?.fileName || 'Game.locres',
+          const previewItems = buildLocalizationOutputPreview({
+            entries,
+            project,
+            fonts,
             targetCulture: project.targetLanguage || 'ka',
             strategy: cultureStrategy,
             overrideCultures: parseCultureList(overrideCulture, 'en'),
+            modsPakDir: resolvedModsTarget,
           });
           const fntDiag = diagnoseFontRendering({ fonts, userFonts, dryRun: true });
           return (
@@ -484,9 +481,28 @@ export function TestBuildModal({
                 <span>{isKa ? 'ჩანაცვლებული:' : 'Replaced:'} {fntDiag.replacedCount}</span>
                 <span>{isKa ? 'დარჩ. ორიგინალი:' : 'Original left:'} {fntDiag.remainingOriginalCount ?? 0}</span>
               </div>
-              <div className="space-y-0.5 font-mono text-[10px] text-[var(--qg-text-muted)]">
-                {previewPaths.map((p) => (
-                  <div key={p} className="truncate">{p}</div>
+              <div className="space-y-1.5 font-mono text-[10px] text-[var(--qg-text-muted)]">
+                {previewItems.map((item) => (
+                  <div
+                    key={`${item.projectRoot}|${item.targetName}`}
+                    className="rounded border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/35 px-2 py-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[var(--qg-text)]">
+                      <span>{item.projectRoot}/{item.targetName}</span>
+                      <span className="text-[9px] uppercase text-[var(--qg-accent-soft)]">{item.confidence}</span>
+                    </div>
+                    {item.replacedOutputPaths.length > 0 && (
+                      <div className="truncate text-[var(--qg-accent-soft)]">
+                        {isKa ? 'ჩანაცვლდება:' : 'Replaced:'} {item.replacedOutputPaths.join(', ')}
+                      </div>
+                    )}
+                    {item.newOutputPaths.length > 0 && (
+                      <div className="truncate text-[var(--qg-success)]">
+                        {isKa ? 'ახალი:' : 'New:'} {item.newOutputPaths.join(', ')}
+                      </div>
+                    )}
+                    <div className="truncate">PAK: {item.pakVirtualPaths.join(', ')}</div>
+                  </div>
                 ))}
               </div>
               {fntDiag.unreplacedFontNames && fntDiag.unreplacedFontNames.length > 0 && (
@@ -607,18 +623,6 @@ export function TestBuildModal({
               <label className="text-[11px] font-medium text-[var(--qg-text-secondary)]">
                 {isKa ? 'სამიზნე ~mods საქაღალდე (.pak / .utoc)' : 'Target ~mods Folder (.pak / .utoc)'}
               </label>
-              {targetModsDir.trim() !== DEFAULT_UNREAL_MODS_DIR && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTargetModsDir(DEFAULT_UNREAL_MODS_DIR);
-                    onUpdateProject(project.id, { patchInstallPath: DEFAULT_UNREAL_MODS_DIR });
-                  }}
-                  className="text-[10px] text-[var(--qg-accent-soft)] hover:underline"
-                >
-                  {isKa ? 'I Have No Change ~mods ჩასმა' : 'Use I Have No Change ~mods'}
-                </button>
-              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -628,7 +632,7 @@ export function TestBuildModal({
                   setTargetModsDir(e.target.value);
                   onUpdateProject(project.id, { patchInstallPath: e.target.value });
                 }}
-                placeholder={DEFAULT_UNREAL_MODS_DIR}
+                placeholder={resolveTargetUeModsDir(project) || 'C:\\Games\\<Game>\\<ProjectRoot>\\Content\\Paks\\~mods'}
                 className="min-w-[220px] flex-1 bg-[var(--qg-surface)] font-mono text-[11px]"
               />
               {isDesktop && window.qartuAPI?.selectOutputDirectory && (

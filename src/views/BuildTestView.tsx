@@ -36,15 +36,14 @@ import type {
   UserFontItem,
 } from '../shared/types';
 import {
+  buildLocalizationOutputPreview,
   computeFontCompatibility,
   computeFontCoveragePct,
-  DEFAULT_UNREAL_MODS_DIR,
   detectAllSourceCultures,
   detectLocalizationTargetsFromEntries,
   diagnoseFontRendering,
   diagnoseLocalizationActivation,
   parseCultureList,
-  previewLocalizationOutputPaths,
   resolveTargetUeModsDir,
 } from '../shared/localizationDiagnostics';
 import { writeLocresOptimizedV3 } from '../shared/parsers/locresParser';
@@ -771,27 +770,82 @@ export function BuildTestView({
 
         {/* Live Pre-Build Output Path Preview */}
         {(() => {
-          const previewPaths = previewLocalizationOutputPaths({
-            projectRoot:
-              primaryDetectedTarget && primaryDetectedTarget.projectRoot !== 'Engine'
-                ? primaryDetectedTarget.projectRoot
-                : liveLocalizationDiag.projectRootPrefix || 'Game',
-            targetName: primaryDetectedTarget?.targetName || 'Game',
-            fileName: primaryDetectedTarget?.fileName || 'Game.locres',
+          const previewItems = buildLocalizationOutputPreview({
+            entries,
+            project,
+            fonts,
             targetCulture: project.targetLanguage || 'ka',
             strategy: cultureStrategy,
             overrideCultures: parseCultureList(overrideCulture, 'en'),
+            modsPakDir: resolvedModsTarget,
           });
           return (
-            <div className="rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-[10px]">
-              <div className="mb-1 font-medium text-[var(--qg-text-muted)]">
-                {isKa ? 'აგებისას ჩაიწერება შემდეგი მისამართები:' : 'Output localization paths to be staged:'}
+            <div className="space-y-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] px-3.5 py-2.5 text-[10px]">
+              <div className="font-medium text-[var(--qg-text-muted)]">
+                {isKa
+                  ? 'აგებისას დასამზადებელი ლოკალიზაციის გზები (სამიზნეების მიხედვით):'
+                  : 'Localization Output Preview by Target & Provenance:'}
               </div>
-              <div className="space-y-0.5 font-mono text-[var(--qg-text-secondary)]">
-                {previewPaths.map((p) => (
-                  <div key={p} className="truncate">{p}</div>
-                ))}
-              </div>
+              {previewItems.map((item) => (
+                <div
+                  key={`${item.projectRoot}|${item.targetName}`}
+                  className="space-y-1 rounded border border-[var(--qg-border)]/70 bg-[var(--qg-rail)]/35 px-2.5 py-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-[var(--qg-text)]">
+                      {item.projectRoot}/{item.targetName} · {item.ownership}
+                    </span>
+                    <span
+                      className={`font-mono text-[9px] uppercase ${
+                        item.confidence === 'verified_locmeta'
+                          ? 'text-[var(--qg-success)]'
+                          : item.confidence === 'verified_source_locres'
+                            ? 'text-[var(--qg-accent-soft)]'
+                            : 'text-[var(--qg-warning)]'
+                      }`}
+                    >
+                      {item.confidence}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[var(--qg-text-muted)]">{item.confidenceDetail}</div>
+                  <div className="space-y-0.5 font-mono text-[var(--qg-text-secondary)]">
+                    {item.existingSourcePaths.length > 0 && (
+                      <div className="truncate">
+                        <span className="text-[var(--qg-text-muted)]">{isKa ? 'წყარო:' : 'Existing source:'} </span>
+                        {item.existingSourcePaths.join(', ')}
+                      </div>
+                    )}
+                    {item.existingTranslatedPaths.length > 0 && (
+                      <div className="truncate">
+                        <span className="text-[var(--qg-text-muted)]">{isKa ? 'არსებული თარგმანი:' : 'Existing translated:'} </span>
+                        {item.existingTranslatedPaths.join(', ')}
+                      </div>
+                    )}
+                    {item.replacedOutputPaths.length > 0 && (
+                      <div className="truncate">
+                        <span className="text-[var(--qg-accent-soft)]">{isKa ? 'ჩანაცვლდება:' : 'Replaced output:'} </span>
+                        {item.replacedOutputPaths.join(', ')}
+                      </div>
+                    )}
+                    {item.newOutputPaths.length > 0 && (
+                      <div className="truncate">
+                        <span className="text-[var(--qg-success)]">{isKa ? 'ახალი:' : 'New output:'} </span>
+                        {item.newOutputPaths.join(', ')}
+                      </div>
+                    )}
+                    <div className="truncate">
+                      <span className="text-[var(--qg-text-muted)]">{isKa ? 'PAK ვირტ.:' : 'PAK virtual:'} </span>
+                      {item.pakVirtualPaths.join(', ')}
+                    </div>
+                    {item.physicalLoosePaths.length > 0 && (
+                      <div className="truncate">
+                        <span className="text-[var(--qg-text-muted)]">{isKa ? 'დისკზე (loose):' : 'Physical loose:'} </span>
+                        {item.physicalLoosePaths.join(', ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           );
         })()}
@@ -802,18 +856,6 @@ export function BuildTestView({
             <label className="text-[11px] font-medium text-[var(--qg-text-secondary)]">
               {isKa ? 'სამიზნე ~mods საქაღალდე (.pak / .utoc)' : 'Target ~mods Folder (.pak / .utoc)'}
             </label>
-            {targetModsDir.trim() !== DEFAULT_UNREAL_MODS_DIR && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTargetModsDir(DEFAULT_UNREAL_MODS_DIR);
-                  onUpdateProject?.(project.id, { patchInstallPath: DEFAULT_UNREAL_MODS_DIR });
-                }}
-                className="text-[10px] text-[var(--qg-accent-soft)] hover:underline"
-              >
-                {isKa ? 'I Have No Change ~mods ჩასმა' : 'Use I Have No Change ~mods'}
-              </button>
-            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Input
@@ -823,7 +865,7 @@ export function BuildTestView({
                 setTargetModsDir(e.target.value);
                 onUpdateProject?.(project.id, { patchInstallPath: e.target.value });
               }}
-              placeholder={DEFAULT_UNREAL_MODS_DIR}
+              placeholder={resolveTargetUeModsDir(project) || 'C:\\Games\\<Game>\\<ProjectRoot>\\Content\\Paks\\~mods'}
               className="min-w-[260px] flex-1 font-mono text-[11px]"
             />
             {isDesktop && window.qartuAPI?.selectOutputDirectory && (

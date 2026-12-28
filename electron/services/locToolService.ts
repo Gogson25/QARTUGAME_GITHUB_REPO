@@ -272,6 +272,8 @@ export async function extractStringsWithUeHelper(params: {
   inputPath: string;
   outputJsonPath: string;
   includeNormalExports?: boolean;
+  fileListPath?: string;
+  skipListPath?: string;
 }): Promise<{
   ok: boolean;
   entries: UeHelperStringEntry[];
@@ -284,15 +286,21 @@ export async function extractStringsWithUeHelper(params: {
   kismetTextConstantsFound?: number;
   blueprintPackagesDiscovered?: number;
   blueprintPackagesParsed?: number;
+  binaryFallbackRecoveredCount?: number;
   failedPackages?: Array<{ path: string; reason: string }>;
   error?: string;
 }> {
+  const extraArgs: string[] = [];
+  if (params.includeNormalExports) extraArgs.push('--include-normal-exports');
+  if (params.fileListPath) extraArgs.push('--file-list', path.resolve(params.fileListPath));
+  if (params.skipListPath) extraArgs.push('--skip-list', path.resolve(params.skipListPath));
+
   const res = await runUeHelper({
     toolsDir: params.toolsDir,
     mode: 'extract-strings',
     inputPath: params.inputPath,
     outputPath: params.outputJsonPath,
-    extraArgs: params.includeNormalExports ? ['--include-normal-exports'] : undefined,
+    extraArgs: extraArgs.length > 0 ? extraArgs : undefined,
   });
   if (!res.ok) {
     return { ok: false, entries: [], warnings: [], error: res.error ?? 'QartuUeHelper extraction failed.' };
@@ -312,6 +320,7 @@ export async function extractStringsWithUeHelper(params: {
       kismetTextConstantsFound?: number;
       blueprintPackagesDiscovered?: number;
       blueprintPackagesParsed?: number;
+      binaryFallbackRecoveredCount?: number;
       failedPackages?: Array<{ path: string; reason: string }>;
     };
     return {
@@ -326,6 +335,8 @@ export async function extractStringsWithUeHelper(params: {
       kismetTextConstantsFound: typeof parsed.kismetTextConstantsFound === 'number' ? parsed.kismetTextConstantsFound : undefined,
       blueprintPackagesDiscovered: typeof parsed.blueprintPackagesDiscovered === 'number' ? parsed.blueprintPackagesDiscovered : undefined,
       blueprintPackagesParsed: typeof parsed.blueprintPackagesParsed === 'number' ? parsed.blueprintPackagesParsed : undefined,
+      binaryFallbackRecoveredCount:
+        typeof parsed.binaryFallbackRecoveredCount === 'number' ? parsed.binaryFallbackRecoveredCount : undefined,
       failedPackages: Array.isArray(parsed.failedPackages) ? parsed.failedPackages : undefined,
     };
   } catch (err) {
