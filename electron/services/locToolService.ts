@@ -2,7 +2,13 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { appendAll } from '../../src/shared/arrayUtils.js';
+import {
+  classifyUassetSerializationFailure,
+  summarizeSerializationAnomalies,
+  type UeSerializationAnomaly,
+} from '../../src/shared/parsers/serializationAnomaly.js';
 import { getInstalledToolExecutable } from './dependencyManager.js';
+import { getAppLogger } from './loggerService.js';
 
 export interface ToolRunResult {
   ok: boolean;
@@ -288,6 +294,7 @@ export async function extractStringsWithUeHelper(params: {
   blueprintPackagesParsed?: number;
   binaryFallbackRecoveredCount?: number;
   failedPackages?: Array<{ path: string; reason: string }>;
+  anomalies?: UeSerializationAnomaly[];
   error?: string;
 }> {
   const extraArgs: string[] = [];
@@ -303,7 +310,17 @@ export async function extractStringsWithUeHelper(params: {
     extraArgs: extraArgs.length > 0 ? extraArgs : undefined,
   });
   if (!res.ok) {
-    return { ok: false, entries: [], warnings: [], error: res.error ?? 'QartuUeHelper extraction failed.' };
+    const error = res.error ?? 'QartuUeHelper extraction failed.';
+    const anomaly = classifyUassetSerializationFailure(params.inputPath, error);
+    getAppLogger()?.recordAnomaly(anomaly, {
+      stage: 'uehelper:extract-strings',
+      meta: {
+        inputPath: params.inputPath,
+        stderrTail: res.stderr.slice(-1500),
+        stdoutTail: res.stdout.slice(-1000),
+      },
+    });
+    return { ok: false, entries: [], warnings: [], anomalies: [anomaly], error };
   }
   try {
     if (!fs.existsSync(params.outputJsonPath)) {
@@ -323,6 +340,28 @@ export async function extractStringsWithUeHelper(params: {
       binaryFallbackRecoveredCount?: number;
       failedPackages?: Array<{ path: string; reason: string }>;
     };
+    const failedPackages = Array.isArray(parsed.failedPackages) ? parsed.failedPackages : undefined;
+    const anomalies: UeSerializationAnomaly[] = [];
+    if (failedPackages?.length) {
+      for (const fp of failedPackages) {
+        anomalies.push(classifyUassetSerializationFailure(fp.path, fp.reason));
+      }
+      const summary = summarizeSerializationAnomalies(anomalies);
+      getAppLogger()?.recordAnomalyBatch(anomalies.slice(0, 60), {
+        stage: 'uehelper:serialization',
+        message: `Captured ${summary.totalCount} UAsset serialization anomaly/anomalies (${summary.criticalCount} critical, ${summary.warningCount} warning)`,
+        counts: {
+          total: summary.totalCount,
+          critical: summary.criticalCount,
+          warning: summary.warningCount,
+        },
+        summary,
+        meta: {
+          inputPath: params.inputPath,
+          groups: summary.groups.slice(0, 12),
+        },
+      });
+    }
     return {
       ok: true,
       entries: Array.isArray(parsed.entries) ? parsed.entries : [],
@@ -337,14 +376,19 @@ export async function extractStringsWithUeHelper(params: {
       blueprintPackagesParsed: typeof parsed.blueprintPackagesParsed === 'number' ? parsed.blueprintPackagesParsed : undefined,
       binaryFallbackRecoveredCount:
         typeof parsed.binaryFallbackRecoveredCount === 'number' ? parsed.binaryFallbackRecoveredCount : undefined,
-      failedPackages: Array.isArray(parsed.failedPackages) ? parsed.failedPackages : undefined,
+      failedPackages,
+      anomalies: anomalies.length > 0 ? anomalies : undefined,
     };
   } catch (err) {
+    const error = err instanceof Error ? err.message : 'Failed to parse QartuUeHelper JSON output.';
+    getAppLogger()?.error('uehelper:extract-strings', err, {
+      meta: { outputJsonPath: params.outputJsonPath, stderrTail: res.stderr.slice(-1000) },
+    });
     return {
       ok: false,
       entries: [],
       warnings: [],
-      error: err instanceof Error ? err.message : 'Failed to parse QartuUeHelper JSON output.',
+      error,
     };
   }
 }

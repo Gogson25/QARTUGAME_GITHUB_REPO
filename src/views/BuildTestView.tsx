@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  Copy,
   Download,
+  FileArchive,
   FolderOpen,
   FolderPlus,
   Hammer,
@@ -122,6 +125,8 @@ export function BuildTestView({
   const [overrideCulture, setOverrideCulture] = useState<string>('en');
   const [targetModsDir, setTargetModsDir] = useState<string>(() => resolveTargetUeModsDir(project));
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
+  const [buildMsgTone, setBuildMsgTone] = useState<'info' | 'warning' | 'error'>('info');
+  const [exportingDiag, setExportingDiag] = useState(false);
   const [busy, setBusy] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [confirmInstallBuildId, setConfirmInstallBuildId] = useState<string | null>(null);
@@ -390,28 +395,99 @@ export function BuildTestView({
           overrideCulture: overrideCulture.trim() || 'en',
         });
         onRecordBuild(entry);
+        const failed = entry.status === 'blocked' || (entry.validationFailureReasons?.length ?? 0) > 0;
+        setBuildMsgTone(failed ? 'error' : 'info');
         setBuildMsg(
-          dryRun
-            ? isKa ? `Dry Run დასრულდა: ${entry.outputPath}` : `Dry Run complete: ${entry.outputPath}`
-            : isKa ? `პაჩი აგებულია დისკზე: ${entry.outputPath}` : `Patch built on disk: ${entry.outputPath}`,
+          failed
+            ? isKa
+              ? `აგების ვალიდაცია ვერ გავიდა: ${(entry.validationFailureReasons?.length ? entry.validationFailureReasons : entry.warnings.slice(0, 6)).join(' | ')}`
+              : `Build validation failed: ${(entry.validationFailureReasons?.length ? entry.validationFailureReasons : entry.warnings.slice(0, 6)).join(' | ')}`
+            : dryRun
+              ? isKa ? `Dry Run დასრულდა: ${entry.outputPath}` : `Dry Run complete: ${entry.outputPath}`
+              : isKa ? `პაჩი აგებულია დისკზე: ${entry.outputPath}` : `Patch built on disk: ${entry.outputPath}`,
         );
       } else {
         buildFileInBrowser(dryRun);
       }
     } catch (err) {
+      setBuildMsgTone('error');
       setBuildMsg(err instanceof Error ? err.message : 'Build failed');
     } finally {
       setBusy(false);
     }
   };
 
+  const formatBuildLogText = (target?: BuildHistoryEntry): string => {
+    const lines: string[] = [
+      `QartuGame Build Diagnostic Log`,
+      `Project: ${project.name} (${project.id})`,
+      `Engine: ${project.engine} ${project.engineVersion ?? ''}`.trim(),
+      `Timestamp: ${new Date().toISOString()}`,
+    ];
+    if (buildMsg) lines.push(`Message: ${buildMsg}`);
+    if (target) {
+      lines.push(`Build ID: ${target.id}`);
+      lines.push(`Status: ${target.status}`);
+      lines.push(`Format: ${target.outputFormat}`);
+      lines.push(`Size: ${target.sizeBytes} bytes`);
+      lines.push(`Output: ${target.outputPath}`);
+      if (target.validationFailureReasons?.length) {
+        lines.push('Validation Failure Reasons:');
+        for (const r of target.validationFailureReasons) lines.push(`  - ${r}`);
+      }
+      if (target.warnings.length) {
+        lines.push('Warnings:');
+        for (const w of target.warnings) lines.push(`  - ${w}`);
+      }
+    }
+    return lines.join('\n');
+  };
+
+  const handleCopyBuildLog = async (target?: BuildHistoryEntry) => {
+    try {
+      await navigator.clipboard.writeText(formatBuildLogText(target));
+      setBuildMsgTone('info');
+      setBuildMsg(isKa ? 'აგების ლოგი დაკოპირდა.' : 'Build log copied to clipboard.');
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
+  };
+
+  const handleSaveBuildLog = (target?: BuildHistoryEntry) => {
+    const safeName = (project.name || 'game').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    triggerFileDownload(`qartugame_build_log_${safeName}_${Date.now()}.txt`, formatBuildLogText(target), 'text/plain;charset=utf-8');
+  };
+
+  const handleExportDiagZip = async () => {
+    if (!isDesktop || !window.qartuAPI?.diagExportZip) return;
+    setExportingDiag(true);
+    try {
+      const res = await window.qartuAPI.diagExportZip(project.id);
+      if (res?.filePath) {
+        setBuildMsgTone('info');
+        setBuildMsg(
+          isKa
+            ? `სრული დიაგნოსტიკური ZIP შეინახა: ${res.filePath}`
+            : `Full diagnostic ZIP saved: ${res.filePath}`,
+        );
+      }
+    } catch (err) {
+      setBuildMsgTone('error');
+      setBuildMsg(err instanceof Error ? err.message : 'Diagnostic export failed.');
+    } finally {
+      setExportingDiag(false);
+    }
+  };
+
   const handleBuildInGameFolder = async () => {
     if (!isDesktop || !window.qartuAPI?.buildAndInstallPatch) return;
     if (entries.length === 0) {
+      setBuildMsgTone('warning');
       setBuildMsg(isKa ? 'პროექტში არ არის სტრიქონები ასაგებად.' : 'No strings available to build.');
       return;
     }
     if (blockingEntries.length > 0) {
+      setBuildMsgTone('error');
       setBuildMsg(
         isKa
           ? `აგება დაბლოკილია: ${blockingEntries.length} სტრიქონშია კრიტიკული შეცდომა.`
@@ -422,6 +498,7 @@ export function BuildTestView({
     setBusy(true);
     setConfirmBuildInGame(false);
     setBuildMsg(null);
+    setBuildMsgTone('info');
     try {
       const targetDir = resolvedModsTarget;
       onUpdateProject?.(project.id, { patchInstallPath: targetDir });
@@ -443,18 +520,21 @@ export function BuildTestView({
             ? res.build.installedFiles.map((f) => f.split(/[\\/]/).pop() || f).join(', ')
             : res.build.filesCreated.join(', ');
         const destDir = res.build.installedModsDir || targetDir;
+        setBuildMsgTone('info');
         setBuildMsg(
           isKa
             ? `პაჩი აიგო და დაკოპირდა (${copiedList}) → ${destDir} (SHA-256 აღდგენის წერტილით).`
             : `Built & copied (${copiedList}) → ${destDir} with SHA-256 restore point.`,
         );
       } else {
+        setBuildMsgTone(res.build.status === 'blocked' ? 'error' : 'warning');
         setBuildMsg(
           res.error ??
             (isKa ? 'პაჩი აიგო, მაგრამ ~mods საქაღალდეში ვერ ჩაიწერა.' : 'Built patch, but deployment to ~mods folder failed.'),
         );
       }
     } catch (err) {
+      setBuildMsgTone('error');
       setBuildMsg(err instanceof Error ? err.message : 'Build & Install failed');
     } finally {
       setBusy(false);
@@ -710,6 +790,67 @@ export function BuildTestView({
             : 'Automatic installation is disabled to respect game integrity. QartuGame never bypasses anti-cheat or DRM.'}
         </InlineNotice>
       )}
+
+      {(project.buildStrategy || project.adaptivePlan?.buildStrategy) && (() => {
+        const bs = project.buildStrategy ?? project.adaptivePlan!.buildStrategy!;
+        return (
+          <Panel className="space-y-2.5 p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--qg-border)] pb-2">
+              <div className="font-semibold text-[var(--qg-text)]">
+                {isKa
+                  ? 'ავტომატურად ამოცნობილი Unreal Engine სტრატეგია'
+                  : 'Auto-Detected Unreal Engine Strategy'}
+              </div>
+              <span className="font-mono text-[10px] uppercase text-[var(--qg-accent-soft)]">
+                {bs.archetype} · {bs.detectedEngineRange}
+              </span>
+            </div>
+            <div className="grid gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <div className="text-[10px] text-[var(--qg-text-muted)]">{isKa ? 'კონტეინერი' : 'Container'}</div>
+                <div className="font-mono text-[var(--qg-text)]">
+                  {bs.containerMode}
+                  {bs.hasIoStore ? ` (retoc ${bs.recommendedRetocVersion ?? 'UE5'})` : ''}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--qg-text-muted)]">{isKa ? 'ვერსიები' : 'Versions'}</div>
+                <div className="font-mono text-[var(--qg-text)]">
+                  PAK {bs.recommendedPakVersion} · LocRes v{bs.recommendedLocresVersion}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--qg-text-muted)]">Mount / Naming</div>
+                <div className="truncate font-mono text-[var(--qg-text)]" title={bs.recommendedPakFileNamePattern}>
+                  {bs.mountPoint} · {bs.pakNamingMode}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--qg-text-muted)]">{isKa ? 'სამიზნე საქაღალდე' : 'Install Path'}</div>
+                <div className="truncate font-mono text-[var(--qg-text)]" title={bs.recommendedInstallSubdir}>
+                  {bs.recommendedInstallSubdir}
+                </div>
+              </div>
+            </div>
+            {bs.alternativeInstallSubdirs.length > 0 && (
+              <div className="text-[10px] text-[var(--qg-text-muted)]">
+                {isKa ? 'ალტერნატიული გზები:' : 'Alternative paths:'}{' '}
+                <span className="font-mono">{bs.alternativeInstallSubdirs.join(' · ')}</span>
+              </div>
+            )}
+            {bs.blockers.map((b, i) => (
+              <div key={`b-${i}`} className="rounded border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 px-2.5 py-1.5 text-[11px] text-[var(--qg-error)]">
+                • {b}
+              </div>
+            ))}
+            {bs.notes.map((n, i) => (
+              <div key={`n-${i}`} className="text-[11px] text-[var(--qg-warning)]">
+                • {n}
+              </div>
+            ))}
+          </Panel>
+        );
+      })()}
 
       {/* Format Selector, Culture Activation & Real Actions */}
       <Panel className="space-y-4 p-5">
@@ -1002,7 +1143,36 @@ export function BuildTestView({
         </p>
       </ModalShell>
 
-      {buildMsg && <InlineNotice tone="info">{buildMsg}</InlineNotice>}
+      {buildMsg && (
+        <InlineNotice tone={buildMsgTone === 'error' ? 'error' : buildMsgTone === 'warning' ? 'warning' : 'info'}>
+          <div className="flex flex-col gap-2">
+            <div className="max-h-36 select-text overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px]">
+              {buildMsg}
+            </div>
+            {(buildMsgTone === 'error' || buildMsgTone === 'warning') && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <Button size="xs" variant="secondary" leftIcon={<Copy className="h-3 w-3" />} onClick={() => void handleCopyBuildLog(latestBuild)}>
+                  {isKa ? 'ლოგის კოპირება' : 'Copy Log'}
+                </Button>
+                <Button size="xs" variant="secondary" leftIcon={<Download className="h-3 w-3" />} onClick={() => handleSaveBuildLog(latestBuild)}>
+                  {isKa ? 'შენახვა (.txt)' : 'Save Log (.txt)'}
+                </Button>
+                {isDesktop && window.qartuAPI?.diagExportZip && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    leftIcon={<FileArchive className="h-3 w-3" />}
+                    onClick={() => void handleExportDiagZip()}
+                    disabled={exportingDiag}
+                  >
+                    {exportingDiag ? (isKa ? 'ინახება…' : 'Exporting…') : isKa ? 'სრული დიაგნოსტიკის ZIP' : 'Export Diagnostic ZIP'}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </InlineNotice>
+      )}
 
       {/* Independent Localization Activation vs Font Rendering Diagnosis */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -1297,11 +1467,17 @@ export function BuildTestView({
             <p className="text-xs text-[var(--qg-text-muted)]">{isKa ? 'აგება ჯერ არ შესრულებულა.' : 'No builds executed yet.'}</p>
           ) : (
             <div className="divide-y divide-[var(--qg-border)]/70">
-              {builds.map((b) => (
+              {builds.map((b) => {
+                const isBlocked = b.status === 'blocked' || (b.validationFailureReasons?.length ?? 0) > 0;
+                return (
                 <div key={b.id} className="space-y-1.5 py-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex flex-wrap items-center gap-1.5 font-mono text-[var(--qg-text)]">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--qg-success)]" />
+                      {isBlocked ? (
+                        <AlertTriangle className="h-3.5 w-3.5 text-[var(--qg-error)]" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--qg-success)]" />
+                      )}
                       {b.isTestBuild && (
                         <span className="font-semibold text-[var(--qg-accent-soft)]">
                           TEST #{b.testBuildNumber ?? '?'}
@@ -1310,6 +1486,11 @@ export function BuildTestView({
                       <span>
                         v{b.version} · {b.outputFormat.toUpperCase()} {b.dryRun ? '(Dry Run)' : ''}
                       </span>
+                      {isBlocked && (
+                        <span className="text-[10px] font-semibold uppercase text-[var(--qg-error)]">
+                          {isKa ? '· დაბლოკილია' : '· Blocked'}
+                        </span>
+                      )}
                       {b.installedToGame && (
                         <span className="text-[10px] font-medium text-[var(--qg-success)]">
                           {isKa ? '· დაყენებული' : '· Installed'}
@@ -1335,6 +1516,7 @@ export function BuildTestView({
                   <div className="flex flex-wrap items-center gap-2">
                     {isDesktop &&
                       !b.dryRun &&
+                      !isBlocked &&
                       !project.antiCheatDetected &&
                       (Boolean(project.patchInstallPath) || (Boolean(project.gameDir) && b.outputFormat === 'pak')) && (
                       <Button
@@ -1360,12 +1542,46 @@ export function BuildTestView({
                         {b.installedModsDir ? (isKa ? '~mods გახსნა' : 'Open ~mods') : isKa ? 'საქაღალდე' : 'Open Folder'}
                       </Button>
                     )}
+                    {(isBlocked || b.warnings.length > 0) && (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          leftIcon={<Copy className="h-3 w-3" />}
+                          onClick={() => void handleCopyBuildLog(b)}
+                        >
+                          {isKa ? 'კოპირება' : 'Copy Log'}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          leftIcon={<Download className="h-3 w-3" />}
+                          onClick={() => handleSaveBuildLog(b)}
+                        >
+                          .txt
+                        </Button>
+                      </>
+                    )}
                   </div>
-                  {b.warnings.map((w, i) => (
-                    <div key={i} className="text-[11px] text-[var(--qg-warning)]">{w}</div>
-                  ))}
+                  {b.validationFailureReasons && b.validationFailureReasons.length > 0 && (
+                    <div className="max-h-32 select-text space-y-0.5 overflow-y-auto rounded border border-[var(--qg-error)]/40 bg-[var(--qg-error)]/10 p-2 font-mono text-[10px] text-[var(--qg-error)]">
+                      {b.validationFailureReasons.map((r, i) => (
+                        <div key={i}>• {r}</div>
+                      ))}
+                    </div>
+                  )}
+                  {b.warnings.length > 0 && (
+                    <div className="max-h-36 select-text space-y-0.5 overflow-y-auto rounded border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-2 text-[11px] text-[var(--qg-warning)]">
+                      {b.warnings.map((w, i) => (
+                        <div key={i}>{w}</div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Panel>

@@ -8,7 +8,7 @@ import type {
   SubtitleCue,
   TranslationEntry,
 } from '../../src/shared/types.js';
-import { parseLocres } from '../../src/shared/parsers/locresParser.js';
+import { LocresParseError, parseLocres } from '../../src/shared/parsers/locresParser.js';
 import {
   inspectLocmetaHeader,
   LocmetaParseError,
@@ -33,6 +33,7 @@ import {
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 import { appendAll } from '../../src/shared/arrayUtils.js';
 import { classifyAssetOwnership, parseLocresTargetPath } from './locresTargetDiscovery.js';
+import { getAppLogger } from './loggerService.js';
 
 export function extractAssetsFromDisk(
   projectId: string,
@@ -42,6 +43,7 @@ export function extractAssetsFromDisk(
     archivePath?: string;
     mountPoint?: string;
     targetLanguage?: string;
+    precomputedSha256?: Record<string, string>;
   },
 ): {
   entries: TranslationEntry[];
@@ -120,11 +122,16 @@ export function extractAssetsFromDisk(
     let parserUsed: ExtractionResourceReport['parserUsed'] = 'none';
     let resourceType: ResourceType = 'TEXT_RESOURCE';
 
+    let cachedBuf: Buffer | null = null;
     try {
       const stat = fs.statSync(absPath);
       fileSizeBytes = stat.size;
-      if (stat.size <= 50 * 1024 * 1024) {
-        sha256 = crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+      const presetHash = options?.precomputedSha256?.[cleanRel] ?? options?.precomputedSha256?.[relPath];
+      if (presetHash) {
+        sha256 = presetHash;
+      } else if (stat.size <= 50 * 1024 * 1024) {
+        cachedBuf = fs.readFileSync(absPath);
+        sha256 = crypto.createHash('sha256').update(cachedBuf).digest('hex');
       }
     } catch {
       // non-fatal fingerprint read failure
@@ -158,10 +165,20 @@ export function extractAssetsFromDisk(
       if (ext === '.locres') {
         parserUsed = 'parseLocres';
         resourceType = 'LOCALIZATION_RESOURCE';
-        const buf = fs.readFileSync(absPath);
+        const buf = cachedBuf ?? fs.readFileSync(absPath);
         const parsed = parseLocres(buf);
         locresVersion = parsed.version;
         uniqueValueCount = parsed.uniqueValueCount;
+        if (parsed.anomalies?.length) {
+          getAppLogger()?.recordAnomalyBatch(
+            parsed.anomalies.map((a) => ({ ...a, filePath: a.filePath ?? cleanRel })),
+            {
+              stage: 'parser:locres',
+              projectId,
+              meta: { filePath: cleanRel, archivePath: archiveLabel, locresVersion: parsed.version },
+            },
+          );
+        }
         const pw = parsed.warnings.map((w) => `${fileName}: ${w}`);
         appendAll(warnings, pw);
         appendAll(fileWarnings, pw);
@@ -192,10 +209,20 @@ export function extractAssetsFromDisk(
       } else if (ext === '.locmeta') {
         parserUsed = 'parseLocmeta';
         resourceType = 'LOCALIZATION_RESOURCE';
-        const metaBuf = fs.readFileSync(absPath);
+        const metaBuf = cachedBuf ?? fs.readFileSync(absPath);
         const headerDiag = inspectLocmetaHeader(metaBuf);
         try {
           const parsedMeta = parseLocmeta(metaBuf);
+          if (parsedMeta.anomalies?.length) {
+            getAppLogger()?.recordAnomalyBatch(
+              parsedMeta.anomalies.map((a) => ({ ...a, filePath: a.filePath ?? cleanRel })),
+              {
+                stage: 'parser:locmeta',
+                projectId,
+                meta: { filePath: cleanRel, archivePath: archiveLabel, locmetaVersion: parsedMeta.version },
+              },
+            );
+          }
           const resolvedLang = parsedMeta.nativeCulture || (cultureInfo.culture !== 'unknown' ? cultureInfo.culture : 'unknown');
           const ugcSuffix = parsedMeta.isUGC !== undefined ? `, IsUGC=${parsedMeta.isUGC}` : '';
           resourceReports.push({
@@ -235,6 +262,16 @@ export function extractAssetsFromDisk(
           });
         } catch (metaErr) {
           const metaDiag = metaErr instanceof LocmetaParseError ? metaErr.diagnostics : headerDiag;
+          if (metaErr instanceof LocmetaParseError && metaErr.anomaly) {
+            getAppLogger()?.recordAnomaly(
+              { ...metaErr.anomaly, filePath: metaErr.anomaly.filePath ?? cleanRel },
+              {
+                stage: 'parser:locmeta',
+                projectId,
+                meta: { filePath: cleanRel, archivePath: archiveLabel, fileSizeBytes },
+              },
+            );
+          }
           const rawMsg = metaErr instanceof Error ? metaErr.message : String(metaErr);
           const fullDiagMsg = `${fileName}: ${rawMsg} [source=${archiveLabel}, size=${metaDiag.fileSizeBytes}B, offset=${metaDiag.readerOffsetBeforeParse}, first16=${metaDiag.first16BytesHex || 'empty'}]`;
           warnings.push(fullDiagMsg);
@@ -452,7 +489,7 @@ export function extractAssetsFromDisk(
       } else if (ext === '.ttf' || ext === '.otf') {
         parserUsed = 'fontInspector';
         resourceType = 'FONT_RESOURCE';
-        const buf = fs.readFileSync(absPath);
+        const buf = cachedBuf ?? fs.readFileSync(absPath);
         const inspection = inspectFontBinary(buf);
         const basic = inspection.ranges.find((r) => r.id === 'basic');
         fonts.push({
@@ -569,6 +606,16 @@ export function extractAssetsFromDisk(
         });
       }
     } catch (err) {
+      if (err instanceof LocresParseError && err.anomaly) {
+        getAppLogger()?.recordAnomaly(
+          { ...err.anomaly, filePath: err.anomaly.filePath ?? cleanRel },
+          {
+            stage: 'parser:locres',
+            projectId,
+            meta: { filePath: cleanRel, archivePath: archiveLabel, fileSizeBytes },
+          },
+        );
+      }
       const msg = `${fileName}: ${err instanceof Error ? err.message : 'Failed to parse file.'}`;
       warnings.push(msg);
       resourceReports.push({

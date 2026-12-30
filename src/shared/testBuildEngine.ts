@@ -1,5 +1,5 @@
 import type { TestBuildConfig, TranslationEntry } from './types.js';
-import { parseLocres, writeLocresOptimizedV3 } from './parsers/locresParser.js';
+import { parseLocres, writeLocresOptimizedV3, type LocresFile } from './parsers/locresParser.js';
 import {
   findUnresolvedMaskPlaceholders,
   hasUnbalancedRichTextTags,
@@ -137,6 +137,7 @@ export function validateCompiledBuildOutput(
   format: 'locres' | 'po' | 'csv' | 'json' | 'pak',
   bytes: Uint8Array,
   expectedCount: number,
+  preParsedLocres?: LocresFile,
 ): { valid: boolean; warnings: string[]; parsedCount?: number; replacementCharCount?: number } {
   const warnings: string[] = [];
   if (!bytes || bytes.byteLength === 0) {
@@ -145,7 +146,7 @@ export function validateCompiledBuildOutput(
 
   if (format === 'locres') {
     try {
-      const reparsed = parseLocres(bytes);
+      const reparsed = preParsedLocres ?? parseLocres(bytes);
       if (expectedCount > 0 && reparsed.entries.length === 0) {
         return {
           valid: false,
@@ -158,35 +159,58 @@ export function validateCompiledBuildOutput(
           `.locres entry count (${reparsed.entries.length}) differs from source entries (${expectedCount}).`,
         );
       }
-      const corruptedEntries = reparsed.entries.filter((e) => e.value.includes('\uFFFD'));
-      if (corruptedEntries.length > 0) {
+      let corruptedCount = 0;
+      let firstCorrupted = '';
+      let leakedCount = 0;
+      let firstLeaked = '';
+      let brokenMarkupCount = 0;
+      let firstBrokenMarkup = '';
+      let invisibleCount = 0;
+      let firstInvisible = '';
+      for (const e of reparsed.entries) {
+        const val = e.value;
+        if (val.includes('\uFFFD')) {
+          if (corruptedCount === 0) firstCorrupted = `${e.namespace}::${e.key}`;
+          corruptedCount += 1;
+        }
+        if (val.includes('⟦') && findUnresolvedMaskPlaceholders(val).length > 0) {
+          if (leakedCount === 0) firstLeaked = `${e.namespace}::${e.key}`;
+          leakedCount += 1;
+        }
+        if (val.includes('<') && hasUnbalancedRichTextTags(val)) {
+          if (brokenMarkupCount === 0) firstBrokenMarkup = `${e.namespace}::${e.key}`;
+          brokenMarkupCount += 1;
+        }
+        if (isInvisibleOnlyText(val)) {
+          if (invisibleCount === 0) firstInvisible = `${e.namespace}::${e.key}`;
+          invisibleCount += 1;
+        }
+      }
+      if (corruptedCount > 0) {
         warnings.push(
-          `Detected U+FFFD replacement character (◆?) inside ${corruptedEntries.length} compiled .locres string(s) (e.g. ${corruptedEntries[0].namespace}::${corruptedEntries[0].key}). Check ANSI/UTF-8 source decoding.`,
+          `Detected U+FFFD replacement character (◆?) inside ${corruptedCount} compiled .locres string(s) (e.g. ${firstCorrupted}). Check ANSI/UTF-8 source decoding.`,
         );
       }
-      const leakedEntries = reparsed.entries.filter((e) => findUnresolvedMaskPlaceholders(e.value).length > 0);
-      if (leakedEntries.length > 0) {
+      if (leakedCount > 0) {
         warnings.push(
-          `Detected unresolved token placeholder (⟦QG_N⟧) inside ${leakedEntries.length} compiled .locres string(s) (e.g. ${leakedEntries[0].namespace}::${leakedEntries[0].key}).`,
+          `Detected unresolved token placeholder (⟦QG_N⟧) inside ${leakedCount} compiled .locres string(s) (e.g. ${firstLeaked}).`,
         );
       }
-      const brokenMarkupEntries = reparsed.entries.filter((e) => hasUnbalancedRichTextTags(e.value));
-      if (brokenMarkupEntries.length > 0) {
+      if (brokenMarkupCount > 0) {
         warnings.push(
-          `Detected unbalanced RichText markup tags inside ${brokenMarkupEntries.length} compiled .locres string(s) (e.g. ${brokenMarkupEntries[0].namespace}::${brokenMarkupEntries[0].key}); Unreal URichTextBlock may render these lines empty/invisible.`,
+          `Detected unbalanced RichText markup tags inside ${brokenMarkupCount} compiled .locres string(s) (e.g. ${firstBrokenMarkup}); Unreal URichTextBlock may render these lines empty/invisible.`,
         );
       }
-      const invisibleEntries = reparsed.entries.filter((e) => isInvisibleOnlyText(e.value));
-      if (invisibleEntries.length > 0) {
+      if (invisibleCount > 0) {
         warnings.push(
-          `Detected ${invisibleEntries.length} empty or invisible-only string(s) in compiled .locres (e.g. ${invisibleEntries[0].namespace}::${invisibleEntries[0].key}).`,
+          `Detected ${invisibleCount} empty or invisible-only string(s) in compiled .locres (e.g. ${firstInvisible}).`,
         );
       }
       return {
         valid: true,
         warnings,
         parsedCount: reparsed.entries.length,
-        replacementCharCount: corruptedEntries.length,
+        replacementCharCount: corruptedCount,
       };
     } catch (err) {
       return {

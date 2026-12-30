@@ -14,6 +14,20 @@ import {
   hasUnbalancedRichTextTags,
   isInvisibleOnlyText,
 } from '../tokenProtector.js';
+import {
+  formatHexWindow,
+  type UeSerializationAnomaly,
+} from './serializationAnomaly.js';
+
+export class LocresParseError extends Error {
+  readonly anomaly: UeSerializationAnomaly;
+
+  constructor(message: string, anomaly: UeSerializationAnomaly) {
+    super(message);
+    this.name = 'LocresParseError';
+    this.anomaly = anomaly;
+  }
+}
 
 export const LOCRES_MAGIC = new Uint8Array([
   0x0e, 0x14, 0x74, 0x75,
@@ -53,6 +67,62 @@ export interface LocresFile {
   entries: LocresEntry[];
   warnings: string[];
   integrity?: LocresIntegrityReport;
+  anomalies?: UeSerializationAnomaly[];
+}
+
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false });
+let WIN1252_DECODER: TextDecoder | null | undefined;
+let LATIN1_DECODER: TextDecoder | null | undefined;
+
+function decodeAnsiOrUtf8(trimmed: Uint8Array): { text: string; isAscii: boolean } {
+  const len = trimmed.byteLength;
+  let isAscii = true;
+  for (let i = 0; i < len; i += 1) {
+    if (trimmed[i] > 0x7f) {
+      isAscii = false;
+      break;
+    }
+  }
+  if (isAscii) {
+    if (len <= 64) {
+      let s = '';
+      for (let i = 0; i < len; i += 1) {
+        s += String.fromCharCode(trimmed[i]);
+      }
+      return { text: s, isAscii: true };
+    }
+    return { text: UTF8_FATAL_DECODER.decode(trimmed), isAscii: true };
+  }
+  try {
+    return { text: UTF8_FATAL_DECODER.decode(trimmed), isAscii: false };
+  } catch {
+    if (WIN1252_DECODER === undefined) {
+      try {
+        WIN1252_DECODER = new TextDecoder('windows-1252', { fatal: false });
+      } catch {
+        WIN1252_DECODER = null;
+      }
+    }
+    if (WIN1252_DECODER) {
+      return { text: WIN1252_DECODER.decode(trimmed), isAscii: false };
+    }
+    if (LATIN1_DECODER === undefined) {
+      try {
+        LATIN1_DECODER = new TextDecoder('latin1', { fatal: false });
+      } catch {
+        LATIN1_DECODER = null;
+      }
+    }
+    if (LATIN1_DECODER) {
+      return { text: LATIN1_DECODER.decode(trimmed), isAscii: false };
+    }
+    let fallback = '';
+    for (let i = 0; i < len; i += 1) {
+      fallback += String.fromCharCode(trimmed[i]);
+    }
+    return { text: fallback, isAscii: false };
+  }
 }
 
 class BinaryReader {
@@ -115,33 +185,66 @@ class BinaryReader {
     return slice;
   }
 
+  public replacementCharCount = 0;
+
   readFString(): string {
+    const startOffset = this.offset;
     const length = this.readInt32();
     if (length === 0) return '';
     if (length > 0) {
-      if (length > 10_000_000) throw new Error(`Invalid ANSI FString length: ${length}`);
+      if (length > 10_000_000) {
+        throw new LocresParseError(
+          `Invalid ANSI FString length: ${length} at offset ${startOffset}`,
+          {
+            code: 'locres_fstring_length_corrupt',
+            severity: 'critical',
+            subsystem: 'locres',
+            offset: startOffset,
+            byteLength: this.bytes.byteLength,
+            expected: '0..10000000',
+            actual: String(length),
+            message: `Invalid ANSI FString length (${length}) at offset ${startOffset}`,
+            likelyCause: 'Stream alignment drifted due to version mismatch, custom header field, or truncated archive payload.',
+            suggestedFix: 'Verify base .pak version, decryption key, and whether the game uses a customized .locres binary variant.',
+            contextHex: formatHexWindow(this.bytes, startOffset),
+          },
+        );
+      }
       const raw = this.readBytes(length);
       const trimmed = raw[raw.length - 1] === 0 ? raw.subarray(0, raw.length - 1) : raw;
       // Positive length in UE .locres represents ASCII / ANSI (Windows-1252) or UTF-8 bytes.
       // Try strict UTF-8 first so valid UTF-8 passes, falling back cleanly to Windows-1252 / Latin1
       // instead of injecting U+FFFD (◆?) on single-byte ANSI characters (e.g., curly quotes, dashes).
-      try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(trimmed);
-      } catch {
-        try {
-          return new TextDecoder('windows-1252', { fatal: false }).decode(trimmed);
-        } catch {
-          return new TextDecoder('latin1', { fatal: false }).decode(trimmed);
-        }
-      }
+      const { text: decoded, isAscii } = decodeAnsiOrUtf8(trimmed);
+      if (!isAscii && decoded.includes('\uFFFD')) this.replacementCharCount += 1;
+      return decoded;
     }
     // UTF-16LE string: negative length means -length UTF-16 code units
     const charCount = -length;
-    if (charCount > 10_000_000) throw new Error(`Invalid UTF-16 FString length: ${charCount}`);
+    if (charCount > 10_000_000 || charCount < 0) {
+      throw new LocresParseError(
+        `Invalid UTF-16 FString length: ${charCount} at offset ${startOffset}`,
+        {
+          code: 'locres_fstring_length_corrupt',
+          severity: 'critical',
+          subsystem: 'locres',
+          offset: startOffset,
+          byteLength: this.bytes.byteLength,
+          expected: '-10000000..-1',
+          actual: String(length),
+          message: `Invalid UTF-16 FString length (${charCount}) at offset ${startOffset}`,
+          likelyCause: 'Stream alignment drifted or integer sign overflow occurred in custom cooker output.',
+          suggestedFix: 'Inspect contextHex around this offset to verify .locres version and encoding.',
+          contextHex: formatHexWindow(this.bytes, startOffset),
+        },
+      );
+    }
     const byteCount = charCount * 2;
     const raw = this.readBytes(byteCount);
     const end = byteCount >= 2 && raw[byteCount - 2] === 0 && raw[byteCount - 1] === 0 ? byteCount - 2 : byteCount;
-    return new TextDecoder('utf-16le', { fatal: false }).decode(raw.subarray(0, end));
+    const decoded = UTF16LE_DECODER.decode(raw.subarray(0, end));
+    if (decoded.includes('\uFFFD')) this.replacementCharCount += 1;
+    return decoded;
   }
 
   readFTextKey(version: number): { hash: number; text: string } {
@@ -155,44 +258,65 @@ class BinaryReader {
 }
 
 class BinaryWriter {
-  private chunks: Uint8Array[] = [];
-  private totalLength = 0;
+  private buf: Uint8Array;
+  private view: DataView;
+  private pos = 0;
+
+  constructor(initialCapacity = 16 * 1024) {
+    this.buf = new Uint8Array(initialCapacity);
+    this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
+  }
+
+  private ensure(extra: number): void {
+    const needed = this.pos + extra;
+    if (needed <= this.buf.byteLength) return;
+    let nextCap = this.buf.byteLength * 2;
+    while (nextCap < needed) nextCap *= 2;
+    const next = new Uint8Array(nextCap);
+    next.set(this.buf.subarray(0, this.pos), 0);
+    this.buf = next;
+    this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
+  }
 
   writeBytes(bytes: Uint8Array): void {
-    this.chunks.push(bytes);
-    this.totalLength += bytes.byteLength;
+    this.ensure(bytes.byteLength);
+    this.buf.set(bytes, this.pos);
+    this.pos += bytes.byteLength;
   }
 
   writeUInt8(value: number): void {
-    this.writeBytes(new Uint8Array([value & 0xff]));
+    this.ensure(1);
+    this.buf[this.pos] = value & 0xff;
+    this.pos += 1;
   }
 
   writeInt32(value: number): void {
-    const buf = new ArrayBuffer(4);
-    new DataView(buf).setInt32(0, value, true);
-    this.writeBytes(new Uint8Array(buf));
+    this.ensure(4);
+    this.view.setInt32(this.pos, value, true);
+    this.pos += 4;
   }
 
   writeUInt32(value: number): void {
-    const buf = new ArrayBuffer(4);
-    new DataView(buf).setUint32(0, value >>> 0, true);
-    this.writeBytes(new Uint8Array(buf));
+    this.ensure(4);
+    this.view.setUint32(this.pos, value >>> 0, true);
+    this.pos += 4;
   }
 
   writeBigInt64(value: bigint): void {
-    const buf = new ArrayBuffer(8);
-    new DataView(buf).setBigInt64(0, value, true);
-    this.writeBytes(new Uint8Array(buf));
+    this.ensure(8);
+    this.view.setBigInt64(this.pos, value, true);
+    this.pos += 8;
   }
 
   writeFString(str: string): void {
-    if (str.length === 0) {
+    const len = str.length;
+    if (len === 0) {
       this.writeInt32(0);
       return;
     }
     // Check if strictly ASCII (0x00..0x7F); otherwise encode UTF-16LE for full Georgian Unreal Engine compatibility!
     let isAscii = true;
-    for (let i = 0; i < str.length; i += 1) {
+    for (let i = 0; i < len; i += 1) {
       if (str.charCodeAt(i) > 0x7f) {
         isAscii = false;
         break;
@@ -200,36 +324,35 @@ class BinaryWriter {
     }
 
     if (isAscii) {
-      const bytes = new Uint8Array(str.length + 1);
-      for (let i = 0; i < str.length; i += 1) bytes[i] = str.charCodeAt(i);
-      bytes[str.length] = 0;
-      this.writeInt32(bytes.length);
-      this.writeBytes(bytes);
-    } else {
-      const charCount = str.length + 1;
-      const buf = new ArrayBuffer(charCount * 2);
-      const view = new DataView(buf);
-      for (let i = 0; i < str.length; i += 1) {
-        view.setUint16(i * 2, str.charCodeAt(i), true);
+      const byteLen = len + 1;
+      this.ensure(4 + byteLen);
+      this.view.setInt32(this.pos, byteLen, true);
+      this.pos += 4;
+      for (let i = 0; i < len; i += 1) {
+        this.buf[this.pos + i] = str.charCodeAt(i);
       }
-      view.setUint16((charCount - 1) * 2, 0, true);
-      this.writeInt32(-charCount);
-      this.writeBytes(new Uint8Array(buf));
+      this.buf[this.pos + len] = 0;
+      this.pos += byteLen;
+    } else {
+      const charCount = len + 1;
+      const byteLen = charCount * 2;
+      this.ensure(4 + byteLen);
+      this.view.setInt32(this.pos, -charCount, true);
+      this.pos += 4;
+      for (let i = 0; i < len; i += 1) {
+        this.view.setUint16(this.pos + i * 2, str.charCodeAt(i), true);
+      }
+      this.view.setUint16(this.pos + len * 2, 0, true);
+      this.pos += byteLen;
     }
   }
 
   get byteLength(): number {
-    return this.totalLength;
+    return this.pos;
   }
 
   toUint8Array(): Uint8Array {
-    const out = new Uint8Array(this.totalLength);
-    let pos = 0;
-    for (const chunk of this.chunks) {
-      out.set(chunk, pos);
-      pos += chunk.byteLength;
-    }
-    return out;
+    return this.buf.slice(0, this.pos);
   }
 }
 
@@ -286,6 +409,13 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const reader = new BinaryReader(bytes);
   const warnings: string[] = [];
+  const anomalies: UeSerializationAnomaly[] = [];
+  const MAX_DETAILED_ANOMALIES = 40;
+  const pushAnomaly = (a: UeSerializationAnomaly) => {
+    if (anomalies.length < MAX_DETAILED_ANOMALIES) {
+      anomalies.push(a);
+    }
+  };
 
   let version: 0 | 1 | 2 | 3 = 0;
   let localizedStringTable: string[] = [];
@@ -293,11 +423,24 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
   let stringArrayEndOffset: number | null = null;
   let refCountSum: number | null = null;
 
+  try {
   if (hasMagic(bytes)) {
     reader.readBytes(16); // skip magic
     const rawVer = reader.readUInt8();
     if (rawVer !== 1 && rawVer !== 2 && rawVer !== 3) {
-      throw new Error(`Unsupported .locres version: ${rawVer}`);
+      throw new LocresParseError(`Unsupported .locres version: ${rawVer}`, {
+        code: 'locres_unsupported_version',
+        severity: 'critical',
+        subsystem: 'locres',
+        offset: 16,
+        byteLength: bytes.byteLength,
+        expected: '1 | 2 | 3',
+        actual: String(rawVer),
+        message: `Unsupported .locres version byte ${rawVer} at offset 16`,
+        likelyCause: 'Game uses a newer or custom-forked Unreal Engine .locres format version.',
+        suggestedFix: 'Capture this anomaly report and inspect contextHex to add version support.',
+        contextHex: formatHexWindow(bytes, 16),
+      });
     }
     version = rawVer;
 
@@ -308,7 +451,19 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
       reader.offset = stringArrayOffset;
       const strCount = reader.readInt32();
       if (strCount < 0 || strCount > 2_000_000) {
-        throw new Error(`Invalid localized string array count: ${strCount}`);
+        throw new LocresParseError(`Invalid localized string array count: ${strCount}`, {
+          code: 'locres_fstring_length_corrupt',
+          severity: 'critical',
+          subsystem: 'locres',
+          offset: stringArrayOffset,
+          byteLength: bytes.byteLength,
+          expected: '0..2000000',
+          actual: String(strCount),
+          message: `Invalid localized string array count (${strCount}) at offset ${stringArrayOffset}`,
+          likelyCause: 'stringArrayOffset points to wrong location or file uses custom header padding.',
+          suggestedFix: 'Check archive extraction/decompression integrity and inspect contextHex.',
+          contextHex: formatHexWindow(bytes, stringArrayOffset),
+        });
       }
       localizedStringTable = new Array<string>(strCount);
       let refSum = 0;
@@ -327,6 +482,19 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
       reader.offset = savedOffset;
     } else {
       warnings.push('Localized string array offset out of bounds; attempting inline parsing.');
+      pushAnomaly({
+        code: 'locres_string_array_offset_oob',
+        severity: 'warning',
+        subsystem: 'locres',
+        offset: 17,
+        byteLength: bytes.byteLength,
+        expected: `0..${reader.length - 1}`,
+        actual: String(stringArrayOffset),
+        message: `stringArrayOffset (${stringArrayOffset}) is outside file bounds (${reader.length} bytes)`,
+        likelyCause: 'Truncated .locres extraction or non-standard header offset in custom UE4/UE5 fork.',
+        suggestedFix: 'Verify container decompression and inspect header bytes via contextHex.',
+        contextHex: formatHexWindow(bytes, 17),
+      });
     }
   } else {
     version = 0;
@@ -343,18 +511,42 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
   }
 
   const entries: LocresEntry[] = [];
+  const seenByNamespace = new Map<string, Set<string>>();
+  let duplicateKeyCount = 0;
+  let zeroHashCount = 0;
   let outOfBoundsIndexCount = 0;
   let minStringIndex: number | null = null;
   let maxStringIndex: number | null = null;
   for (let nsIdx = 0; nsIdx < namespaceCount; nsIdx += 1) {
     const ns = reader.readFTextKey(version).text;
+    let nsSeen = seenByNamespace.get(ns);
+    if (!nsSeen) {
+      nsSeen = new Set<string>();
+      seenByNamespace.set(ns, nsSeen);
+    }
     const keyCount = reader.readUInt32();
     if (keyCount > 2_000_000) {
-      throw new Error(`Invalid key count in namespace "${ns}": ${keyCount}`);
+      throw new LocresParseError(`Invalid key count in namespace "${ns}": ${keyCount}`, {
+        code: 'locres_fstring_length_corrupt',
+        severity: 'critical',
+        subsystem: 'locres',
+        offset: Math.max(0, reader.offset - 4),
+        byteLength: bytes.byteLength,
+        expected: '0..2000000',
+        actual: String(keyCount),
+        message: `Invalid key count (${keyCount}) in namespace "${ns}"`,
+        likelyCause: 'Namespace section stream drifted out of alignment before keyCount.',
+        suggestedFix: 'Check previous FString length/encoding using contextHex.',
+        contextHex: formatHexWindow(bytes, Math.max(0, reader.offset - 4)),
+      });
     }
     for (let kIdx = 0; kIdx < keyCount; kIdx += 1) {
       const keyInfo = reader.readFTextKey(version);
       const sourceStringHash = reader.readUInt32();
+      if (version >= 2 && sourceStringHash === 0) zeroHashCount += 1;
+      if (nsSeen.has(keyInfo.text)) duplicateKeyCount += 1;
+      else nsSeen.add(keyInfo.text);
+
       let value = '';
       if (version === 0) {
         value = reader.readFString();
@@ -367,6 +559,19 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
         } else {
           outOfBoundsIndexCount += 1;
           warnings.push(`Out-of-bounds string index ${stringIndex} for ${ns}::${keyInfo.text}`);
+          pushAnomaly({
+            code: 'locres_string_index_oob',
+            severity: 'warning',
+            subsystem: 'locres',
+            offset: Math.max(0, reader.offset - 4),
+            byteLength: bytes.byteLength,
+            expected: `0..${Math.max(0, localizedStringTable.length - 1)}`,
+            actual: String(stringIndex),
+            sampleKey: `${ns}::${keyInfo.text}`,
+            message: `Out-of-bounds string index ${stringIndex} for ${ns}::${keyInfo.text}`,
+            likelyCause: 'Entry index references outside localized string table (corrupt repack or mismatched cooker table).',
+            suggestedFix: 'Rebuild .locres from clean source or verify string table serialization.',
+          });
         }
       }
       entries.push({
@@ -389,9 +594,70 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
   }
   if (trailingBytes > 0) {
     warnings.push(`Detected ${trailingBytes} unexpected trailing/gap byte(s) in .locres binary.`);
+    const anomalyOffset =
+      version === 0 ? namespaceSectionEndOffset : Math.min(bytes.byteLength - 1, stringArrayEndOffset ?? namespaceSectionEndOffset);
+    pushAnomaly({
+      code: 'locres_trailing_or_gap_bytes',
+      severity: 'info',
+      subsystem: 'locres',
+      offset: anomalyOffset,
+      byteLength: bytes.byteLength,
+      expected: '0 trailing/gap bytes',
+      actual: `${trailingBytes} bytes`,
+      message: `Detected ${trailingBytes} unexpected trailing/gap byte(s) in .locres (v${version})`,
+      likelyCause: 'Alignment padding or extra metadata appended by a custom UE4/UE5 localization tool or game branch.',
+      suggestedFix: 'Confirm parsed entries round-trip cleanly; inspect contextHex if in-game text is missing.',
+      contextHex: formatHexWindow(bytes, anomalyOffset),
+    });
   }
   if (version >= 2 && refCountSum !== null && refCountSum !== entries.length) {
     warnings.push(`.locres string table refCount sum (${refCountSum}) differs from entry record count (${entries.length}).`);
+    pushAnomaly({
+      code: 'locres_refcount_mismatch',
+      severity: 'warning',
+      subsystem: 'locres',
+      byteLength: bytes.byteLength,
+      expected: String(entries.length),
+      actual: String(refCountSum),
+      message: `String table refCount sum (${refCountSum}) differs from entry count (${entries.length})`,
+      likelyCause: 'Common in third-party locres editors or custom UE4.21–4.25 cookers (e.g., Days Gone-style branches) that leave stale refCounts.',
+      suggestedFix: 'Recompile cleanly with QartuGame writeLocresByVersion to recalculate exact refCounts.',
+    });
+  }
+  if (duplicateKeyCount > 0) {
+    pushAnomaly({
+      code: 'locres_duplicate_namespace_key',
+      severity: 'warning',
+      subsystem: 'locres',
+      expected: '0 duplicate (namespace, key) pairs',
+      actual: String(duplicateKeyCount),
+      message: `Detected ${duplicateKeyCount} duplicate (namespace, key) record(s) inside a single .locres`,
+      likelyCause: 'Multiple source packages emitted identical FText keys during cook or merge.',
+      suggestedFix: 'QartuGame deduplicates keys automatically on recompile; review conflicting strings if text appears wrong.',
+    });
+  }
+  if (reader.replacementCharCount > 0) {
+    pushAnomaly({
+      code: 'locres_encoding_replacement_char',
+      severity: 'warning',
+      subsystem: 'locres',
+      actual: String(reader.replacementCharCount),
+      message: `${reader.replacementCharCount} FString(s) contained U+FFFD replacement characters during decoding`,
+      likelyCause: 'Non-standard single-byte codepage (e.g. Cyrillic/ANSI) or malformed UTF-16LE surrogate pair.',
+      suggestedFix: 'Verify source culture encoding and re-export translations in UTF-16LE.',
+    });
+  }
+  if (version >= 2 && entries.length >= 20 && zeroHashCount / entries.length > 0.5) {
+    pushAnomaly({
+      code: 'locres_unusual_hash_zero',
+      severity: 'info',
+      subsystem: 'locres',
+      expected: 'mostly non-zero FCrc::StrCrc32 hashes',
+      actual: `${zeroHashCount}/${entries.length} zero hashes`,
+      message: `${zeroHashCount}/${entries.length} entries have sourceStringHash=0 in v${version} .locres`,
+      likelyCause: 'File was synthesized without original sourceText hashes (some strict UE builds check SourceStringHash).',
+      suggestedFix: 'Merge translations into the original base .locres when available to preserve authentic source hashes.',
+    });
   }
 
   const uniqueValues = new Set<string>();
@@ -412,6 +678,7 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
     uniqueValueCount: uniqueValues.size,
     entries,
     warnings,
+    anomalies,
     integrity: {
       stringArrayOffset: stringArrayOffsetValue,
       stringTableCount: localizedStringTable.length,
@@ -429,6 +696,21 @@ export function parseLocres(buffer: ArrayBuffer | Uint8Array): LocresFile {
         (version < 2 || refCountSum === null || refCountSum === entries.length),
     },
   };
+  } catch (err) {
+    if (err instanceof LocresParseError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new LocresParseError(msg, {
+      code: 'locres_truncated_stream',
+      severity: 'critical',
+      subsystem: 'locres',
+      offset: reader.offset,
+      byteLength: bytes.byteLength,
+      message: msg,
+      likelyCause: 'Binary .locres stream ended unexpectedly or header was corrupted during archive extraction.',
+      suggestedFix: 'Inspect contextHex and verify archive decompression/AES key integrity.',
+      contextHex: formatHexWindow(bytes, reader.offset),
+    });
+  }
 }
 
 /**
@@ -715,11 +997,12 @@ export interface LocresRoundTripResult {
 export function verifyLocresRoundTrip(
   bytes: Uint8Array,
   expectedEntries: LocresEntry[],
+  preParsed?: LocresFile,
 ): LocresRoundTripResult {
   const dedupedExpected = deduplicateLocresEntries(expectedEntries);
   try {
-    const reopened = parseLocres(bytes);
-    const byId = new Map<string, LocresEntry>();
+    const reopened = preParsed ?? parseLocres(bytes);
+    const byNs = new Map<string, Map<string, LocresEntry>>();
     const replacementCharKeys: string[] = [];
     const unresolvedPlaceholderKeys: string[] = [];
     const unbalancedMarkupKeys: string[] = [];
@@ -730,23 +1013,27 @@ export function verifyLocresRoundTrip(
     let invisibleOnlyCount = 0;
 
     for (const item of reopened.entries) {
-      const label = `${item.namespace}::${item.key}`;
-      byId.set(`${item.namespace}\u0000${item.key}`, item);
+      let nsMap = byNs.get(item.namespace);
+      if (!nsMap) {
+        nsMap = new Map<string, LocresEntry>();
+        byNs.set(item.namespace, nsMap);
+      }
+      nsMap.set(item.key, item);
       if (item.value.includes('\uFFFD')) {
         replacementCharCount += 1;
-        if (replacementCharKeys.length < 25) replacementCharKeys.push(label);
+        if (replacementCharKeys.length < 25) replacementCharKeys.push(`${item.namespace}::${item.key}`);
       }
-      if (findUnresolvedMaskPlaceholders(item.value).length > 0) {
+      if (item.value.includes('⟦') && findUnresolvedMaskPlaceholders(item.value).length > 0) {
         unresolvedPlaceholderCount += 1;
-        if (unresolvedPlaceholderKeys.length < 25) unresolvedPlaceholderKeys.push(label);
+        if (unresolvedPlaceholderKeys.length < 25) unresolvedPlaceholderKeys.push(`${item.namespace}::${item.key}`);
       }
-      if (hasUnbalancedRichTextTags(item.value)) {
+      if (item.value.includes('<') && hasUnbalancedRichTextTags(item.value)) {
         unbalancedMarkupCount += 1;
-        if (unbalancedMarkupKeys.length < 25) unbalancedMarkupKeys.push(label);
+        if (unbalancedMarkupKeys.length < 25) unbalancedMarkupKeys.push(`${item.namespace}::${item.key}`);
       }
       if (isInvisibleOnlyText(item.value)) {
         invisibleOnlyCount += 1;
-        if (invisibleOnlyKeys.length < 25) invisibleOnlyKeys.push(label);
+        if (invisibleOnlyKeys.length < 25) invisibleOnlyKeys.push(`${item.namespace}::${item.key}`);
       }
     }
 
@@ -755,8 +1042,7 @@ export function verifyLocresRoundTrip(
     let introducedReplacementChars = 0;
 
     for (const exp of dedupedExpected) {
-      const id = `${exp.namespace}\u0000${exp.key}`;
-      const actual = byId.get(id);
+      const actual = byNs.get(exp.namespace)?.get(exp.key);
       if (!actual) {
         if (missingKeys.length < 25) missingKeys.push(`${exp.namespace}::${exp.key}`);
       } else if (actual.value !== exp.value) {
@@ -894,3 +1180,104 @@ export function mergeTranslationsIntoSourceLocres(
     skippedInvisibleCount,
   };
 }
+
+const SYNTHETIC_FTEXT_NAMESPACES = new Set([
+  'default',
+  'normalexport',
+  'functionexport',
+  'blueprintgeneratedclass',
+  'widgetblueprintgeneratedclass',
+  'userwidget',
+  'actor',
+  'object',
+  'class',
+  'datatable',
+  'stringtable',
+]);
+
+/**
+ * Resolves the real Unreal Engine FTextLocalizationManager (namespace, key) pair for
+ * Blueprint/UAsset FText entries so compiled .locres files actually match game lookups.
+ * Strips extraction context prefixes like "TextBlock_0.Text::A1B2..." or
+ * "ExecuteUbergraph.EX_TextConst[0]::KEY" and converts synthetic helper fallback namespaces
+ * ("Default", "NormalExport", etc.) back to Unreal's empty root namespace "".
+ */
+export function resolveFTextLocresIdentity(entry: {
+  namespace?: string;
+  key: string;
+  assetType?: string;
+  sourceKind?: string;
+}): { namespace: string; key: string; normalized: boolean } {
+  const origNs = (entry.namespace ?? '').trim();
+  const origKey = (entry.key ?? '').trim();
+  const isFTextOrUasset =
+    entry.assetType === 'uasset' ||
+    entry.sourceKind === 'ftext' ||
+    /\.EX_TextConst\[\d+\]::/i.test(origKey);
+
+  if (!isFTextOrUasset) {
+    return { namespace: origNs, key: origKey, normalized: false };
+  }
+
+  let resolvedNs = origNs;
+  let resolvedKey = origKey;
+  let normalized = false;
+
+  if (SYNTHETIC_FTEXT_NAMESPACES.has(origNs.toLowerCase())) {
+    resolvedNs = '';
+    normalized = true;
+  }
+
+  const sepIdx = origKey.lastIndexOf('::');
+  if (sepIdx > 0 && sepIdx + 2 < origKey.length) {
+    const prefix = origKey.slice(0, sepIdx);
+    const suffix = origKey.slice(sepIdx + 2).trim();
+    const looksLikeUeKey =
+      /^[0-9a-fA-F]{16,}$/.test(suffix) ||
+      /\.EX_TextConst\[\d+\]$/i.test(prefix) ||
+      /\.[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?$/.test(prefix);
+    if (suffix.length > 0 && looksLikeUeKey) {
+      resolvedKey = suffix;
+      normalized = true;
+    }
+  }
+
+  return { namespace: resolvedNs, key: resolvedKey, normalized };
+}
+
+/**
+ * Reads the binary .locres format version (0–3) quickly from the header without full parsing.
+ */
+export function detectLocresVersionByte(bytes: Uint8Array): 0 | 1 | 2 | 3 | null {
+  if (!bytes || bytes.byteLength < 17) return null;
+  let matchesMagic = true;
+  for (let i = 0; i < LOCRES_MAGIC.length; i += 1) {
+    if (bytes[i] !== LOCRES_MAGIC[i]) {
+      matchesMagic = false;
+      break;
+    }
+  }
+  if (!matchesMagic) return null;
+  const ver = bytes[16];
+  if (ver === 0 || ver === 1 || ver === 2 || ver === 3) return ver;
+  return null;
+}
+
+/**
+ * Serializes entries into a valid Unreal Engine .locres binary matching the requested format version.
+ * Use v1 (Compact) for pre-UE4.21 games, v2 (Optimized) for UE4.21-4.25, and v3 for UE4.26+/UE5.
+ */
+export function writeLocresByVersion(entries: LocresEntry[], version: 0 | 1 | 2 | 3): Uint8Array {
+  switch (version) {
+    case 0:
+      return writeLocresLegacyV0(entries);
+    case 1:
+      return writeLocresCompactV1(entries);
+    case 2:
+      return writeLocresOptimizedV2(entries);
+    case 3:
+    default:
+      return writeLocresOptimizedV3(entries);
+  }
+}
+

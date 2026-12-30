@@ -2,6 +2,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import {
+  summarizeSerializationAnomalies,
+  type SerializationAnomalyReport,
+  type UeSerializationAnomaly,
+} from '../../src/shared/parsers/serializationAnomaly.js';
 import { buildZipBuffer, type ZipInputFile } from './zipBuilder.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
@@ -33,30 +38,55 @@ const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi;
 const HEX_64_KEY_PATTERN = /\b[0-9a-fA-F]{64}\b/g;
 const GENERIC_KEY_VALUE_PATTERN = /((?:api[_-]?key|token|secret|password|aesKey|client_secret)\s*[:=]\s*["']?)([^\s"',;}]+)/gi;
 
+const homeDirRegexCache = new Map<string, { posix: RegExp; win: RegExp }>();
+const HAS_GENERIC_KV_RE = /(?:api[_-]?key|token|secret|password|aesKey|client_secret)\s*[:=]/i;
+const HAS_USER_PATH_RE = /[A-Za-z]:\\Users\\|\/Users\/|\/home\//i;
+
+function getHomeDirRegexes(homeDir: string): { posix: RegExp; win: RegExp } {
+  const cached = homeDirRegexCache.get(homeDir);
+  if (cached) return cached;
+  const normalizedHome = homeDir.replace(/[\\/]+$/, '');
+  const escapedPosix = normalizedHome.replace(/\\/g, '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedWin = normalizedHome.replace(/\//g, '\\').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const compiled = {
+    posix: new RegExp(escapedPosix, 'gi'),
+    win: new RegExp(escapedWin, 'gi'),
+  };
+  if (homeDirRegexCache.size >= 8) homeDirRegexCache.clear();
+  homeDirRegexCache.set(homeDir, compiled);
+  return compiled;
+}
+
 export function sanitizeString(input: string, homeDir = os.homedir()): string {
   if (!input) return input;
-  let out = input
-    .replace(GOOGLE_API_KEY_PATTERN, '[REDACTED_API_KEY]')
-    .replace(BEARER_PATTERN, 'Bearer [REDACTED_TOKEN]')
-    .replace(GENERIC_KEY_VALUE_PATTERN, '$1[REDACTED]');
+  let out = input;
+
+  if (out.includes('AIza')) {
+    out = out.replace(GOOGLE_API_KEY_PATTERN, '[REDACTED_API_KEY]');
+  }
+  if (out.includes('Bearer') || out.includes('bearer') || out.includes('BEARER')) {
+    out = out.replace(BEARER_PATTERN, 'Bearer [REDACTED_TOKEN]');
+  }
+  if ((out.includes(':') || out.includes('=')) && HAS_GENERIC_KV_RE.test(out)) {
+    out = out.replace(GENERIC_KEY_VALUE_PATTERN, '$1[REDACTED]');
+  }
 
   // Mask 64-char hex strings (likely AES keys) only when not clearly labeled sha256
-  if (!/sha-?256/i.test(out)) {
+  if (out.length >= 64 && !/sha-?256/i.test(out)) {
     out = out.replace(HEX_64_KEY_PATTERN, '[REDACTED_HEX_KEY]');
   }
 
-  if (homeDir && homeDir.length >= 3) {
-    const normalizedHome = homeDir.replace(/[\\/]+$/, '');
-    const escapedPosix = normalizedHome.replace(/\\/g, '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const escapedWin = normalizedHome.replace(/\//g, '\\').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(escapedPosix, 'gi'), '[USER_HOME]');
-    out = out.replace(new RegExp(escapedWin, 'gi'), '[USER_HOME]');
+  if (homeDir && homeDir.length >= 3 && (out.includes('/') || out.includes('\\'))) {
+    const { posix, win } = getHomeDirRegexes(homeDir);
+    out = out.replace(posix, '[USER_HOME]').replace(win, '[USER_HOME]');
   }
 
   // Also sanitize generic Windows C:\Users\<name> paths
-  out = out.replace(/[A-Za-z]:\\Users\\[^\\/"'\s]+/gi, '[USER_HOME]');
-  out = out.replace(/\/Users\/[^/"'\s]+/g, '[USER_HOME]');
-  out = out.replace(/\/home\/[^/"'\s]+/g, '[USER_HOME]');
+  if ((out.includes('/') || out.includes('\\')) && HAS_USER_PATH_RE.test(out)) {
+    out = out.replace(/[A-Za-z]:\\Users\\[^\\/"'\s]+/gi, '[USER_HOME]');
+    out = out.replace(/\/Users\/[^/"'\s]+/g, '[USER_HOME]');
+    out = out.replace(/\/home\/[^/"'\s]+/g, '[USER_HOME]');
+  }
   return out;
 }
 
@@ -73,7 +103,7 @@ export function redactValue(value: unknown, homeDir = os.homedir(), depth = 0): 
     };
   }
   if (Array.isArray(value)) {
-    const limit = Math.min(value.length, 50);
+    const limit = Math.min(value.length, 100);
     const out: unknown[] = new Array(limit);
     for (let i = 0; i < limit; i += 1) {
       out[i] = redactValue(value[i], homeDir, depth + 1);
@@ -241,7 +271,15 @@ export class StructuredLogger {
     const jobPart = record.jobId ? ` [job=${record.jobId}]` : '';
     const workerPart = record.workerId ? ` [worker=${record.workerId}]` : '';
     const errPart = record.errorMessage ? ` | ${record.errorName ?? 'Error'}: ${record.errorMessage}` : '';
-    const textLine = `${record.ts} ${record.level.toUpperCase().padEnd(5)} [${record.process}]${workerPart}${tracePart}${jobPart} ${record.stage}:${record.event} ${record.message}${durationPart}${errPart}\n`;
+    const metaPart =
+      record.meta && (record.level === 'warn' || record.level === 'error' || record.level === 'fatal')
+        ? ` | meta=${JSON.stringify(record.meta)}`
+        : '';
+    const stackPart =
+      record.stack && (record.level === 'error' || record.level === 'fatal')
+        ? `\n${record.stack.split('\n').slice(0, 12).join('\n')}`
+        : '';
+    const textLine = `${record.ts} ${record.level.toUpperCase().padEnd(5)} [${record.process}]${workerPart}${tracePart}${jobPart} ${record.stage}:${record.event} ${record.message}${durationPart}${errPart}${metaPart}${stackPart}\n`;
 
     try {
       const byteLen = Buffer.byteLength(jsonLine, 'utf-8');
@@ -336,6 +374,229 @@ export class StructuredLogger {
     }
   }
 
+  public collectRecentErrorRecords(maxCount = 200): StructuredLogRecord[] {
+    const collected: StructuredLogRecord[] = [];
+    for (const logPath of this.listRecentLogFiles(6)) {
+      if (!logPath.endsWith('.jsonl')) continue;
+      try {
+        const raw = fs.readFileSync(logPath, 'utf-8');
+        const lines = raw.split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+          const line = lines[i].trim();
+          if (!line) continue;
+          try {
+            const parsed = JSON.parse(line) as StructuredLogRecord;
+            if (parsed.level === 'warn' || parsed.level === 'error' || parsed.level === 'fatal') {
+              collected.push(parsed);
+              if (collected.length >= maxCount) return collected;
+            }
+          } catch {
+            // skip malformed JSONL line
+          }
+        }
+      } catch {
+        // skip unreadable file
+      }
+    }
+    return collected;
+  }
+
+  public recordAnomaly(
+    anomaly: UeSerializationAnomaly,
+    context?: {
+      stage?: string;
+      projectId?: string;
+      traceId?: string;
+      jobId?: string;
+      meta?: Record<string, unknown>;
+    },
+  ): void {
+    const level: LogLevel = anomaly.severity === 'critical' ? 'error' : anomaly.severity === 'warning' ? 'warn' : 'info';
+    this.write({
+      level,
+      process: 'main',
+      traceId: context?.traceId,
+      jobId: context?.jobId,
+      projectId: context?.projectId,
+      stage: context?.stage ?? `parser:anomaly:${anomaly.subsystem}`,
+      event: anomaly.severity === 'critical' ? 'error' : 'log',
+      message: `[${anomaly.code}] ${anomaly.message}`,
+      meta: {
+        ...(context?.meta ?? {}),
+        anomaly,
+      },
+    });
+  }
+
+  public recordAnomalyBatch(
+    anomalies: UeSerializationAnomaly[],
+    context?: {
+      stage?: string;
+      projectId?: string;
+      traceId?: string;
+      jobId?: string;
+      message?: string;
+      counts?: Record<string, number>;
+      summary?: SerializationAnomalyReport;
+      meta?: Record<string, unknown>;
+    },
+  ): void {
+    if (!anomalies.length) return;
+    const summary = context?.summary ?? summarizeSerializationAnomalies(anomalies);
+    const level: LogLevel = summary.criticalCount > 0 ? 'error' : summary.warningCount > 0 ? 'warn' : 'info';
+    this.write({
+      level,
+      process: 'main',
+      traceId: context?.traceId,
+      jobId: context?.jobId,
+      projectId: context?.projectId,
+      stage: context?.stage ?? 'parser:anomaly:batch',
+      event: summary.criticalCount > 0 ? 'error' : 'log',
+      message:
+        context?.message ??
+        `Captured ${summary.totalCount} Unreal serialization anomaly/anomalies (${summary.criticalCount} critical, ${summary.warningCount} warning)`,
+      counts: context?.counts ?? {
+        total: summary.totalCount,
+        critical: summary.criticalCount,
+        warning: summary.warningCount,
+        info: summary.infoCount,
+      },
+      meta: {
+        ...(context?.meta ?? {}),
+        anomalies: anomalies.slice(0, 60),
+        anomalySummary: summary,
+      },
+    });
+  }
+
+  public collectRecentAnomalies(maxCount = 250): SerializationAnomalyReport {
+    const anomalies: UeSerializationAnomaly[] = [];
+    for (const logPath of this.listRecentLogFiles(6)) {
+      if (!logPath.endsWith('.jsonl')) continue;
+      try {
+        const raw = fs.readFileSync(logPath, 'utf-8');
+        const lines = raw.split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+          const line = lines[i].trim();
+          if (!line) continue;
+          try {
+            const parsed = JSON.parse(line) as StructuredLogRecord;
+            const meta = parsed.meta;
+            if (!meta || typeof meta !== 'object') continue;
+            if (meta.anomaly && typeof meta.anomaly === 'object') {
+              anomalies.push(meta.anomaly as UeSerializationAnomaly);
+            }
+            if (Array.isArray(meta.anomalies)) {
+              for (const item of meta.anomalies) {
+                if (item && typeof item === 'object') {
+                  anomalies.push(item as UeSerializationAnomaly);
+                }
+                if (anomalies.length >= maxCount) return summarizeSerializationAnomalies(anomalies);
+              }
+            }
+            if (anomalies.length >= maxCount) return summarizeSerializationAnomalies(anomalies);
+          } catch {
+            // skip malformed JSONL line
+          }
+        }
+      } catch {
+        // skip unreadable log file
+      }
+    }
+    return summarizeSerializationAnomalies(anomalies);
+  }
+
+  public collectRecentArtifacts(dirs: Array<{ label: string; dir: string; fileNames: string[]; maxCount?: number }>): Array<{ archivePath: string; content: string }> {
+    const out: Array<{ archivePath: string; content: string }> = [];
+    for (const spec of dirs) {
+      if (!spec.dir || !fs.existsSync(spec.dir)) continue;
+      const found: Array<{ full: string; rel: string; mtimeMs: number }> = [];
+      const wanted = new Set(spec.fileNames.map((n) => n.toLowerCase()));
+      const walk = (cur: string, depth: number) => {
+        if (depth > 4) return;
+        try {
+          for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+            const full = path.join(cur, entry.name);
+            if (entry.isDirectory()) {
+              walk(full, depth + 1);
+            } else if (entry.isFile() && wanted.has(entry.name.toLowerCase())) {
+              const st = fs.statSync(full);
+              found.push({
+                full,
+                rel: path.relative(spec.dir, full).replace(/\\/g, '/'),
+                mtimeMs: st.mtimeMs,
+              });
+            }
+          }
+        } catch {
+          // ignore unreadable directories
+        }
+      };
+      walk(spec.dir, 0);
+      found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const limit = spec.maxCount ?? 10;
+      for (const item of found.slice(0, limit)) {
+        try {
+          const text = fs.readFileSync(item.full, 'utf-8');
+          const safeText = text.length > 512_000 ? `${text.slice(0, 512_000)}\n[Truncated]` : text;
+          out.push({
+            archivePath: `${spec.label}/${item.rel}`,
+            content: sanitizeString(safeText),
+          });
+        } catch {
+          // ignore unreadable artifact
+        }
+      }
+    }
+    return out;
+  }
+
+  public buildPlainTextDiagnosticReport(params: {
+    systemSummary: Record<string, unknown>;
+    projectMetadata?: Record<string, unknown> | null;
+    errorRecords?: StructuredLogRecord[];
+    extraSections?: Array<{ title: string; body: string }>;
+  }): string {
+    const lines: string[] = [];
+    lines.push('=== QartuGame Deep Diagnostic Report ===');
+    lines.push(`Generated At: ${new Date().toISOString()}`);
+    lines.push(`App Version : ${this.appVersion}`);
+    lines.push(`OS          : ${this.osLabel}`);
+    lines.push(`Node        : ${process.version}`);
+    lines.push('');
+    lines.push('--- SYSTEM SUMMARY ---');
+    lines.push(JSON.stringify(redactValue(params.systemSummary), null, 2));
+    lines.push('');
+    if (params.projectMetadata) {
+      lines.push('--- ACTIVE PROJECT ---');
+      lines.push(JSON.stringify(redactValue(params.projectMetadata), null, 2));
+      lines.push('');
+    }
+    const errs = params.errorRecords ?? this.collectRecentErrorRecords(100);
+    lines.push(`--- RECENT WARNINGS & ERRORS (${errs.length}) ---`);
+    if (errs.length === 0) {
+      lines.push('(none recorded)');
+    } else {
+      for (const rec of errs) {
+        lines.push(`[${rec.ts}] ${rec.level.toUpperCase()} [${rec.process}] ${rec.stage}:${rec.event} — ${rec.message}`);
+        if (rec.errorMessage && rec.errorMessage !== rec.message) {
+          lines.push(`  Error: ${rec.errorName ?? 'Error'}: ${rec.errorMessage}`);
+        }
+        if (rec.counts) lines.push(`  Counts: ${JSON.stringify(rec.counts)}`);
+        if (rec.meta) lines.push(`  Meta: ${JSON.stringify(redactValue(rec.meta))}`);
+        if (rec.stack) lines.push(`  Stack:\n    ${rec.stack.split('\n').slice(0, 10).join('\n    ')}`);
+      }
+    }
+    if (params.extraSections?.length) {
+      for (const sec of params.extraSections) {
+        lines.push('');
+        lines.push(`--- ${sec.title} ---`);
+        lines.push(sanitizeString(sec.body));
+      }
+    }
+    return lines.join('\n');
+  }
+
   public exportDiagnosticReportZip(params: {
     outputPath: string;
     systemSummary: Record<string, unknown>;
@@ -343,6 +604,8 @@ export class StructuredLogger {
     projectMetadata?: Record<string, unknown> | null;
     diagnosticReport?: unknown;
     dbDiagnosticLogs?: unknown[];
+    extraArtifactDirs?: Array<{ label: string; dir: string; fileNames: string[]; maxCount?: number }>;
+    extraTextSections?: Array<{ title: string; body: string }>;
   }): { filePath: string; sizeBytes: number; includedFiles: string[] } {
     const files: ZipInputFile[] = [];
     const includedFiles: string[] = [];
@@ -378,7 +641,46 @@ export class StructuredLogger {
       addJson('db-diagnostic-logs.json', params.dbDiagnosticLogs.slice(0, 500));
     }
 
-    for (const logPath of this.listRecentLogFiles(6)) {
+    const errorRecords = this.collectRecentErrorRecords(200);
+    addJson('error-timeline.json', errorRecords);
+
+    const anomalyReport = this.collectRecentAnomalies(250);
+    addJson('serialization-anomalies.json', anomalyReport);
+
+    if (params.extraArtifactDirs?.length) {
+      for (const art of this.collectRecentArtifacts(params.extraArtifactDirs)) {
+        files.push({ name: art.archivePath, content: art.content });
+        includedFiles.push(art.archivePath);
+      }
+    }
+
+    const anomalySection =
+      anomalyReport.totalCount > 0
+        ? [
+            {
+              title: `SERIALIZATION ANOMALIES ANALYSIS (${anomalyReport.totalCount})`,
+              body: anomalyReport.groups
+                .map(
+                  (g) =>
+                    `[${g.severity.toUpperCase()}] ${g.subsystem}:${g.code} (x${g.count})\n  Cause: ${g.likelyCause}\n  Fix  : ${g.suggestedFix}${
+                      g.sampleFiles.length ? `\n  Files: ${g.sampleFiles.join(', ')}` : ''
+                    }${g.sampleMessages.length ? `\n  Sample: ${g.sampleMessages[0]}` : ''}`,
+                )
+                .join('\n\n'),
+            },
+          ]
+        : [];
+
+    const plainReport = this.buildPlainTextDiagnosticReport({
+      systemSummary: params.systemSummary,
+      projectMetadata: params.projectMetadata,
+      errorRecords,
+      extraSections: [...anomalySection, ...(params.extraTextSections ?? [])],
+    });
+    files.push({ name: 'qartugame-report.txt', content: plainReport });
+    includedFiles.push('qartugame-report.txt');
+
+    for (const logPath of this.listRecentLogFiles(8)) {
       try {
         const st = fs.statSync(logPath);
         const maxSlice = 2 * 1024 * 1024;

@@ -26,6 +26,7 @@ import {
   getOodleConfigState,
   saveOodleTestOutcome,
 } from './oodleService.js';
+import { getAppLogger } from './loggerService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 
 const activeArchiveJobs = new Map<string, ChildProcess>();
@@ -780,6 +781,16 @@ export async function listArchiveEntries(
       activeArchiveJobs.delete(jobId);
       if (code !== 0) {
         const diag = classifyArchiveError(stderrTail, stdoutTail, code, true, isIoStore ? 'Retoc' : 'RePak');
+        getAppLogger()?.warn('archive:list', `Archive list failed (${path.basename(targetPath)}, exit=${code}): ${diag.diagnosticReason}`, {
+          meta: {
+            toolId,
+            targetPath,
+            exitCode: code,
+            entriesFound: entries.length,
+            stderrTail: stderrTail.slice(-1500),
+            stdoutTail: stdoutTail.slice(-1000),
+          },
+        });
         onProgress?.({
           jobId,
           operation: 'list',
@@ -1155,12 +1166,125 @@ export async function packArchive(params: {
   const res = await runSpawnCapture(exePath, args, jobId, spawnEnv);
   if (res.code !== 0 || !fs.existsSync(safeOutputPak) || fs.statSync(safeOutputPak).size === 0) {
     const error = res.stderr.trim() || `repak pack failed (exit ${res.code ?? 'unknown'}).`;
+    getAppLogger()?.error('archive:pack', new Error(error), {
+      meta: {
+        jobId,
+        args,
+        version,
+        mountPoint,
+        inputDir: safeInputDir,
+        outputPakPath: safeOutputPak,
+        exitCode: res.code,
+        stderrTail: res.stderr.slice(-2000),
+        stdoutTail: res.stdout.slice(-1500),
+      },
+    });
     onProgress?.({ jobId, operation: 'pack', message: error, done: true, error });
     return { ok: false, outputPakPath: safeOutputPak, stdoutTail: res.stdout, stderrTail: res.stderr, error };
   }
 
   onProgress?.({ jobId, operation: 'pack', message: `Created ${safeOutputPak}`, done: true });
   return { ok: true, outputPakPath: safeOutputPak, stdoutTail: res.stdout, stderrTail: res.stderr };
+}
+
+/**
+ * Converts a staged legacy asset directory (or .pak archive) into an Unreal Engine
+ * IoStore Zen container pair (.utoc + .ucas) using `retoc to-zen`.
+ */
+export async function packIoStoreArchive(params: {
+  inputPath: string;
+  outputUtocPath: string;
+  toolsDir: string;
+  ueVersion?: string;
+  aesKey?: string;
+  jobId: string;
+  spawnEnv?: NodeJS.ProcessEnv;
+  onProgress?: (event: ArchiveProgressEvent) => void;
+}): Promise<{
+  ok: boolean;
+  outputUtocPath: string;
+  outputUcasPath: string;
+  stdoutTail: string;
+  stderrTail: string;
+  error?: string;
+}> {
+  const { inputPath, outputUtocPath, toolsDir, ueVersion, aesKey, jobId, spawnEnv, onProgress } = params;
+  const safeInput = path.resolve(inputPath);
+  const safeUtoc = path.resolve(outputUtocPath);
+  const safeUcas = safeUtoc.replace(/\.utoc$/i, '.ucas');
+
+  if (!fs.existsSync(safeInput)) {
+    return {
+      ok: false,
+      outputUtocPath: safeUtoc,
+      outputUcasPath: safeUcas,
+      stdoutTail: '',
+      stderrTail: '',
+      error: `IoStore input path not found: ${safeInput}`,
+    };
+  }
+  if (!safeUtoc.toLowerCase().endsWith('.utoc')) {
+    return {
+      ok: false,
+      outputUtocPath: safeUtoc,
+      outputUcasPath: safeUcas,
+      stdoutTail: '',
+      stderrTail: '',
+      error: 'Output IoStore path must end with .utoc extension.',
+    };
+  }
+
+  const exePath = getInstalledToolExecutable(toolsDir, 'retoc');
+  if (!exePath) {
+    return {
+      ok: false,
+      outputUtocPath: safeUtoc,
+      outputUcasPath: safeUcas,
+      stdoutTail: '',
+      stderrTail: '',
+      error: 'Retoc is not installed. Install Retoc from Dependencies to build UE5 IoStore (.utoc/.ucas) patches.',
+    };
+  }
+
+  fs.mkdirSync(path.dirname(safeUtoc), { recursive: true });
+  const args: string[] = [];
+  const validKey = normalizeAesKey(aesKey);
+  if (validKey) {
+    args.push('--aes-key', validKey);
+  }
+  args.push('to-zen');
+  if (ueVersion && /^UE[45]_\d+$/i.test(ueVersion.trim())) {
+    args.push('--version', ueVersion.trim().toUpperCase());
+  }
+  args.push(safeInput, safeUtoc);
+
+  onProgress?.({ jobId, operation: 'pack', message: `Packing IoStore ${path.basename(safeUtoc)}...` });
+  const res = await runSpawnCapture(exePath, args, jobId, spawnEnv);
+  const hasUtoc = fs.existsSync(safeUtoc) && fs.statSync(safeUtoc).size > 0;
+  const hasUcas = fs.existsSync(safeUcas) && fs.statSync(safeUcas).size > 0;
+
+  if (res.code !== 0 || !hasUtoc || !hasUcas) {
+    const error = res.stderr.trim() || `retoc to-zen failed (exit ${res.code ?? 'unknown'}).`;
+    getAppLogger()?.error('archive:packIoStore', new Error(error), {
+      meta: {
+        jobId,
+        args,
+        ueVersion,
+        inputPath: safeInput,
+        outputUtocPath: safeUtoc,
+        exitCode: res.code,
+        hasUtoc,
+        hasUcas,
+        stderrTail: res.stderr.slice(-2000),
+        stdoutTail: res.stdout.slice(-1500),
+      },
+    });
+    onProgress?.({ jobId, operation: 'pack', message: error, done: true, error });
+    return { ok: false, outputUtocPath: safeUtoc, outputUcasPath: safeUcas, stdoutTail: res.stdout, stderrTail: res.stderr, error };
+  }
+
+  onProgress?.({ jobId, operation: 'pack', message: `Created ${safeUtoc}`, done: true });
+  return { ok: true, outputUtocPath: safeUtoc, outputUcasPath: safeUcas, stdoutTail: res.stdout, stderrTail: res.stderr };
 }
 
 function countFilesInDirRecursive(dir: string): number {

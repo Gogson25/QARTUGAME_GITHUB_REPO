@@ -517,9 +517,22 @@ export function buildLocalizationTargetInventory(
   }
 
   if (locresFiles.length > 0 && !uniqueTargetNames.some((t) => t.toLowerCase() === 'game')) {
-    diagnosticWarnings.push(
-      `Game.locres not present; discovered non-standard target(s): ${uniqueTargetNames.join(', ')}.`,
+    const engineTargetSet = new Set(
+      locresFiles
+        .filter((i) => i.ownership === 'engine' || i.ownership === 'engine_plugin')
+        .map((i) => i.targetName)
+        .filter(Boolean),
     );
+    const customTargets = uniqueTargetNames.filter((t) => !engineTargetSet.has(t));
+    if (customTargets.length > 0) {
+      diagnosticWarnings.push(
+        `Game.locres not present; discovered custom/plugin target(s): ${customTargets.join(', ')}.`,
+      );
+    } else if (uniqueTargetNames.length > 0) {
+      diagnosticWarnings.push(
+        `Game.locres not present; only standard UE Engine/plugin target(s) were found: ${uniqueTargetNames.join(', ')}.`,
+      );
+    }
   }
 
   if (hasEngineOnlyTargets) {

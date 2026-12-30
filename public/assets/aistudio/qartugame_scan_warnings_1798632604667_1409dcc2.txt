@@ -1,0 +1,7 @@
+No game-owned .locres entries were found in Pass 1; automatically escalated to scan game-owned Blueprint/Widget/Data/Story .uasset/.uexp packages for FText and EX_TextConst strings.
+
+No explicit localization culture metadata was detected; please confirm the source language manually.
+
+Game.locres not present; discovered non-standard target(s): Engine, OnlineSubsystem, OnlineSubsystemSteam, OnlineSubsystemUtils.
+
+Only Engine-owned .locres target(s) were found (20323 entries across 4 file(s)). Engine strings are excluded from the primary table by default — game dialogue may live in StringTables, DataTables, custom packages, Blueprint/Widget FText exports, or an encrypted archive.

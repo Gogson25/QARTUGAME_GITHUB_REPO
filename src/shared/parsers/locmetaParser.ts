@@ -10,6 +10,11 @@
  *   On-disk LE bytes: 4F EE 4C A1 68 48 55 83 6C 4C 46 BD 70 DA 50 7C
  */
 
+import {
+  formatHexWindow,
+  type UeSerializationAnomaly,
+} from './serializationAnomaly.js';
+
 export const LOCMETA_MAGIC_GUID = [0xa14cee4f, 0x83554868, 0xbd464c6c, 0x7c50da70] as const;
 export const LOCMETA_MAGIC_WORD0_LE = LOCMETA_MAGIC_GUID[0];
 export const LOCMETA_LEGACY_WRONG_MAGIC_WORD0 = 0xa14c4f43;
@@ -39,11 +44,17 @@ export interface LocmetaHeaderDiagnostics {
 
 export class LocmetaParseError extends Error {
   readonly diagnostics: LocmetaHeaderDiagnostics;
+  readonly anomaly?: UeSerializationAnomaly;
 
-  constructor(message: string, diagnostics: LocmetaHeaderDiagnostics) {
+  constructor(
+    message: string,
+    diagnostics: LocmetaHeaderDiagnostics,
+    anomaly?: UeSerializationAnomaly,
+  ) {
     super(message);
     this.name = 'LocmetaParseError';
     this.diagnostics = diagnostics;
+    this.anomaly = anomaly;
   }
 }
 
@@ -53,8 +64,10 @@ export interface LocmetaFile {
   nativeLocRes: string;
   compiledCultures: string[];
   isUGC?: boolean;
+  trailingBytes?: number;
   warnings: string[];
   diagnostics: LocmetaHeaderDiagnostics;
+  anomalies?: UeSerializationAnomaly[];
 }
 
 function formatHexBytes(bytes: Uint8Array): string {
@@ -109,6 +122,11 @@ export function inspectLocmetaHeader(buffer: ArrayBuffer | Uint8Array): LocmetaH
     versionByte,
   };
 }
+
+const LOCMETA_UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+const LOCMETA_UTF16LE = new TextDecoder('utf-16le', { fatal: false });
+let LOCMETA_WIN1252: TextDecoder | null | undefined;
+let LOCMETA_LATIN1: TextDecoder | null | undefined;
 
 class LocmetaReader {
   private view: DataView;
@@ -175,13 +193,27 @@ class LocmetaReader {
       const raw = this.readBytes(length);
       const trimmed = raw[raw.length - 1] === 0 ? raw.subarray(0, raw.length - 1) : raw;
       try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(trimmed);
+        return LOCMETA_UTF8_FATAL.decode(trimmed);
       } catch {
-        try {
-          return new TextDecoder('windows-1252', { fatal: false }).decode(trimmed);
-        } catch {
-          return new TextDecoder('latin1', { fatal: false }).decode(trimmed);
+        if (LOCMETA_WIN1252 === undefined) {
+          try {
+            LOCMETA_WIN1252 = new TextDecoder('windows-1252', { fatal: false });
+          } catch {
+            LOCMETA_WIN1252 = null;
+          }
         }
+        if (LOCMETA_WIN1252) return LOCMETA_WIN1252.decode(trimmed);
+        if (LOCMETA_LATIN1 === undefined) {
+          try {
+            LOCMETA_LATIN1 = new TextDecoder('latin1', { fatal: false });
+          } catch {
+            LOCMETA_LATIN1 = null;
+          }
+        }
+        if (LOCMETA_LATIN1) return LOCMETA_LATIN1.decode(trimmed);
+        let s = '';
+        for (let i = 0; i < trimmed.byteLength; i += 1) s += String.fromCharCode(trimmed[i]);
+        return s;
       }
     }
     const charCount = -length;
@@ -192,7 +224,7 @@ class LocmetaReader {
     const raw = this.readBytes(byteCount);
     const end =
       byteCount >= 2 && raw[byteCount - 2] === 0 && raw[byteCount - 1] === 0 ? byteCount - 2 : byteCount;
-    return new TextDecoder('utf-16le', { fatal: false }).decode(raw.subarray(0, end));
+    return LOCMETA_UTF16LE.decode(raw.subarray(0, end));
   }
 }
 
@@ -279,31 +311,64 @@ export function parseLocmeta(buffer: ArrayBuffer | Uint8Array): LocmetaFile {
   const diagnostics = inspectLocmetaHeader(bytes);
 
   if (bytes.byteLength < 17) {
-    throw new LocmetaParseError(
-      `Invalid .locmeta binary: expected at least 17 bytes, received ${bytes.byteLength} (offset=${diagnostics.readerOffsetBeforeParse}, firstBytes=[${diagnostics.first16BytesHex || 'empty'}])`,
-      diagnostics,
-    );
+    const msg = `Invalid .locmeta binary: expected at least 17 bytes, received ${bytes.byteLength} (offset=${diagnostics.readerOffsetBeforeParse}, firstBytes=[${diagnostics.first16BytesHex || 'empty'}])`;
+    throw new LocmetaParseError(msg, diagnostics, {
+      code: 'locmeta_truncated_stream',
+      severity: 'critical',
+      subsystem: 'locmeta',
+      offset: 0,
+      byteLength: bytes.byteLength,
+      expected: '>=17 bytes',
+      actual: `${bytes.byteLength} bytes`,
+      message: msg,
+      likelyCause: '.locmeta file is empty or truncated during PAK/IoStore extraction.',
+      suggestedFix: 'Verify archive decompression and extraction integrity.',
+      contextHex: formatHexWindow(bytes, 0),
+    });
   }
   if (!diagnostics.matchesStandardMagic) {
     const wrongLegacyHint = diagnostics.matchesDeprecatedWrongMagicWord0
       ? ' (detected non-Unreal synthetic signature 0xA14C4F43)'
       : '';
-    throw new LocmetaParseError(
-      `Invalid .locmeta binary: missing Unreal Engine LocMeta magic GUID (expected ${LOCMETA_EXPECTED_GUID_HEX} / [${LOCMETA_EXPECTED_BYTES_HEX}], found ${diagnostics.detectedGuidHex ?? 'unknown'} / [${diagnostics.first16BytesHex}], size=${diagnostics.fileSizeBytes}B, offset=${diagnostics.readerOffsetBeforeParse})${wrongLegacyHint}`,
-      diagnostics,
-    );
+    const msg = `Invalid .locmeta binary: missing Unreal Engine LocMeta magic GUID (expected ${LOCMETA_EXPECTED_GUID_HEX} / [${LOCMETA_EXPECTED_BYTES_HEX}], found ${diagnostics.detectedGuidHex ?? 'unknown'} / [${diagnostics.first16BytesHex}], size=${diagnostics.fileSizeBytes}B, offset=${diagnostics.readerOffsetBeforeParse})${wrongLegacyHint}`;
+    throw new LocmetaParseError(msg, diagnostics, {
+      code: diagnostics.matchesDeprecatedWrongMagicWord0 ? 'locmeta_wrong_legacy_guid' : 'locmeta_magic_mismatch',
+      severity: 'critical',
+      subsystem: 'locmeta',
+      offset: 0,
+      byteLength: bytes.byteLength,
+      expected: LOCMETA_EXPECTED_GUID_HEX,
+      actual: diagnostics.detectedGuidHex ?? 'unknown',
+      message: msg,
+      likelyCause: diagnostics.matchesDeprecatedWrongMagicWord0
+        ? 'File was generated with deprecated non-standard signature 0xA14C4F43.'
+        : 'Stream offset mismatch, encrypted payload, or custom game header wrapper.',
+      suggestedFix: 'Re-extract from decrypted archive and verify FGuid byte order.',
+      contextHex: formatHexWindow(bytes, 0),
+    });
   }
 
   const reader = new LocmetaReader(bytes);
   const warnings: string[] = [];
+  const anomalies: UeSerializationAnomaly[] = [];
   reader.readBytes(16); // FGuid LocMetaMagic
 
   const rawVer = reader.readUInt8();
   if (rawVer !== 0 && rawVer !== 1 && rawVer !== 2) {
-    throw new LocmetaParseError(
-      `Unsupported .locmeta version: ${rawVer} (size=${diagnostics.fileSizeBytes}B, first16=[${diagnostics.first16BytesHex}])`,
-      diagnostics,
-    );
+    const msg = `Unsupported .locmeta version: ${rawVer} (size=${diagnostics.fileSizeBytes}B, first16=[${diagnostics.first16BytesHex}])`;
+    throw new LocmetaParseError(msg, diagnostics, {
+      code: 'locmeta_unsupported_version',
+      severity: 'critical',
+      subsystem: 'locmeta',
+      offset: 16,
+      byteLength: bytes.byteLength,
+      expected: '0 | 1 | 2',
+      actual: String(rawVer),
+      message: msg,
+      likelyCause: 'Game uses a newer or custom-modified Unreal Engine .locmeta schema.',
+      suggestedFix: 'Inspect contextHex around offset 16 and extend LocmetaVersion parser.',
+      contextHex: formatHexWindow(bytes, 16),
+    });
   }
   const version: LocmetaVersion = rawVer;
 
@@ -338,11 +403,45 @@ export function parseLocmeta(buffer: ArrayBuffer | Uint8Array): LocmetaFile {
       isUGC = rawIsUgc !== 0;
     }
 
+    const trailingBytes = Math.max(0, reader.length - reader.offset);
+    if (trailingBytes > 0) {
+      warnings.push(`Detected ${trailingBytes} unexpected trailing byte(s) in .locmeta binary.`);
+      anomalies.push({
+        code: 'locmeta_trailing_bytes',
+        severity: 'info',
+        subsystem: 'locmeta',
+        offset: reader.offset,
+        byteLength: bytes.byteLength,
+        expected: '0 trailing bytes',
+        actual: `${trailingBytes} bytes`,
+        message: `Detected ${trailingBytes} unexpected trailing byte(s) after .locmeta v${version} header`,
+        likelyCause: 'Custom engine branch appended additional metadata fields after standard FLocMetaFile.',
+        suggestedFix: 'Inspect contextHex to verify whether extra flags affect culture loading.',
+        contextHex: formatHexWindow(bytes, reader.offset),
+      });
+    }
+
     if (!nativeCulture) {
       warnings.push('.locmeta header has an empty NativeCulture string.');
+      anomalies.push({
+        code: 'locmeta_empty_native_fields',
+        severity: 'warning',
+        subsystem: 'locmeta',
+        message: '.locmeta header has an empty NativeCulture string',
+        likelyCause: 'Target was compiled with stripped or blank native culture metadata.',
+        suggestedFix: 'Infer fallback native culture from physical localization folder layout.',
+      });
     }
     if (!nativeLocRes) {
       warnings.push('.locmeta header has an empty NativeLocRes string.');
+      anomalies.push({
+        code: 'locmeta_empty_native_fields',
+        severity: 'warning',
+        subsystem: 'locmeta',
+        message: '.locmeta header has an empty NativeLocRes string',
+        likelyCause: 'Target metadata lacks a native .locres relative path.',
+        suggestedFix: 'Resolve companion .locres path directly under <Target>/<Culture>/<Target>.locres.',
+      });
     }
 
     return {
@@ -351,8 +450,10 @@ export function parseLocmeta(buffer: ArrayBuffer | Uint8Array): LocmetaFile {
       nativeLocRes,
       compiledCultures,
       ...(isUGC !== undefined ? { isUGC } : {}),
+      trailingBytes,
       warnings,
       diagnostics,
+      anomalies,
     };
   } catch (err) {
     if (err instanceof LocmetaParseError) throw err;
@@ -360,6 +461,17 @@ export function parseLocmeta(buffer: ArrayBuffer | Uint8Array): LocmetaFile {
     throw new LocmetaParseError(
       `${msg} (version=${version}, size=${diagnostics.fileSizeBytes}B, first16=[${diagnostics.first16BytesHex}])`,
       diagnostics,
+      {
+        code: 'locmeta_truncated_stream',
+        severity: 'critical',
+        subsystem: 'locmeta',
+        offset: reader.offset,
+        byteLength: bytes.byteLength,
+        message: msg,
+        likelyCause: 'Truncated or malformed .locmeta payload.',
+        suggestedFix: 'Inspect contextHex and re-extract from base archive.',
+        contextHex: formatHexWindow(bytes, reader.offset),
+      },
     );
   }
 }

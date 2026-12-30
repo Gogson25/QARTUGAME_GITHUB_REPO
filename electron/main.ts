@@ -994,15 +994,42 @@ function registerIpcHandlers() {
             })
           : undefined;
 
-      const build = await executeMainBuild({
+      const logger = getAppLogger();
+      logger?.info('build:patch', `Starting ${validFormat.toUpperCase()} build (dryRun=${Boolean(dryRun)})`, {
         projectId: id,
-        entries: validEntries,
-        format: validFormat,
-        dryRun: Boolean(dryRun),
-        options: opts,
+        counts: { totalEntries: validEntries.length },
       });
-      db.saveBuild(build);
-      return build;
+      try {
+        const build = await executeMainBuild({
+          projectId: id,
+          entries: validEntries,
+          format: validFormat,
+          dryRun: Boolean(dryRun),
+          options: opts,
+        });
+        db.saveBuild(build);
+        if (build.status === 'blocked' || (build.validationFailureReasons?.length ?? 0) > 0) {
+          logger?.warn('build:patch', `Build finished with status=${build.status}`, {
+            projectId: id,
+            meta: {
+              buildId: build.id,
+              format: build.outputFormat,
+              sizeBytes: build.sizeBytes,
+              validationFailureReasons: build.validationFailureReasons ?? [],
+              warnings: build.warnings.slice(0, 12),
+            },
+          });
+        } else {
+          logger?.info('build:patch', `Build completed (${build.status}, ${build.sizeBytes} bytes)`, {
+            projectId: id,
+            meta: { buildId: build.id, format: build.outputFormat, outputPath: build.outputPath },
+          });
+        }
+        return build;
+      } catch (err) {
+        logger?.error('build:patch', err, { projectId: id, meta: { format: validFormat, dryRun: Boolean(dryRun) } });
+        throw err;
+      }
     },
   );
 
@@ -1037,13 +1064,26 @@ function registerIpcHandlers() {
         ? project.patchInstallPath.trim()
         : undefined);
 
-    const build = await executeMainBuild({
+    const logger = getAppLogger();
+    logger?.info('build:patchAndInstall', `Starting ${validFormat.toUpperCase()} build & install`, {
       projectId: p.projectId,
-      entries: validEntries,
-      format: validFormat,
-      dryRun: false,
-      options: { ...p.options, targetModsDir: explicitModsDir, deployToGame: true },
+      counts: { totalEntries: validEntries.length },
+      meta: { explicitModsDir, cultureStrategy: p.options?.cultureActivationStrategy, overrideCulture: p.options?.overrideCulture },
     });
+
+    let build: BuildHistoryEntry;
+    try {
+      build = await executeMainBuild({
+        projectId: p.projectId,
+        entries: validEntries,
+        format: validFormat,
+        dryRun: false,
+        options: { ...p.options, targetModsDir: explicitModsDir, deployToGame: true },
+      });
+    } catch (err) {
+      logger?.error('build:patchAndInstall', err, { projectId: p.projectId, meta: { format: validFormat, explicitModsDir } });
+      throw err;
+    }
 
     let installed = false;
     let restorePoint = undefined;
@@ -1053,7 +1093,20 @@ function registerIpcHandlers() {
     if (!project) {
       error = 'Project not found.';
     } else if (build.status === 'blocked') {
-      error = 'Build validation failed; refusing to install into game folder.';
+      const reasons = build.validationFailureReasons?.length
+        ? build.validationFailureReasons
+        : build.warnings.slice(0, 6);
+      const detail = reasons.length > 0 ? reasons.join(' | ') : 'unknown validation gate failed';
+      error = `Build validation failed; refusing to install into game folder. Reasons: ${detail}`;
+      logger?.warn('build:patchAndInstall', error, {
+        projectId: p.projectId,
+        meta: {
+          buildId: build.id,
+          sizeBytes: build.sizeBytes,
+          validationFailureReasons: build.validationFailureReasons ?? [],
+          warnings: build.warnings,
+        },
+      });
     } else if (project.antiCheatDetected) {
       error = `Refused deployment: ${project.antiCheatName ?? 'Anti-cheat'} detected.`;
     } else {
@@ -1096,10 +1149,22 @@ function registerIpcHandlers() {
           build.installedToGame = true;
           build.installedModsDir = deployed.installedModsDir;
           build.installedFiles = deployed.installedFiles;
+          logger?.info('build:patchAndInstall', `Installed patch into ${deployed.installedModsDir}`, {
+            projectId: project.id,
+            meta: { buildId: build.id, installedFiles: deployed.installedFiles },
+          });
         } catch (err) {
           error = err instanceof Error ? err.message : 'Game folder deployment failed.';
+          logger?.error('build:patchAndInstall', err, {
+            projectId: project.id,
+            meta: { buildId: build.id, explicitModsDir, targetSubdir },
+          });
         }
       }
+    }
+
+    if (error && build.status !== 'blocked') {
+      logger?.warn('build:patchAndInstall', error, { projectId: p.projectId, meta: { buildId: build.id } });
     }
 
     db.saveBuild(build);
@@ -1133,23 +1198,36 @@ function registerIpcHandlers() {
         ? project.patchInstallPath.trim()
         : undefined);
 
-    const build = await createTestBuildToDisk({
+    const logger = getAppLogger();
+    logger?.info('build:createTest', `Starting Test Build #${existingTestBuilds + 1} (${p.config.format})`, {
       projectId: p.projectId,
-      projectName: project?.name ?? 'Game',
-      testBuildsRoot: testBuildsDir,
-      toolsDir,
-      entries,
-      config: p.config,
-      targetLang: project?.targetLanguage ?? 'ka',
-      existingBuildsCount: existingTestBuilds,
-      spawnEnv,
-      dataDir,
-      gameDir: project?.gameDir,
-      targetModsDir: explicitModsDir,
-      fonts: projectFonts,
-      db,
-      project,
+      counts: { totalEntries: entries.length },
+      meta: { deployToGame: p.config.deployToGame, explicitModsDir },
     });
+
+    let build: BuildHistoryEntry;
+    try {
+      build = await createTestBuildToDisk({
+        projectId: p.projectId,
+        projectName: project?.name ?? 'Game',
+        testBuildsRoot: testBuildsDir,
+        toolsDir,
+        entries,
+        config: p.config,
+        targetLang: project?.targetLanguage ?? 'ka',
+        existingBuildsCount: existingTestBuilds,
+        spawnEnv,
+        dataDir,
+        gameDir: project?.gameDir,
+        targetModsDir: explicitModsDir,
+        fonts: projectFonts,
+        db,
+        project,
+      });
+    } catch (err) {
+      logger?.error('build:createTest', err, { projectId: p.projectId, meta: { format: p.config.format } });
+      throw err;
+    }
     if (build.fontReplacements?.length) {
       const updatedFonts = projectFonts.map((f) => {
         const rep = build.fontReplacements?.find((r) => r.gameFontId === f.id);
@@ -1173,7 +1251,16 @@ function registerIpcHandlers() {
     let backupCreated: ProjectBackupRecord | null = null;
     let error: string | undefined;
 
-    if (p.config.deployToGame && project && build.status !== 'blocked') {
+    if (build.status === 'blocked') {
+      const reasons = build.validationFailureReasons?.length
+        ? build.validationFailureReasons
+        : build.warnings.slice(0, 6);
+      error = `Test build validation failed. Reasons: ${reasons.length > 0 ? reasons.join(' | ') : 'unknown validation gate failed'}`;
+      logger?.warn('build:createTest', error, {
+        projectId: p.projectId,
+        meta: { buildId: build.id, validationFailureReasons: build.validationFailureReasons ?? [], warnings: build.warnings },
+      });
+    } else if (p.config.deployToGame && project) {
       if (project.antiCheatDetected) {
         error = `Refused deployment: ${project.antiCheatName ?? 'Anti-cheat'} detected.`;
       } else {
@@ -1218,6 +1305,7 @@ function registerIpcHandlers() {
             build.installedFiles = deployed.installedFiles;
           } catch (err) {
             error = err instanceof Error ? err.message : 'Test build deployment failed.';
+            logger?.error('build:createTest', err, { projectId: project.id, meta: { buildId: build.id, explicitModsDir } });
           }
         }
       }
@@ -1414,6 +1502,7 @@ function registerIpcHandlers() {
       appVersion: app.getVersion(),
     });
     const rawSettings = db.getAppSettings();
+    const recentBuilds = pid ? db.getBuilds(pid).slice(0, 6) : [];
     const res = logger.exportDiagnosticReportZip({
       outputPath: save.filePath,
       systemSummary: {
@@ -1440,6 +1529,55 @@ function registerIpcHandlers() {
         : null,
       diagnosticReport: diagReport,
       dbDiagnosticLogs: db.getLogs(pid),
+      extraArtifactDirs: [
+        {
+          label: 'artifacts/builds',
+          dir: pid ? path.join(buildsDir, pid) : buildsDir,
+          fileNames: ['build-manifest.json', 'pak-parity-report.json'],
+          maxCount: 12,
+        },
+        {
+          label: 'artifacts/test-builds',
+          dir: pid ? path.join(testBuildsDir, pid) : testBuildsDir,
+          fileNames: ['test-build-manifest.json', 'pak-parity-report.json'],
+          maxCount: 12,
+        },
+        {
+          label: 'artifacts/scans',
+          dir: pid ? path.join(dataDir, 'extracted', pid) : path.join(dataDir, 'extracted'),
+          fileNames: ['last-scan-summary.json'],
+          maxCount: 6,
+        },
+        {
+          label: 'artifacts/workspaces',
+          dir: pid ? path.join(dataDir, 'workspaces', pid) : path.join(dataDir, 'workspaces'),
+          fileNames: ['last-scan-summary.json'],
+          maxCount: 6,
+        },
+      ],
+      extraTextSections: recentBuilds.length
+        ? [
+            {
+              title: `RECENT BUILDS (${recentBuilds.length})`,
+              body: JSON.stringify(
+                recentBuilds.map((b) => ({
+                  id: b.id,
+                  version: b.version,
+                  isTestBuild: b.isTestBuild,
+                  outputFormat: b.outputFormat,
+                  status: b.status,
+                  sizeBytes: b.sizeBytes,
+                  installedToGame: b.installedToGame,
+                  validationFailureReasons: b.validationFailureReasons ?? [],
+                  warnings: b.warnings.slice(0, 12),
+                  builtAt: b.builtAt,
+                })),
+                null,
+                2,
+              ),
+            },
+          ]
+        : undefined,
     });
     return res;
   });

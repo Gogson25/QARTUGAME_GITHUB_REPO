@@ -153,6 +153,7 @@ export interface GameProject {
   extractionHistory?: ExtractionRunHistoryEntry[];
   detectedProjectRoot?: string;
   adaptivePlan?: UeAdaptiveExtractionPlan;
+  buildStrategy?: UeBuildStrategyProfile;
 }
 
 export interface ProjectStats {
@@ -1681,6 +1682,57 @@ export interface UeAdaptiveExtractionPlan {
     invalidExcluded: number;
     duplicateExcluded: number;
   };
+  buildStrategy?: UeBuildStrategyProfile;
+}
+
+export type UeGameArchetype =
+  | 'ue4_legacy_pak'
+  | 'ue4_optimized_pak'
+  | 'ue4_modern_pak'
+  | 'ue4_sfpaks_override'
+  | 'ue_iostore_zen'
+  | 'ue_blueprint_ftext'
+  | 'ue_custom_binary_loc'
+  | 'ue_loose_localization';
+
+export interface UeCustomLocContainerInfo {
+  path: string;
+  kind: 'win64_bin' | 'sqlite_db' | 'custom_manifest' | 'custom_json_xml' | 'unknown_binary';
+  detail: string;
+}
+
+export interface UeBuildStrategyProfile {
+  archetype: UeGameArchetype;
+  confidence: 'verified' | 'inferred' | 'fallback';
+  detectedProjectRoot: string;
+  detectedEngineRange: string;
+  basePakVersion?: string;
+  recommendedPakVersion: string;
+  recommendedLocresVersion: 0 | 1 | 2 | 3;
+  recommendedRetocVersion?: string;
+  mountPoint: string;
+  containerMode: 'pak_only' | 'pak_plus_iostore' | 'loose_only' | 'custom_binary_required';
+  pakNamingMode: 'zzz_patch_p' | 'pakchunk_p' | 'numeric_prefix';
+  recommendedPakFileNamePattern: string;
+  recommendedInstallSubdir: string;
+  alternativeInstallSubdirs: string[];
+  requiresSignatureBypass: boolean;
+  signatureFilesFound: number;
+  hasSfpaksCache: boolean;
+  sfpaksPath?: string;
+  hasStartupPackagesPak: boolean;
+  hasIoStore: boolean;
+  ioStoreCount: number;
+  customLocalizationContainers: UeCustomLocContainerInfo[];
+  extractionPriority: Array<
+    'locres' | 'locmeta' | 'string_table' | 'data_table' | 'blueprint_ftext' | 'custom_binary' | 'po_manifest' | 'json_xml_ini'
+  >;
+  iniCultureHints: string[];
+  detectedPlatformSuffix: string;
+  antiCheatWarning?: string;
+  notes: string[];
+  blockers: string[];
+  evidence: string[];
 }
 
 export type ScanMode =
@@ -1921,6 +1973,7 @@ export interface BuildHistoryEntry {
   untranslatedPreservedCount?: number;
   errorSkippedCount?: number;
   validationPassed?: boolean;
+  validationFailureReasons?: string[];
   installedToGame?: boolean;
   installedModsDir?: string;
   installedFiles?: string[];

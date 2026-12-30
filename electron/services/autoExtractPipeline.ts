@@ -50,6 +50,7 @@ import {
 import type { UeHelperStringEntry } from './locToolService.js';
 import { inspectPakFooter } from './aesKeyService.js';
 import { buildUeAdaptiveExtractionPlan } from './ueAdaptivePlanner.js';
+import { detectUeBuildStrategyProfile } from './ueBuildProfile.js';
 import { detectScriptFromTextSample } from '../../src/shared/languageCatalog.js';
 import type { UeContainerInspection } from '../../src/shared/types.js';
 
@@ -1040,12 +1041,15 @@ export async function autoAnalyzeAndExtractGame(params: {
     if (extractedRels.length > 0) {
       // Deduplicate identical extracted localization resources (same normalized virtual path + SHA-256)
       const relsToParse: string[] = [];
+      const precomputedSha256: Record<string, string> = {};
       for (const rel of extractedRels) {
         const ext = path.extname(rel).toLowerCase();
         if (ext === '.locres' || ext === '.locmeta' || ext === '.po' || ext === '.pot' || ext === '.manifest') {
           try {
             const absF = path.join(archOutDir, rel);
             const h = crypto.createHash('sha256').update(fs.readFileSync(absF)).digest('hex');
+            const cleanRelKey = rel.replace(/\\/g, '/');
+            precomputedSha256[cleanRelKey] = h;
             const norm = normalizeVirtualArchivePath(rel, listRes.info.mountPoint).toLowerCase();
             const cacheKey = `${norm}::${h}`;
             if (!isModArchive && parsedLocContentCache.has(cacheKey)) {
@@ -1066,6 +1070,7 @@ export async function autoAnalyzeAndExtractGame(params: {
           archivePath: arch.relativePath,
           mountPoint: listRes.info.mountPoint,
           targetLanguage: targetLang,
+          precomputedSha256,
         });
         for (const e of parsedArch.entries) {
           allEntriesRaw.push(isModArchive ? { ...e, isModResource: true } : e);
@@ -1865,6 +1870,48 @@ export async function autoAnalyzeAndExtractGame(params: {
     adaptiveEscalationTriggered,
   });
 
+  const detectedLocresVer = adaptivePlan.locresVersionSummary
+    .map((l) => l.version)
+    .find((v): v is 0 | 1 | 2 | 3 => v === 0 || v === 1 || v === 2 || v === 3);
+  const blueprintEntryCount = filteredEntries.filter(
+    (e) => e.assetType === 'uasset' && (e.sourceKind === 'ftext' || e.parserUsed === 'QartuUeHelper'),
+  ).length;
+  const tableEntryCount = filteredEntries.filter(
+    (e) => e.assetType === 'string_table' || e.assetType === 'data_table' || e.assetType === 'csv',
+  ).length;
+  const hasGameLocresEntries = filteredEntries.some(
+    (e) => e.assetType === 'locres' && e.ownership !== 'engine' && e.ownership !== 'engine_plugin',
+  );
+  const buildStrategy = detectUeBuildStrategyProfile({
+    gameDir: safeGameDir,
+    gameName: inspected.name ?? path.basename(safeGameDir),
+    projectRoot: adaptivePlan.detectedProjectRoot,
+    engineVersion: inspected.engineVersion,
+    extractedLocresVersion: detectedLocresVer,
+    containers: containerInspections,
+    virtualPaths: assets.map((a) => a.relativePath),
+    blueprintDiagnostics,
+    hasGameLocres: hasGameLocresEntries,
+    blueprintEntryCount,
+    tableEntryCount,
+    antiCheatDetected: inspected.antiCheatDetected,
+    antiCheatName: inspected.antiCheatName,
+  });
+  adaptivePlan.buildStrategy = buildStrategy;
+
+  for (const blocker of buildStrategy.blockers) {
+    warnings.push(blocker);
+  }
+  for (const note of buildStrategy.notes) {
+    if (
+      buildStrategy.requiresSignatureBypass ||
+      buildStrategy.hasSfpaksCache ||
+      buildStrategy.customLocalizationContainers.length > 0
+    ) {
+      warnings.push(note);
+    }
+  }
+
   if (adaptivePlan.incompleteCoverageWarning) {
     warnings.push(adaptivePlan.incompleteCoverageWarning);
   }
@@ -1932,6 +1979,72 @@ export async function autoAnalyzeAndExtractGame(params: {
     warnings: Array.from(new Set(warnings)),
   };
 
+  // Refine misleading Engine-only warning text when Blueprint/Widget FText game strings were successfully extracted in Pass 2
+  if (filteredEntries.length > 0 && targetInventory.hasEngineOnlyTargets) {
+    const refined = summary.warnings.map((w) =>
+      w.startsWith('Only Engine-owned .locres target(s) were found')
+        ? `Only Engine-owned .locres target(s) exist on disk, but ${filteredEntries.length} game-owned string(s) were extracted from Blueprint/Widget/Data packages and will compile into Game.locres + Game.locmeta.`
+        : w,
+    );
+    summary.warnings = Array.from(new Set(refined));
+  }
+
+  // Persist deep scan summary JSON for diagnostic ZIP export and post-mortem debugging
+  try {
+    const scanSummaryPath = path.join(projectExtractRoot, 'last-scan-summary.json');
+    fs.writeFileSync(
+      scanSummaryPath,
+      JSON.stringify(
+        {
+          generatedAt: new Date().toISOString(),
+          projectId: params.projectId,
+          gameName: summary.gameName,
+          engine: summary.engine,
+          scanMode: summary.scanMode,
+          profile: summary.profile,
+          extractionOutcome: summary.extractionOutcome,
+          selectedPrimaryCulture: summary.selectedPrimaryCulture,
+          cultureStatus: summary.cultureStatus,
+          detectedCultures: summary.detectedCultures,
+          ueHelperUsed: summary.ueHelperUsed,
+          adaptiveEscalationTriggered: summary.adaptiveEscalationTriggered,
+          stageTimingsMs: summary.stageTimingsMs,
+          counts: summary.counts,
+          ownershipBreakdown: summary.ownershipBreakdown,
+          blueprintDiagnostics: summary.blueprintDiagnostics,
+          adaptivePlan: summary.adaptivePlan,
+          buildStrategy,
+          locresTargetInventory: summary.localizationTargets,
+          archiveContainers: containerInspections.slice(0, 60),
+          warnings: summary.warnings,
+          skippedTargets: summary.skippedTargets?.slice(0, 50),
+        },
+        null,
+        2,
+      ),
+      'utf-8',
+    );
+    logger?.info('autoExtract:summary', `Scan complete (${summary.extractionOutcome}): ${filteredEntries.length} entries`, {
+      projectId: params.projectId,
+      counts: {
+        totalEntries: filteredEntries.length,
+        locresEntries: counts.locresEntriesParsed,
+        ftextEntries: counts.ftextEntries ?? 0,
+        warnings: summary.warnings.length,
+      },
+      meta: {
+        scanSummaryPath,
+        stageTimingsMs: summary.stageTimingsMs,
+        ueHelperUsed: summary.ueHelperUsed,
+        adaptiveEscalationTriggered: summary.adaptiveEscalationTriggered,
+      },
+    });
+  } catch (err) {
+    logger?.warn('autoExtract:summary', `Failed to persist last-scan-summary.json: ${err instanceof Error ? err.message : String(err)}`, {
+      projectId: params.projectId,
+    });
+  }
+
   params.onProgress?.({
     projectId: params.projectId,
     stage: 'done',
@@ -1963,6 +2076,7 @@ export async function autoAnalyzeAndExtractGame(params: {
       extractionProfile: profile,
       detectedProjectRoot: adaptivePlan.detectedProjectRoot,
       adaptivePlan,
+      buildStrategy,
       lastExtractionCounts: counts,
       lastExtractionResources: resourceReports,
     },
