@@ -1228,10 +1228,16 @@ export function resolveFTextLocresIdentity(entry: {
     normalized = true;
   }
 
-  const sepIdx = origKey.lastIndexOf('::');
-  if (sepIdx > 0 && sepIdx + 2 < origKey.length) {
-    const prefix = origKey.slice(0, sepIdx);
-    const suffix = origKey.slice(sepIdx + 2).trim();
+  const isBinaryFallback = /^BinaryFallback\.([A-Za-z0-9_-]{6,})$/i.exec(resolvedKey);
+  if (isBinaryFallback) {
+    resolvedKey = isBinaryFallback[1];
+    normalized = true;
+  }
+
+  const sepIdx = resolvedKey.lastIndexOf('::');
+  if (sepIdx > 0 && sepIdx + 2 < resolvedKey.length) {
+    const prefix = resolvedKey.slice(0, sepIdx);
+    const suffix = resolvedKey.slice(sepIdx + 2).trim();
     const looksLikeUeKey =
       /^[0-9a-fA-F]{16,}$/.test(suffix) ||
       /\.EX_TextConst\[\d+\]$/i.test(prefix) ||

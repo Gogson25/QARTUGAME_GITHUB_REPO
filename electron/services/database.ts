@@ -15,6 +15,7 @@ import type {
   GlossaryTerm,
   KnowledgeBaseEntry,
   ProjectBackupRecord,
+  ProjectStats,
   RecoveryPoint,
   ResourceFingerprint,
   RestorePoint,
@@ -28,6 +29,7 @@ import type {
   UserFontItem,
 } from '../../src/shared/types.js';
 import { normalizeTmRecord } from '../../src/shared/tmEngine.js';
+import { computeAuthoritativeProjectStats } from '../../src/shared/projectStats.js';
 
 const CURRENT_SCHEMA_VERSION = 8;
 
@@ -681,14 +683,91 @@ export class QartuDatabase {
 
   /* ---- Projects ---- */
 
+  recomputeAndSyncProjectStats(projectId: string): ProjectStats | null {
+    if (this.sqliteDb) {
+      const row = this.sqliteDb
+        .prepare('SELECT data_json FROM projects WHERE id = ?')
+        .get(projectId) as { data_json: string } | undefined;
+      if (!row) return null;
+      const project = JSON.parse(row.data_json) as GameProject;
+      const nextStats = computeAuthoritativeProjectStats(
+        this.getEntries(projectId),
+        this.getFonts(projectId),
+        this.getAudioAssets(projectId),
+      );
+      if (JSON.stringify(project.stats) !== JSON.stringify(nextStats)) {
+        const updatedProject: GameProject = { ...project, stats: nextStats };
+        this.sqliteDb
+          .prepare('UPDATE projects SET data_json = ? WHERE id = ?')
+          .run(JSON.stringify(updatedProject), projectId);
+      }
+      return nextStats;
+    }
+
+    const store = this.readJson();
+    const project = store.projects[projectId];
+    if (!project) return null;
+    const nextStats = computeAuthoritativeProjectStats(
+      store.entries[projectId] ?? [],
+      store.fonts?.[projectId] ?? [],
+      store.audioAssets?.[projectId] ?? [],
+    );
+    if (JSON.stringify(project.stats) !== JSON.stringify(nextStats)) {
+      store.projects[projectId] = { ...project, stats: nextStats };
+      this.writeJsonAtomic(store);
+    }
+    return nextStats;
+  }
+
   getProjects(): GameProject[] {
     if (this.sqliteDb) {
       const rows = this.sqliteDb
-        .prepare('SELECT data_json FROM projects ORDER BY updated_at DESC')
-        .all() as Array<{ data_json: string }>;
-      return rows.map((r) => JSON.parse(r.data_json) as GameProject);
+        .prepare('SELECT id, data_json FROM projects ORDER BY updated_at DESC')
+        .all() as Array<{ id: string; data_json: string }>;
+      const countEntriesStmt = this.sqliteDb.prepare(
+        'SELECT COUNT(*) AS cnt FROM translation_entries WHERE project_id = ?',
+      );
+      const countFontsStmt = this.sqliteDb.prepare(
+        'SELECT COUNT(*) AS cnt FROM fonts WHERE project_id = ?',
+      );
+      return rows.map((r) => {
+        const project = JSON.parse(r.data_json) as GameProject;
+        const missingExtendedStats = project.stats?.uniqueVisibleStrings === undefined;
+        let needsSync = missingExtendedStats;
+        if (!needsSync && (project.stats?.totalStrings ?? 0) === 0) {
+          const cnt = (countEntriesStmt.get(r.id) as { cnt: number } | undefined)?.cnt ?? 0;
+          if (cnt > 0) needsSync = true;
+        }
+        if (!needsSync && (project.stats?.totalFonts ?? 0) === 0) {
+          const cnt = (countFontsStmt.get(r.id) as { cnt: number } | undefined)?.cnt ?? 0;
+          if (cnt > 0) needsSync = true;
+        }
+        if (needsSync) {
+          const synced = this.recomputeAndSyncProjectStats(r.id);
+          if (synced) {
+            return { ...project, stats: synced };
+          }
+        }
+        return project;
+      });
     }
-    return Object.values(this.readJson().projects).sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+    const store = this.readJson();
+    return Object.values(store.projects)
+      .map((project) => {
+        const pEntries = store.entries[project.id] ?? [];
+        const pFonts = store.fonts?.[project.id] ?? [];
+        const pAudio = store.audioAssets?.[project.id] ?? [];
+        const needsSync =
+          project.stats?.uniqueVisibleStrings === undefined ||
+          ((project.stats?.totalStrings ?? 0) === 0 && pEntries.length > 0) ||
+          ((project.stats?.totalFonts ?? 0) === 0 && pFonts.length > 0);
+        if (needsSync) {
+          const synced = computeAuthoritativeProjectStats(pEntries, pFonts, pAudio);
+          return { ...project, stats: synced };
+        }
+        return project;
+      })
+      .sort((a, b) => b.lastModified.localeCompare(a.lastModified));
   }
 
   saveProject(project: GameProject): void {
@@ -797,10 +876,21 @@ export class QartuDatabase {
         }
       });
       tx();
+      this.recomputeAndSyncProjectStats(projectId);
       return;
     }
     const store = this.readJson();
     store.entries[projectId] = entries;
+    if (store.projects[projectId]) {
+      store.projects[projectId] = {
+        ...store.projects[projectId],
+        stats: computeAuthoritativeProjectStats(
+          entries,
+          store.fonts?.[projectId] ?? [],
+          store.audioAssets?.[projectId] ?? [],
+        ),
+      };
+    }
     this.writeJsonAtomic(store);
   }
 
@@ -843,6 +933,7 @@ export class QartuDatabase {
         }
       });
       tx();
+      this.recomputeAndSyncProjectStats(projectId);
       return;
     }
     const store = this.readJson();
@@ -852,6 +943,16 @@ export class QartuDatabase {
       byId.set(e.id, e);
     }
     store.entries[projectId] = [...byId.values()];
+    if (store.projects[projectId]) {
+      store.projects[projectId] = {
+        ...store.projects[projectId],
+        stats: computeAuthoritativeProjectStats(
+          store.entries[projectId],
+          store.fonts?.[projectId] ?? [],
+          store.audioAssets?.[projectId] ?? [],
+        ),
+      };
+    }
     this.writeJsonAtomic(store);
   }
 
@@ -1289,6 +1390,7 @@ export class QartuDatabase {
         }
       });
       tx();
+      this.recomputeAndSyncProjectStats(projectId);
       return;
     }
     const store = this.readJson();
@@ -1311,6 +1413,16 @@ export class QartuDatabase {
       mergedList.push({ ...prev, isStale: true });
     }
     store.fonts[projectId] = mergedList;
+    if (store.projects[projectId]) {
+      store.projects[projectId] = {
+        ...store.projects[projectId],
+        stats: computeAuthoritativeProjectStats(
+          store.entries[projectId] ?? [],
+          mergedList,
+          store.audioAssets?.[projectId] ?? [],
+        ),
+      };
+    }
     this.writeJsonAtomic(store);
   }
 
@@ -1431,11 +1543,22 @@ export class QartuDatabase {
         }
       });
       tx();
+      this.recomputeAndSyncProjectStats(projectId);
       return;
     }
     const store = this.readJson();
     store.audioAssets = store.audioAssets ?? {};
     store.audioAssets[projectId] = assets;
+    if (store.projects[projectId]) {
+      store.projects[projectId] = {
+        ...store.projects[projectId],
+        stats: computeAuthoritativeProjectStats(
+          store.entries[projectId] ?? [],
+          store.fonts?.[projectId] ?? [],
+          assets,
+        ),
+      };
+    }
     this.writeJsonAtomic(store);
   }
 

@@ -11,6 +11,7 @@ import type {
   FontDiagnosticsReport,
 } from './types.js';
 import { computeFontCompatibility, computeFontWorkflowStatus } from './localizationDiagnostics.js';
+import { evaluateLiveProjectCharCoverage } from './fontAnalyzer.js';
 
 export const FONT_CATEGORY_META: Record<
   FontReferenceCategory,
@@ -802,6 +803,13 @@ export function diagnoseFontInventory(params: {
     if (font.replacementFontId) {
       const rep = userById.get(font.replacementFontId);
       if (rep?.inspection) {
+        const liveCoverage =
+          params.entries && params.entries.length > 0
+            ? evaluateLiveProjectCharCoverage(params.entries, rep.inspection)
+            : null;
+        const combinedMissingProjectChars = Array.from(
+          new Set([...(rep.inspection.projectMissingChars ?? []), ...(liveCoverage?.missingChars ?? [])]),
+        );
         if (rep.inspection.mkhedruliComplete && !rep.inspection.mtavruliComplete && !seenIssueIds.has('sub-missing-mtavruli')) {
           addIssue({
             id: `rep-mtavruli-${font.id}`,
@@ -818,7 +826,7 @@ export function diagnoseFontInventory(params: {
             autoFixable: false,
           });
         }
-        if ((rep.inspection.projectMissingChars?.length ?? 0) > 0) {
+        if (combinedMissingProjectChars.length > 0) {
           addIssue({
             id: `rep-proj-${font.id}`,
             fontId: font.id,
@@ -826,9 +834,9 @@ export function diagnoseFontInventory(params: {
             assetPath: font.internalPath,
             severity: 'warning',
             category: 'missing_project_chars',
-            problemKa: `"${rep.name}"-ს აკლია პროექტის თარგმანში გამოყენებული ${rep.inspection.projectMissingChars.length} სიმბოლო.`,
-            problemEn: `"${rep.name}" is missing ${rep.inspection.projectMissingChars.length} character(s) used in project translations.`,
-            evidence: rep.inspection.projectMissingChars.slice(0, 10).join(' '),
+            problemKa: `"${rep.name}"-ს აკლია პროექტის თარგმანში გამოყენებული ${combinedMissingProjectChars.length} სიმბოლო.`,
+            problemEn: `"${rep.name}" is missing ${combinedMissingProjectChars.length} character(s) used in project translations.`,
+            evidence: combinedMissingProjectChars.slice(0, 10).join(' '),
             recommendationKa: 'შეარჩიეთ უფრო სრული ფონტი ან შეცვალეთ იშვიათი სიმბოლოები.',
             recommendationEn: 'Choose a font covering these characters or normalize rare symbols in translations.',
             autoFixable: false,

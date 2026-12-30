@@ -18,6 +18,7 @@ import type {
   UserFontItem,
 } from './types.js';
 import { detectLocalizationCulture } from './parsers/locEntryValidator.js';
+import { resolveFTextLocresIdentity } from './parsers/locresParser.js';
 import {
   analyzeEngineFontFaceLinks,
   detectDuplicateFontBinaries,
@@ -283,13 +284,18 @@ function inferWeightFromLabel(label: string): number {
 }
 
 function normalizeFontFamilyBase(raw: string): string {
-  return raw
+  const cleaned = raw
     .replace(/\.(ttf|otf|ufont|uasset)$/i, '')
     .replace(/^ofont[_-]?ru[_-]?/i, '')
-    .replace(/[_-]?(extra|ultra|semi|demi)?(black|heavy|bold|medium|regular|book|light|thin|italic|oblique|condensed|narrow|mono|sans|serif)\b/gi, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ');
+  return cleaned
+    .replace(
+      /\b(?:extra|ultra|semi|demi)?\s*(?:black|heavy|bold|medium|regular|book|light|thin|hairline|italic|oblique|condensed|narrow|mono|sans|serif)\b/gi,
+      ' ',
+    )
     .replace(/\b(pt\s*sans|ptsans)\b/gi, 'ptsans')
     .replace(/\b(times\s*new\s*roman)\b/gi, 'times')
-    .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -297,7 +303,9 @@ function normalizeFontFamilyBase(raw: string): string {
 
 export function inferUserFontStyleSignature(uf: UserFontItem): FontStyleSignature {
   const label = `${uf.name} ${uf.fileName} ${uf.inspection?.subfamilyName ?? ''}`;
-  const weight = uf.inspection?.metrics?.weightClass ?? inferWeightFromLabel(label);
+  const rawWeight = uf.inspection?.metrics?.weightClass;
+  const labelWeight = inferWeightFromLabel(label);
+  const weight = rawWeight && rawWeight !== 400 ? rawWeight : labelWeight;
   const isItalic = Boolean(uf.inspection?.metrics?.isItalic) || /italic|oblique/i.test(label);
   const isCondensed = /condensed|narrow/i.test(label);
   const familyRaw = uf.inspection?.familyName && uf.inspection.familyName !== 'Unknown Family'
@@ -673,6 +681,62 @@ export interface PartitionedBuildEntries {
   locresEntries: TranslationEntry[];
   uassetEntries: TranslationEntry[];
   subtitleFileEntries: TranslationEntry[];
+  synthesizedFTextEntries: TranslationEntry[];
+}
+
+/**
+ * Determines whether a Blueprint/Widget .uasset FText entry carries a real cooked UE
+ * FTextLocalizationManager identity (Namespace + Key, not CultureInvariant/DataTable/StringTable)
+ * suitable for synthesizing a companion Game.locres lookup table.
+ */
+export function isCookedFTextLocresEligible(entry: TranslationEntry): boolean {
+  const clean = (entry.filePath || '').replace(/\\/g, '/').toLowerCase();
+  if (
+    entry.assetType === 'data_table' ||
+    entry.assetType === 'string_table' ||
+    entry.assetType === 'subtitle' ||
+    entry.sourceKind === 'data_table' ||
+    entry.sourceKind === 'string_table' ||
+    entry.sourceKind === 'fstring' ||
+    clean.endsWith('.srt') ||
+    clean.endsWith('.vtt')
+  ) {
+    return false;
+  }
+
+  const historyLower = (entry.historyType || '').trim().toLowerCase();
+  if (
+    entry.cultureInvariant === true ||
+    historyLower === 'none' ||
+    historyLower === 'cultureinvariant'
+  ) {
+    return false;
+  }
+
+  const rawKey = (entry.sourceKey || '').trim();
+  if (!rawKey) return false;
+
+  const isExplicitFTextSignal =
+    entry.sourceKind === 'ftext' ||
+    /\.EX_TextConst\[\d+\]::/i.test(rawKey) ||
+    /^BinaryFallback\./i.test(rawKey);
+  if (!isExplicitFTextSignal) return false;
+
+  const resolved = resolveFTextLocresIdentity({
+    namespace: entry.namespace,
+    key: rawKey,
+    assetType: entry.assetType,
+    sourceKind: entry.sourceKind,
+  });
+  if (!resolved.key || resolved.key.length < 4) return false;
+
+  const hasBaseHistory = historyLower === 'base' || historyLower === 'binaryfallback_base';
+  const hasRealUeKeyFormat =
+    /^[0-9a-fA-F]{16,}$/.test(resolved.key) ||
+    /^BinaryFallback\.[A-Za-z0-9_-]{6,}$/i.test(rawKey) ||
+    /\.EX_TextConst\[\d+\]::[A-Za-z0-9_-]{6,}$/i.test(rawKey);
+
+  return hasBaseHistory || hasRealUeKeyFormat;
 }
 
 /**
@@ -684,6 +748,7 @@ export function partitionEntriesByBuildTarget(entries: TranslationEntry[]): Part
   const locresEntries: TranslationEntry[] = [];
   const uassetEntries: TranslationEntry[] = [];
   const subtitleFileEntries: TranslationEntry[] = [];
+  const synthesizedFTextEntries: TranslationEntry[] = [];
 
   for (const entry of entries) {
     const clean = (entry.filePath || '').replace(/\\/g, '/').toLowerCase();
@@ -695,6 +760,9 @@ export function partitionEntriesByBuildTarget(entries: TranslationEntry[]): Part
       clean.endsWith('.uexp')
     ) {
       uassetEntries.push(entry);
+      if (isCookedFTextLocresEligible(entry)) {
+        synthesizedFTextEntries.push(entry);
+      }
     } else if (
       entry.assetType === 'subtitle' ||
       clean.endsWith('.srt') ||
@@ -706,7 +774,7 @@ export function partitionEntriesByBuildTarget(entries: TranslationEntry[]): Part
     }
   }
 
-  return { locresEntries, uassetEntries, subtitleFileEntries };
+  return { locresEntries, uassetEntries, subtitleFileEntries, synthesizedFTextEntries };
 }
 
 /**
@@ -941,6 +1009,8 @@ export function buildLocalizationOutputPreview(params: {
   const reportPool =
     params.resourceReports ?? params.project?.lastExtractionResources ?? [];
 
+  const partitionedPreview = partitionEntriesByBuildTarget(params.entries);
+  const hasSynthesizedFText = partitionedPreview.synthesizedFTextEntries.length > 0;
   const detectedTargets = detectLocalizationTargetsFromEntries(
     params.entries,
     fallbackRoot,
@@ -1054,8 +1124,9 @@ export function buildLocalizationOutputPreview(params: {
 
     const desiredOutputPaths = [...desiredLocresPaths];
     if (
-      matchedMeta &&
-      (params.strategy === 'new_culture' || params.strategy === 'both')
+      !isEngine &&
+      ((matchedMeta && (params.strategy === 'new_culture' || params.strategy === 'both')) ||
+        (hasSynthesizedFText && nonEngineTargets.length === 0))
     ) {
       const metaRel = `${root}/Content/Localization/${targetName}/${targetName}.locmeta`;
       if (!desiredOutputPaths.some((p) => p.toLowerCase() === metaRel.toLowerCase())) {
@@ -1238,6 +1309,12 @@ export function diagnoseLocalizationActivation(params: {
     issuesKa.push(`PAK-ში აკლია მოსალოდნელი ფაილები: ${params.pakVerification.missingExpectedPaths.slice(0, 3).join(', ')}.`);
     issuesEn.push(`PAK is missing expected files: ${params.pakVerification.missingExpectedPaths.slice(0, 3).join(', ')}.`);
   }
+  if (params.pakVerification?.semanticValidationErrors?.length) {
+    for (const err of params.pakVerification.semanticValidationErrors.slice(0, 4)) {
+      issuesKa.push(`PAK შიგთავსის სემანტიკური შემოწმება ჩავარდა: ${err}`);
+      issuesEn.push(`PAK semantic verification failed: ${err}`);
+    }
+  }
 
   const detectedCultures = params.detectedCultures ?? overrideCults;
   const uncoveredDetected =
@@ -1247,7 +1324,12 @@ export function diagnoseLocalizationActivation(params: {
         )
       : [];
 
-  const pakBuiltPass = Boolean(params.pakVerification ? params.pakVerification.reopened : params.locresBytesWritten > 0);
+  const semanticPakPass =
+    !params.pakVerification?.semanticValidationErrors?.length &&
+    params.pakVerification?.locresSemanticVerified !== false;
+  const pakBuiltPass =
+    Boolean(params.pakVerification ? params.pakVerification.reopened : params.locresBytesWritten > 0) &&
+    semanticPakPass;
   const locresPresentPass = params.locresBytesWritten > 0 && params.locresEntriesWritten > 0;
   const virtualPathsPass =
     culturePathValid &&
@@ -1259,6 +1341,18 @@ export function diagnoseLocalizationActivation(params: {
     strategy === 'new_culture' || uncoveredDetected.length > 0 ? 'warning' : 'pass';
   const roundTripStatus: 'pass' | 'fail' | 'pending' =
     params.roundTripValidated === true ? 'pass' : params.roundTripValidated === false ? 'fail' : 'pending';
+  const pakSemanticSuffixEn =
+    params.pakVerification?.locresSemanticVerified === true
+      ? ` · .locres verified (${params.pakVerification.locresParsedEntriesCount ?? 0} entries)`
+      : params.pakVerification?.locresSemanticVerified === false
+        ? ' · .locres semantic check failed'
+        : '';
+  const pakSemanticSuffixKa =
+    params.pakVerification?.locresSemanticVerified === true
+      ? ` · .locres დადასტურებულია (${params.pakVerification.locresParsedEntriesCount ?? 0} ჩანაწერი)`
+      : params.pakVerification?.locresSemanticVerified === false
+        ? ' · .locres შემოწმება ჩავარდა'
+        : '';
 
   const verificationChecks: NonNullable<LocalizationActivationReport['verificationChecks']> = [
     {
@@ -1266,17 +1360,17 @@ export function diagnoseLocalizationActivation(params: {
       labelKa: 'PAK პაკეტი შეიქმნა და გადაიმოწმა',
       labelEn: 'PAK generated & reopened',
       status: params.pakVerification
-        ? params.pakVerification.reopened
+        ? params.pakVerification.reopened && semanticPakPass
           ? 'pass'
           : 'fail'
         : locresPresentPass
           ? 'pass'
           : 'fail',
       detailKa: params.pakVerification
-        ? `${params.pakVerification.entryCount} ჩანაწერი არქივში`
+        ? `${params.pakVerification.entryCount} ჩანაწერი არქივში${pakSemanticSuffixKa}`
         : 'ლოკალური .locres ვალიდაცია',
       detailEn: params.pakVerification
-        ? `${params.pakVerification.entryCount} entry(ies) in archive`
+        ? `${params.pakVerification.entryCount} entry(ies) in archive${pakSemanticSuffixEn}`
         : 'Archive reopen runs on .pak build',
     },
     {
@@ -1334,8 +1428,20 @@ export function diagnoseLocalizationActivation(params: {
       labelKa: '.locres ხელახალი გახსნა და გასაღებები',
       labelEn: '.locres reopen & key integrity',
       status: roundTripStatus,
-      detailKa: params.roundTripError || (params.roundTripValidated ? 'გასაღებები დადასტურებულია' : 'მოლოდინშია'),
-      detailEn: params.roundTripError || (params.roundTripValidated ? 'Keys verified' : 'Pending build'),
+      detailKa:
+        params.roundTripError ||
+        (params.roundTripValidated === true
+          ? 'გასაღებები დადასტურებულია'
+          : params.locresEntriesWritten === 0
+            ? '.locres არ შეიქმნა (UAsset-ზე დაფუძნებული ბილდი)'
+            : 'გადამოწმება მოლოდინშია'),
+      detailEn:
+        params.roundTripError ||
+        (params.roundTripValidated === true
+          ? 'Keys verified'
+          : params.locresEntriesWritten === 0
+            ? 'Not applicable (no .locres staged)'
+            : 'Verification pending'),
     },
     {
       id: 'runtime_verified',
@@ -1400,7 +1506,21 @@ export function diagnoseFontRendering(params: {
   inGameVerified?: boolean;
   dryRun?: boolean;
 }): FontRenderingReport {
-  const fonts = params.fonts ?? [];
+  const rawFonts = params.fonts ?? [];
+  const validatedRepByFontId = new Map<string, FontBuildManifestEntry>();
+  for (const r of params.replacements ?? []) {
+    if (r.validated && r.replacementFontId) {
+      validatedRepByFontId.set(r.gameFontId, r);
+    }
+  }
+  const fonts =
+    validatedRepByFontId.size > 0
+      ? rawFonts.map((f) => {
+          if (f.replacementFontId) return f;
+          const rep = validatedRepByFontId.get(f.id);
+          return rep ? { ...f, replacementFontId: rep.replacementFontId } : f;
+        })
+      : rawFonts;
   const totalGameFonts = fonts.length;
   const unsupportedCount = fonts.filter((f) => computeFontCompatibility(f) === 'unsupported').length;
   const offlineAtlasCount = fonts.filter((f) => f.isOfflineAtlas || f.storageKind === 'offline_atlas').length;
@@ -1798,7 +1918,7 @@ export function diagnoseFontRendering(params: {
   const duplicateBinaryGroups = params.replacements ? detectDuplicateFontBinaries(params.replacements) : [];
   const engineFaceLinks = analyzeEngineFontFaceLinks(fonts, params.replacements);
   const missingEngineFontFaces = engineFaceLinks
-    .filter((l) => l.slateAssigned && !l.engineFaceAssigned)
+    .filter((l) => l.slateAssigned && l.engineFacePresent && !l.engineFaceAssigned)
     .map((l) => l.engineFacePath);
   const missingMtavruliCodePoints = Array.from(
     new Set(

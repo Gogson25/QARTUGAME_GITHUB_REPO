@@ -50,6 +50,7 @@ import {
   resolveTargetUeModsDir,
 } from '../shared/localizationDiagnostics';
 import { writeLocresOptimizedV3 } from '../shared/parsers/locresParser';
+import { computeAuthoritativeProjectStats } from '../shared/projectStats';
 import { exportTranslationsToCsv, exportTranslationsToPo, triggerFileDownload } from '../shared/fileFormats';
 
 interface BuildTestViewProps {
@@ -179,13 +180,9 @@ export function BuildTestView({
     );
   }
 
-  const totalStrings = entries.length;
-  const isTranslatedEntry = (e: TranslationEntry) =>
-    e.status === 'translated' ||
-    e.status === 'verified' ||
-    e.status === 'ai_draft' ||
-    (Boolean(e.translatedText?.trim()) && e.translatedText.trim() !== (e.sourceText || '').trim());
-  const translatedStrings = entries.filter(isTranslatedEntry).length;
+  const authoritativeStats = computeAuthoritativeProjectStats(entries, fonts, audioAssets);
+  const totalStrings = authoritativeStats.totalStrings;
+  const translatedStrings = authoritativeStats.translatedStrings;
   const textCoveragePct = totalStrings > 0 ? Math.round((translatedStrings / totalStrings) * 100) : 0;
 
   const fontCoveragePct = computeFontCoveragePct(fonts, userFonts);
@@ -212,7 +209,7 @@ export function BuildTestView({
   const buildBlocked = blockingEntries.length > 0 || entries.length === 0;
   const activeRestore = restorePoints.find((rp) => rp.projectId === project.id && rp.active) ?? null;
 
-  const georgianCount = entries.filter((e) => /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/.test(e.translatedText)).length;
+  const georgianCount = authoritativeStats.georgianValidatedStrings;
   const detectedTargets = detectLocalizationTargetsFromEntries(
     entries,
     undefined,

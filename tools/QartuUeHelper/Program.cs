@@ -40,8 +40,23 @@ internal sealed record TranslationUpdateDto(
     [property: JsonPropertyName("key")] string? Key,
     [property: JsonPropertyName("namespace")] string? Namespace,
     [property: JsonPropertyName("sourceText")] string? SourceText,
-    [property: JsonPropertyName("translatedText")] string? TranslatedText
+    [property: JsonPropertyName("translatedText")] string? TranslatedText,
+    [property: JsonPropertyName("id")] string? Id = null,
+    [property: JsonPropertyName("sourceKind")] string? SourceKind = null,
+    [property: JsonPropertyName("historyType")] string? HistoryType = null
 );
+
+internal sealed class ImportUpdateCandidate
+{
+    public string Id { get; init; } = string.Empty;
+    public string Namespace { get; init; } = "Default";
+    public string Key { get; init; } = string.Empty;
+    public string StrippedKey { get; init; } = string.Empty;
+    public string SourceText { get; init; } = string.Empty;
+    public string NormalizedSource { get; init; } = string.Empty;
+    public string TranslatedText { get; init; } = string.Empty;
+    public bool Matched { get; set; }
+}
 
 internal sealed record DiscoveredFontDto(
     string Path,
@@ -335,6 +350,109 @@ internal static class Program
         }
         // Handle EX_NoObject / EX_Nothing / unexpected expressions gracefully
         return null;
+    }
+
+    private static bool TrySetMemberStringOrFString(object target, string memberName, string value)
+    {
+        var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase;
+        var type = target.GetType();
+        var prop = type.GetProperty(memberName, flags);
+        if (prop != null && prop.CanWrite && prop.GetIndexParameters().Length == 0)
+        {
+            if (prop.PropertyType == typeof(string))
+            {
+                prop.SetValue(target, value);
+                return true;
+            }
+            if (prop.PropertyType == typeof(FString))
+            {
+                prop.SetValue(target, MakeUeString(value));
+                return true;
+            }
+        }
+        var field = type.GetField(memberName, flags);
+        if (field != null && !field.IsInitOnly)
+        {
+            if (field.FieldType == typeof(string))
+            {
+                field.SetValue(target, value);
+                return true;
+            }
+            if (field.FieldType == typeof(FString))
+            {
+                field.SetValue(target, MakeUeString(value));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TrySetMemberObject(object target, string memberName, object value)
+    {
+        var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase;
+        var type = target.GetType();
+        var prop = type.GetProperty(memberName, flags);
+        if (prop != null && prop.CanWrite && prop.GetIndexParameters().Length == 0 && prop.PropertyType.IsInstanceOfType(value))
+        {
+            prop.SetValue(target, value);
+            return true;
+        }
+        var field = type.GetField(memberName, flags);
+        if (field != null && !field.IsInitOnly && field.FieldType.IsInstanceOfType(value))
+        {
+            field.SetValue(target, value);
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TrySetKismetStringExpr(object scriptText, string memberName, string replacement)
+    {
+        object? expr = TryReadMemberObject(scriptText, memberName);
+        if (expr is null) return false;
+        if (expr is string)
+        {
+            return TrySetMemberStringOrFString(scriptText, memberName, replacement);
+        }
+        if (expr is FString)
+        {
+            return TrySetMemberStringOrFString(scriptText, memberName, replacement);
+        }
+
+        string typeName = expr.GetType().Name;
+        if (!typeName.Contains("StringConst", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        bool needsUnicode = replacement.Any(c => c > 0x7F);
+        bool isUnicodeExpr = typeName.Contains("UnicodeStringConst", StringComparison.OrdinalIgnoreCase);
+        if (needsUnicode && !isUnicodeExpr)
+        {
+            // EX_StringConst serializes ANSI/ASCII bytes in UE/UAssetAPI and would replace Georgian with '?'.
+            // Upgrade the expression node to EX_UnicodeStringConst so UTF-16LE bytes are emitted cleanly.
+            var unicodeType = typeof(UAsset).Assembly.GetType("UAssetAPI.Kismet.Bytecode.Expressions.EX_UnicodeStringConst", false, true);
+            if (unicodeType != null)
+            {
+                try
+                {
+                    object? unicodeExpr = Activator.CreateInstance(unicodeType);
+                    if (unicodeExpr != null && TrySetMemberStringOrFString(unicodeExpr, "Value", replacement))
+                    {
+                        if (TrySetMemberObject(scriptText, memberName, unicodeExpr))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall back to direct Value mutation if type construction differs
+                }
+            }
+        }
+
+        return TrySetMemberStringOrFString(expr, "Value", replacement);
     }
 
     private static bool IsBlueprintPackagePath(string relPath)
@@ -1065,13 +1183,117 @@ internal static class Program
         });
     }
 
+    private static string NormalizeWhitespaceForMatch(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return string.Empty;
+        var sb = new StringBuilder(input.Length);
+        bool prevSpace = false;
+        foreach (char ch in input.Trim())
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                prevSpace = false;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string StripHelperKeyPrefix(string rawKey)
+    {
+        string trimmed = rawKey.Trim();
+        int sepIdx = trimmed.LastIndexOf("::", StringComparison.Ordinal);
+        if (sepIdx >= 0 && sepIdx + 2 < trimmed.Length)
+        {
+            return trimmed[(sepIdx + 2)..].Trim();
+        }
+        if (trimmed.StartsWith("BinaryFallback.", StringComparison.OrdinalIgnoreCase) && trimmed.Length > "BinaryFallback.".Length)
+        {
+            return trimmed["BinaryFallback.".Length..].Trim();
+        }
+        return trimmed;
+    }
+
+    private static bool TryResolveCandidate(
+        string ns,
+        IReadOnlyList<string?> keys,
+        string? source,
+        Dictionary<string, ImportUpdateCandidate> byNamespaceKey,
+        Dictionary<string, ImportUpdateCandidate> byKey,
+        Dictionary<string, ImportUpdateCandidate> bySource,
+        Dictionary<string, ImportUpdateCandidate> byNormSource,
+        out ImportUpdateCandidate? matched
+    )
+    {
+        string normalizedNs = string.IsNullOrWhiteSpace(ns) ? "Default" : ns.Trim();
+        foreach (string? rawKey in keys)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey)) continue;
+            string trimmed = rawKey.Trim();
+            string composite = $"{normalizedNs}\0{trimmed}";
+            if (byNamespaceKey.TryGetValue(composite, out var c1) && !string.IsNullOrWhiteSpace(c1.TranslatedText))
+            {
+                c1.Matched = true;
+                matched = c1;
+                return true;
+            }
+            if (!string.Equals(normalizedNs, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                string defaultComp = $"Default\0{trimmed}";
+                if (byNamespaceKey.TryGetValue(defaultComp, out var cDef) && !string.IsNullOrWhiteSpace(cDef.TranslatedText))
+                {
+                    cDef.Matched = true;
+                    matched = cDef;
+                    return true;
+                }
+            }
+            if (byKey.TryGetValue(trimmed, out var c2) && !string.IsNullOrWhiteSpace(c2.TranslatedText))
+            {
+                c2.Matched = true;
+                matched = c2;
+                return true;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(source))
+        {
+            string trimmedSrc = source.Trim();
+            if (bySource.TryGetValue(trimmedSrc, out var c3) && !string.IsNullOrWhiteSpace(c3.TranslatedText))
+            {
+                c3.Matched = true;
+                matched = c3;
+                return true;
+            }
+            string normSrc = NormalizeWhitespaceForMatch(trimmedSrc);
+            if (!string.IsNullOrEmpty(normSrc) && byNormSource.TryGetValue(normSrc, out var c4) && !string.IsNullOrWhiteSpace(c4.TranslatedText))
+            {
+                c4.Matched = true;
+                matched = c4;
+                return true;
+            }
+        }
+
+        matched = null;
+        return false;
+    }
+
     private static int UpdateProperties(
         PropertyData prop,
         string ns,
         string pathPrefix,
-        Dictionary<string, string> byNamespaceKey,
-        Dictionary<string, string> byKey,
-        Dictionary<string, string> bySource
+        Dictionary<string, ImportUpdateCandidate> byNamespaceKey,
+        Dictionary<string, ImportUpdateCandidate> byKey,
+        Dictionary<string, ImportUpdateCandidate> bySource,
+        Dictionary<string, ImportUpdateCandidate> byNormSource,
+        List<string> appliedReplacements
     )
     {
         int updated = 0;
@@ -1084,35 +1306,105 @@ internal static class Program
             {
                 return updated;
             }
-            string? src = textProp.CultureInvariantString?.Value;
-            if (string.IsNullOrEmpty(src) && textProp.HistoryType == TextHistoryType.None)
+
+            string? rawNs = TryReadMemberString(textProp, "Namespace");
+            string effectiveNs = !string.IsNullOrWhiteSpace(rawNs) ? rawNs! : ns;
+            string? cultureInv = textProp.CultureInvariantString?.Value;
+            string? sourceStr = TryReadMemberString(textProp, "SourceString");
+            string? rawVal = textProp.Value?.Value;
+
+            string? src = !string.IsNullOrWhiteSpace(cultureInv)
+                ? cultureInv
+                : !string.IsNullOrWhiteSpace(sourceStr)
+                    ? sourceStr
+                    : (!string.IsNullOrWhiteSpace(rawVal) && !LooksLikeHexKeyOnly(rawVal) ? rawVal : null);
+
+            string? trimmedRawVal = string.IsNullOrWhiteSpace(rawVal) ? null : rawVal.Trim();
+            string effectiveKey = trimmedRawVal != null && (LooksLikeHexKeyOnly(trimmedRawVal) || !string.Equals(trimmedRawVal, src, StringComparison.Ordinal))
+                ? $"{nextKey}::{trimmedRawVal}"
+                : nextKey;
+
+            if (TryResolveCandidate(
+                    effectiveNs,
+                    new[] { effectiveKey, nextKey, trimmedRawVal },
+                    src,
+                    byNamespaceKey,
+                    byKey,
+                    bySource,
+                    byNormSource,
+                    out var matched) && matched is not null)
             {
-                src = textProp.Value?.Value;
-            }
-            if (TryResolveReplacement(ns, nextKey, src, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
-            {
+                string replacement = matched.TranslatedText;
                 if (textProp.HistoryType == TextHistoryType.Base)
                 {
-                    // Never overwrite textProp.Value on Base history — in UAssetAPI Value is the FText lookup key!
-                    // Updating CultureInvariantString supplies the Georgian source/fallback text while preserving lookup identity.
+                    // Preserve FText lookup identity in Value when Value is the GUID/key; update localized text fields.
                     textProp.CultureInvariantString = MakeUeString(replacement);
+                    TrySetMemberStringOrFString(textProp, "SourceString", replacement);
+                    if (!string.IsNullOrWhiteSpace(rawVal) && !LooksLikeHexKeyOnly(rawVal) && string.IsNullOrWhiteSpace(cultureInv) && string.IsNullOrWhiteSpace(sourceStr))
+                    {
+                        textProp.Value = MakeUeString(replacement);
+                    }
+                    appliedReplacements.Add(replacement);
                     updated++;
                 }
-                else if (textProp.CultureInvariantString != null || textProp.HistoryType == TextHistoryType.None)
+                else
                 {
                     textProp.CultureInvariantString = MakeUeString(replacement);
+                    TrySetMemberStringOrFString(textProp, "SourceString", replacement);
+                    if (textProp.HistoryType == TextHistoryType.None && textProp.Value != null && !LooksLikeHexKeyOnly(textProp.Value.Value ?? string.Empty))
+                    {
+                        textProp.Value = MakeUeString(replacement);
+                    }
+                    appliedReplacements.Add(replacement);
                     updated++;
                 }
             }
+
+            if (textProp.HistoryType != TextHistoryType.Base && textProp.HistoryType != TextHistoryType.None)
+            {
+                foreach (string nestedMember in new[] { "SourceFmt", "SourceValue" })
+                {
+                    if (TryReadMemberObject(textProp, nestedMember) is TextPropertyData nestedText)
+                    {
+                        updated += UpdateProperties(nestedText, effectiveNs, $"{nextKey}.{nestedMember}", byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+                    }
+                }
+
+                object? argsObj = TryReadMemberObject(textProp, "Arguments");
+                if (argsObj is System.Collections.IEnumerable argsEnum && argsObj is not string)
+                {
+                    int argIdx = 0;
+                    foreach (object? argItem in argsEnum)
+                    {
+                        if (argItem is null) { argIdx++; continue; }
+                        if (argItem is TextPropertyData argText)
+                        {
+                            updated += UpdateProperties(argText, effectiveNs, $"{nextKey}.Arg[{argIdx}]", byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+                        }
+                        else
+                        {
+                            object? argVal = TryReadMemberObject(argItem, "ArgumentValue") ?? TryReadMemberObject(argItem, "Value");
+                            if (argVal is TextPropertyData innerText)
+                            {
+                                string argName = TryReadMemberString(argItem, "Name") ?? argIdx.ToString();
+                                updated += UpdateProperties(innerText, effectiveNs, $"{nextKey}.Arg[{argName}]", byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+                            }
+                        }
+                        argIdx++;
+                    }
+                }
+            }
+
             return updated;
         }
 
         if (prop is StrPropertyData strProp)
         {
             string? src = strProp.Value?.Value;
-            if (TryResolveReplacement(ns, nextKey, src, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
+            if (TryResolveCandidate(ns, new[] { nextKey }, src, byNamespaceKey, byKey, bySource, byNormSource, out var matched) && matched is not null)
             {
-                strProp.Value = MakeUeString(replacement);
+                strProp.Value = MakeUeString(matched.TranslatedText);
+                appliedReplacements.Add(matched.TranslatedText);
                 updated++;
             }
             return updated;
@@ -1122,7 +1414,7 @@ internal static class Program
         {
             foreach (var child in structProp.Value)
             {
-                updated += UpdateProperties(child, ns, nextKey, byNamespaceKey, byKey, bySource);
+                updated += UpdateProperties(child, ns, nextKey, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
             }
             return updated;
         }
@@ -1131,7 +1423,7 @@ internal static class Program
         {
             for (int i = 0; i < arrProp.Value.Length; i++)
             {
-                updated += UpdateProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", byNamespaceKey, byKey, bySource);
+                updated += UpdateProperties(arrProp.Value[i], ns, $"{nextKey}[{i}]", byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
             }
             return updated;
         }
@@ -1143,7 +1435,26 @@ internal static class Program
             {
                 if (kv.Value != null)
                 {
-                    updated += UpdateProperties(kv.Value, ns, $"{nextKey}[{idx}]", byNamespaceKey, byKey, bySource);
+                    updated += UpdateProperties(kv.Value, ns, $"{nextKey}[{idx}]", byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+                }
+                idx++;
+            }
+            return updated;
+        }
+
+        object? nestedPropData = TryReadMemberObject(prop, "Value") ?? TryReadMemberObject(prop, "Elements");
+        if (nestedPropData is PropertyData innerProp && !ReferenceEquals(innerProp, prop))
+        {
+            updated += UpdateProperties(innerProp, ns, nextKey, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+        }
+        else if (nestedPropData is System.Collections.IEnumerable propEnum && nestedPropData is not string)
+        {
+            int idx = 0;
+            foreach (object? item in propEnum)
+            {
+                if (item is PropertyData itemProp && !ReferenceEquals(itemProp, prop))
+                {
+                    updated += UpdateProperties(itemProp, ns, $"{nextKey}[{idx}]", byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
                 }
                 idx++;
             }
@@ -1152,35 +1463,248 @@ internal static class Program
         return updated;
     }
 
-    private static bool TryResolveReplacement(
-        string ns,
-        string key,
-        string? source,
-        Dictionary<string, string> byNamespaceKey,
-        Dictionary<string, string> byKey,
-        Dictionary<string, string> bySource,
-        out string? replacement
+    private static int UpdateKismetNodeForTextConsts(
+        object? node,
+        string fileNs,
+        string funcPrefix,
+        HashSet<object> visited,
+        ref int textConstIndex,
+        Dictionary<string, ImportUpdateCandidate> byNamespaceKey,
+        Dictionary<string, ImportUpdateCandidate> byKey,
+        Dictionary<string, ImportUpdateCandidate> bySource,
+        Dictionary<string, ImportUpdateCandidate> byNormSource,
+        List<string> appliedReplacements,
+        int depth
     )
     {
-        string normalizedNs = string.IsNullOrWhiteSpace(ns) ? "Default" : ns.Trim();
-        if (!string.IsNullOrWhiteSpace(key))
+        if (node is null || depth > 48) return 0;
+        Type nodeType = node.GetType();
+        if (nodeType.IsPrimitive || node is string || node is decimal || nodeType.IsEnum) return 0;
+        if (!visited.Add(node)) return 0;
+
+        int updated = 0;
+        if (node is System.Collections.IEnumerable enumerable && nodeType != typeof(string))
         {
-            string composite = $"{normalizedNs}\0{key.Trim()}";
-            if (byNamespaceKey.TryGetValue(composite, out replacement) && !string.IsNullOrWhiteSpace(replacement))
+            foreach (object? item in enumerable)
             {
-                return true;
+                updated += UpdateKismetNodeForTextConsts(item, fileNs, funcPrefix, visited, ref textConstIndex, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements, depth + 1);
             }
-            if (byKey.TryGetValue(key.Trim(), out replacement) && !string.IsNullOrWhiteSpace(replacement))
+            return updated;
+        }
+
+        string typeName = nodeType.Name;
+        if (string.Equals(typeName, "EX_TextConst", StringComparison.Ordinal))
+        {
+            object? scriptText = TryReadMemberObject(node, "Value");
+            if (scriptText != null)
             {
-                return true;
+                string literalType = TryReadMemberString(scriptText, "TextLiteralType") ?? "Unknown";
+                if (!string.Equals(literalType, "Empty", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(literalType, "StringTableEntry", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? rawNs = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LocalizedNamespace"));
+                    string? rawKey = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LocalizedKey"));
+                    string? locSrc = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LocalizedSource"));
+                    string? invSrc = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "InvariantLiteralString"));
+                    string? litSrc = TryExtractKismetStringExpr(TryReadMemberObject(scriptText, "LiteralString"));
+
+                    string? text = null;
+                    string? targetFieldName = null;
+                    if (!string.IsNullOrWhiteSpace(locSrc))
+                    {
+                        text = locSrc;
+                        targetFieldName = "LocalizedSource";
+                    }
+                    else if (!string.IsNullOrWhiteSpace(invSrc))
+                    {
+                        text = invSrc;
+                        targetFieldName = "InvariantLiteralString";
+                    }
+                    else if (!string.IsNullOrWhiteSpace(litSrc))
+                    {
+                        text = litSrc;
+                        targetFieldName = "LiteralString";
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(text) && LooksLikeReadableSentence(text))
+                    {
+                        string effectiveNs = !string.IsNullOrWhiteSpace(rawNs) ? rawNs! : fileNs;
+                        string baseKey = $"{funcPrefix}.EX_TextConst[{textConstIndex}]";
+                        string effectiveKey = !string.IsNullOrWhiteSpace(rawKey)
+                            ? $"{baseKey}::{rawKey.Trim()}"
+                            : baseKey;
+                        textConstIndex++;
+
+                        if (targetFieldName != null && TryResolveCandidate(
+                                effectiveNs,
+                                new[] { effectiveKey, baseKey, rawKey?.Trim() },
+                                text,
+                                byNamespaceKey,
+                                byKey,
+                                bySource,
+                                byNormSource,
+                                out var matched) && matched is not null)
+                        {
+                            if (TrySetKismetStringExpr(scriptText, targetFieldName, matched.TranslatedText))
+                            {
+                                appliedReplacements.Add(matched.TranslatedText);
+                                updated++;
+                            }
+                        }
+                    }
+                }
+            }
+            return updated;
+        }
+
+        if (!IsScriptObjectOrCollectionType(nodeType)) return 0;
+
+        var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+        foreach (var field in nodeType.GetFields(flags))
+        {
+            if (field.FieldType.IsPrimitive || field.FieldType == typeof(string) || field.FieldType.IsEnum) continue;
+            object? val = null;
+            try { val = field.GetValue(node); } catch { }
+            if (val != null)
+            {
+                updated += UpdateKismetNodeForTextConsts(val, fileNs, funcPrefix, visited, ref textConstIndex, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements, depth + 1);
             }
         }
-        if (!string.IsNullOrWhiteSpace(source) && bySource.TryGetValue(source.Trim(), out replacement) && !string.IsNullOrWhiteSpace(replacement))
+        foreach (var prop in nodeType.GetProperties(flags))
         {
-            return true;
+            if (prop.GetIndexParameters().Length > 0) continue;
+            if (prop.PropertyType.IsPrimitive || prop.PropertyType == typeof(string) || prop.PropertyType.IsEnum) continue;
+            object? val = null;
+            try { val = prop.GetValue(node); } catch { }
+            if (val != null)
+            {
+                updated += UpdateKismetNodeForTextConsts(val, fileNs, funcPrefix, visited, ref textConstIndex, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements, depth + 1);
+            }
         }
-        replacement = null;
-        return false;
+
+        return updated;
+    }
+
+    private static byte[] EncodeBinaryUeFString(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return BitConverter.GetBytes(0);
+        }
+        bool isAscii = value.All(c => c <= 0x7F);
+        if (isAscii)
+        {
+            byte[] ascii = Encoding.ASCII.GetBytes(value + '\0');
+            byte[] buf = new byte[4 + ascii.Length];
+            Buffer.BlockCopy(BitConverter.GetBytes(ascii.Length), 0, buf, 0, 4);
+            Buffer.BlockCopy(ascii, 0, buf, 4, ascii.Length);
+            return buf;
+        }
+        byte[] u16 = Encoding.Unicode.GetBytes(value + '\0');
+        int charCount = (value.Length + 1);
+        byte[] outBuf = new byte[4 + u16.Length];
+        Buffer.BlockCopy(BitConverter.GetBytes(-charCount), 0, outBuf, 0, 4);
+        Buffer.BlockCopy(u16, 0, outBuf, 4, u16.Length);
+        return outBuf;
+    }
+
+    private static (byte[] PatchedBuffer, int UpdatedCount) PatchBinaryFallbackFTextInBuffer(
+        byte[] data,
+        string fileNs,
+        Dictionary<string, ImportUpdateCandidate> byNamespaceKey,
+        Dictionary<string, ImportUpdateCandidate> byKey,
+        Dictionary<string, ImportUpdateCandidate> bySource,
+        Dictionary<string, ImportUpdateCandidate> byNormSource,
+        List<string> appliedReplacements
+    )
+    {
+        if (data.Length < 20) return (data, 0);
+        var chunks = new List<byte>();
+        int cursor = 0;
+        int foundUpdated = 0;
+
+        for (int i = 0; i <= data.Length - 20; i++)
+        {
+            uint flags = BitConverter.ToUInt32(data, i);
+            if (flags > 15) continue;
+            byte historyType = data[i + 4];
+            if (historyType != 0x00) continue;
+
+            var (okNs, nsStr, posAfterNs) = TryReadBinaryUeFString(data, i + 5, 128);
+            if (!okNs) continue;
+            var (okKey, keyStr, posAfterKey) = TryReadBinaryUeFString(data, posAfterNs, 128);
+            if (!okKey || string.IsNullOrWhiteSpace(keyStr)) continue;
+            if (keyStr.Length < 6 || keyStr.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))) continue;
+
+            var (okSrc, srcStr, posAfterSrc) = TryReadBinaryUeFString(data, posAfterKey, 4096);
+            if (!okSrc || string.IsNullOrWhiteSpace(srcStr)) continue;
+            if (!LooksLikeReadableSentence(srcStr)) continue;
+
+            string effectiveNs = string.IsNullOrWhiteSpace(nsStr) ? fileNs : nsStr.Trim();
+            string cleanKey = keyStr.Trim();
+            string binaryKey = $"BinaryFallback.{cleanKey}";
+
+            if (TryResolveCandidate(
+                    effectiveNs,
+                    new[] { binaryKey, cleanKey },
+                    srcStr,
+                    byNamespaceKey,
+                    byKey,
+                    bySource,
+                    byNormSource,
+                    out var matched) && matched is not null)
+            {
+                if (posAfterKey > cursor)
+                {
+                    chunks.AddRange(data.AsSpan(cursor, posAfterKey - cursor).ToArray());
+                }
+                chunks.AddRange(EncodeBinaryUeFString(matched.TranslatedText));
+                cursor = posAfterSrc;
+                foundUpdated++;
+                appliedReplacements.Add(matched.TranslatedText);
+            }
+
+            i = posAfterSrc - 1;
+        }
+
+        if (foundUpdated == 0) return (data, 0);
+        if (cursor < data.Length)
+        {
+            chunks.AddRange(data.AsSpan(cursor, data.Length - cursor).ToArray());
+        }
+        return (chunks.ToArray(), foundUpdated);
+    }
+
+    private static bool VerifyAppliedUnicodePayloads(byte[] targetBytes, List<string> appliedReplacements)
+    {
+        var nonAscii = appliedReplacements
+            .Select(s => s.Trim())
+            .Where(s => s.Length > 0 && s.Any(c => c > 0x7F))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (nonAscii.Count == 0) return true;
+
+        var span = targetBytes.AsSpan();
+        foreach (string text in nonAscii)
+        {
+            byte[] utf16Probe = Encoding.Unicode.GetBytes(text);
+            if (span.IndexOf(utf16Probe) >= 0) continue;
+            if (text.Contains('\n'))
+            {
+                byte[] crlfProbe = Encoding.Unicode.GetBytes(text.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+                if (span.IndexOf(crlfProbe) >= 0) continue;
+                var lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(l => l.Trim())
+                    .Where(l => l.Length >= 3)
+                    .ToList();
+                if (lines.Count > 0 && lines.All(l => span.IndexOf(Encoding.Unicode.GetBytes(l)) >= 0))
+                {
+                    continue;
+                }
+            }
+            return false;
+        }
+        return true;
     }
 
     private static int RunImportStrings(string[] args)
@@ -1198,29 +1722,59 @@ internal static class Program
         }
 
         var updates = JsonSerializer.Deserialize<List<TranslationUpdateDto>>(File.ReadAllText(translationsPath), JsonOpts) ?? new();
-        var byNamespaceKey = new Dictionary<string, string>(StringComparer.Ordinal);
-        var byKey = new Dictionary<string, string>(StringComparer.Ordinal);
-        var bySource = new Dictionary<string, string>(StringComparer.Ordinal);
+        var candidates = new List<ImportUpdateCandidate>(updates.Count);
+        var byNamespaceKey = new Dictionary<string, ImportUpdateCandidate>(StringComparer.Ordinal);
+        var byKey = new Dictionary<string, ImportUpdateCandidate>(StringComparer.Ordinal);
+        var bySource = new Dictionary<string, ImportUpdateCandidate>(StringComparer.Ordinal);
+        var byNormSource = new Dictionary<string, ImportUpdateCandidate>(StringComparer.Ordinal);
         foreach (var item in updates)
         {
             if (string.IsNullOrWhiteSpace(item.TranslatedText)) continue;
             string ns = string.IsNullOrWhiteSpace(item.Namespace) ? "Default" : item.Namespace.Trim();
-            if (!string.IsNullOrWhiteSpace(item.Key))
+            string trimmedKey = item.Key?.Trim() ?? string.Empty;
+            string strippedKey = string.IsNullOrEmpty(trimmedKey) ? string.Empty : StripHelperKeyPrefix(trimmedKey);
+            string trimmedSrc = item.SourceText?.Trim() ?? string.Empty;
+            string normSrc = NormalizeWhitespaceForMatch(trimmedSrc);
+            var cand = new ImportUpdateCandidate
             {
-                string trimmedKey = item.Key.Trim();
-                byNamespaceKey[$"{ns}\0{trimmedKey}"] = item.TranslatedText;
-                byKey[trimmedKey] = item.TranslatedText;
+                Id = item.Id?.Trim() ?? string.Empty,
+                Namespace = ns,
+                Key = trimmedKey,
+                StrippedKey = strippedKey,
+                SourceText = trimmedSrc,
+                NormalizedSource = normSrc,
+                TranslatedText = item.TranslatedText,
+            };
+            candidates.Add(cand);
+
+            if (!string.IsNullOrWhiteSpace(trimmedKey))
+            {
+                byNamespaceKey[$"{ns}\0{trimmedKey}"] = cand;
+                byKey[trimmedKey] = cand;
+                if (!string.IsNullOrWhiteSpace(strippedKey) && strippedKey != trimmedKey)
+                {
+                    byNamespaceKey.TryAdd($"{ns}\0{strippedKey}", cand);
+                    byKey.TryAdd(strippedKey, cand);
+                }
             }
-            if (!string.IsNullOrWhiteSpace(item.SourceText)) bySource[item.SourceText.Trim()] = item.TranslatedText;
+            if (!string.IsNullOrWhiteSpace(trimmedSrc)) bySource.TryAdd(trimmedSrc, cand);
+            if (!string.IsNullOrWhiteSpace(normSrc)) byNormSource.TryAdd(normSrc, cand);
         }
 
         var (asset, _, err) = TryLoadUAsset(uassetPath);
         if (asset is null) return WriteError(err ?? "Unable to load .uasset");
 
         string fileNs = Path.GetFileNameWithoutExtension(uassetPath);
-        int updatedCount = 0;
+        int propertyUpdatedCount = 0;
+        int kismetUpdatedCount = 0;
+        int binaryFallbackUpdatedCount = 0;
+        var appliedReplacements = new List<string>();
+        var visitedKismet = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        int kismetIdx = 0;
+
         foreach (var export in asset.Exports)
         {
+            string? objName = export.ObjectName?.ToString();
             if (export is StringTableExport st && st.Table != null)
             {
                 string tableNs = st.Table.TableNamespace?.Value ?? fileNs;
@@ -1229,10 +1783,11 @@ internal static class Program
                 {
                     string keyStr = k?.Value ?? k?.ToString() ?? string.Empty;
                     string srcStr = st.Table[k!]?.Value ?? st.Table[k!]?.ToString() ?? string.Empty;
-                    if (TryResolveReplacement(tableNs, keyStr, srcStr, byNamespaceKey, byKey, bySource, out string? replacement) && replacement is not null)
+                    if (TryResolveCandidate(tableNs, new[] { keyStr }, srcStr, byNamespaceKey, byKey, bySource, byNormSource, out var matched) && matched is not null)
                     {
-                        st.Table[k!] = MakeUeString(replacement);
-                        updatedCount++;
+                        st.Table[k!] = MakeUeString(matched.TranslatedText);
+                        appliedReplacements.Add(matched.TranslatedText);
+                        propertyUpdatedCount++;
                     }
                 }
             }
@@ -1244,20 +1799,52 @@ internal static class Program
                     if (row.Value is null) continue;
                     foreach (var col in row.Value)
                     {
-                        updatedCount += UpdateProperties(col, fileNs, rowKey, byNamespaceKey, byKey, bySource);
+                        propertyUpdatedCount += UpdateProperties(col, fileNs, rowKey, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
                     }
                 }
             }
-            else if (export is NormalExport norm && norm.Data != null)
+            else if (export is NormalExport norm)
             {
-                string exportPrefix = norm.ObjectName?.ToString() ?? string.Empty;
-                foreach (var prop in norm.Data)
+                if (norm.Data != null)
                 {
-                    updatedCount += UpdateProperties(prop, fileNs, exportPrefix, byNamespaceKey, byKey, bySource);
+                    string exportPrefix = objName ?? string.Empty;
+                    foreach (var prop in norm.Data)
+                    {
+                        propertyUpdatedCount += UpdateProperties(prop, fileNs, exportPrefix, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+                    }
+                }
+
+                // Patch Blueprint Kismet bytecode (FunctionExport.ScriptBytecode EX_TextConst literals)
+                object? bytecode = TryReadMemberObject(export, "ScriptBytecode");
+                if (bytecode != null)
+                {
+                    string funcPrefix = objName ?? "Function";
+                    kismetUpdatedCount += UpdateKismetNodeForTextConsts(bytecode, fileNs, funcPrefix, visitedKismet, ref kismetIdx, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements, 0);
+                }
+
+                // Patch binary-fallback cooked FText::Base records inside unparsed NormalExport.Extras when needed
+                if (norm.Extras != null && norm.Extras.Length >= 20 && candidates.Any(c => !c.Matched))
+                {
+                    var (patchedExtras, extraUpdated) = PatchBinaryFallbackFTextInBuffer(norm.Extras, fileNs, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements);
+                    if (extraUpdated > 0)
+                    {
+                        norm.Extras = patchedExtras;
+                        binaryFallbackUpdatedCount += extraUpdated;
+                    }
+                }
+            }
+            else
+            {
+                object? bytecode = TryReadMemberObject(export, "ScriptBytecode");
+                if (bytecode != null)
+                {
+                    string funcPrefix = objName ?? "Function";
+                    kismetUpdatedCount += UpdateKismetNodeForTextConsts(bytecode, fileNs, funcPrefix, visitedKismet, ref kismetIdx, byNamespaceKey, byKey, bySource, byNormSource, appliedReplacements, 0);
                 }
             }
         }
 
+        int updatedCount = propertyUpdatedCount + kismetUpdatedCount + binaryFallbackUpdatedCount;
         string? outDir = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
         asset.Write(outputPath);
@@ -1282,24 +1869,18 @@ internal static class Program
             return WriteError("Post-import validation failed: source .uasset had .uexp companion but output .uexp was not emitted.");
         }
 
-        bool unicodePayloadVerified = true;
-        if (updatedCount > 0)
-        {
-            string? sampleUnicode = updates
-                .Select(u => u.TranslatedText?.Trim())
-                .FirstOrDefault(t => !string.IsNullOrWhiteSpace(t) && t.Any(c => c > 0x7F));
-            if (!string.IsNullOrEmpty(sampleUnicode))
-            {
-                byte[] utf16Probe = Encoding.Unicode.GetBytes(sampleUnicode);
-                byte[] targetBytes = File.Exists(companionUexp) ? File.ReadAllBytes(companionUexp) : File.ReadAllBytes(outputPath);
-                unicodePayloadVerified = targetBytes.AsSpan().IndexOf(utf16Probe) >= 0;
-            }
-        }
+        byte[] targetBytes = File.Exists(companionUexp) ? File.ReadAllBytes(companionUexp) : File.ReadAllBytes(outputPath);
+        bool unicodePayloadVerified = VerifyAppliedUnicodePayloads(targetBytes, appliedReplacements);
 
         return WriteJson(new
         {
             ok = true,
             updatedCount,
+            propertyUpdatedCount,
+            kismetUpdatedCount,
+            binaryFallbackUpdatedCount,
+            matchedEntryIds = candidates.Where(c => c.Matched && !string.IsNullOrEmpty(c.Id)).Select(c => c.Id).ToArray(),
+            unmatchedKeys = candidates.Where(c => !c.Matched).Select(c => c.Key).Take(50).ToArray(),
             outputPath,
             uexpPath = File.Exists(companionUexp) ? companionUexp : null,
             validated = true,

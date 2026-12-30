@@ -63,6 +63,7 @@ import { DEFAULT_GEMINI_FALLBACK_ORDER, GEMINI_DEFAULT_MODEL } from './shared/ge
 import { DEFAULT_TM_SETTINGS, mergeOrUpsertTmRecord, normalizeTmRecord } from './shared/tmEngine';
 import { applyThemeToDocument, DEFAULT_THEME_SETTINGS } from './shared/themes';
 import { computeFontCompatibility, computeFontWorkflowStatus } from './shared/localizationDiagnostics';
+import { computeAuthoritativeProjectStats } from './shared/projectStats';
 import {
   BROWSER_GLOBAL_FONTS_KEY,
   deleteBrowserFontBinary,
@@ -156,7 +157,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiEndpoint: 'http://127.0.0.1:11434',
   selectedModelId: 'translategemma:12b',
   geminiModelId: GEMINI_DEFAULT_MODEL,
-  geminiBackupModelId: 'gemini-2.5-flash',
+  geminiBackupModelId: 'gemini-3.8-flash',
   geminiFallbackPolicy: 'fallback_to_backup',
   geminiFallbackOrder: DEFAULT_GEMINI_FALLBACK_ORDER,
   geminiAutoReview: false,
@@ -242,19 +243,7 @@ function recomputeStats(
   const pAudio = audio.filter((a) => a.projectId === project.id);
   return {
     ...project,
-    stats: {
-      totalStrings: pEntries.length,
-      translatedStrings: pEntries.filter((e) => e.status === 'translated' || e.status === 'verified').length,
-      aiDraftStrings: pEntries.filter((e) => e.status === 'ai_draft').length,
-      needsReviewStrings: pEntries.filter((e) => e.status === 'needs_review').length,
-      verifiedStrings: pEntries.filter((e) => e.status === 'verified').length,
-      skippedStrings: pEntries.filter((e) => e.status === 'skipped').length,
-      errorStrings: pEntries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length,
-      totalFonts: pFonts.length,
-      replacedFonts: pFonts.filter((f) => Boolean(f.replacementFontId) || f.hasGeorgianGlyphs).length,
-      totalAudio: pAudio.length,
-      localizedAudio: pAudio.filter((a) => a.status === 'recorded').length,
-    },
+    stats: computeAuthoritativeProjectStats(pEntries, pFonts, pAudio),
   };
 }
 
@@ -1090,7 +1079,16 @@ export default function App() {
   };
 
   const projectsWithStats = useMemo(
-    () => projects.map((p) => recomputeStats(p, entries, fonts, audioAssets)),
+    () =>
+      projects.map((p) => {
+        const hasLoadedEntries = entries.some((e) => e.projectId === p.id);
+        const hasLoadedFonts = fonts.some((f) => f.projectId === p.id);
+        const hasLoadedAudio = audioAssets.some((a) => a.projectId === p.id);
+        if (!hasLoadedEntries && !hasLoadedFonts && !hasLoadedAudio) {
+          return p;
+        }
+        return recomputeStats(p, entries, fonts, audioAssets);
+      }),
     [projects, entries, fonts, audioAssets],
   );
 

@@ -173,10 +173,6 @@ export function classifyPakResourceCategory(
 export function getStyleBucketFromPath(p: string): string {
   const lower = normPath(p).toLowerCase();
   const base = lower.split('/').pop()?.replace(/\.(ttf|otf|ufont|uasset)$/i, '') ?? lower;
-  const family =
-    base
-      .replace(/[_-]?(black|heavy|extrabold|ultrabold|semibold|demibold|bold|medium|regular|book|light|extralight|thin|italic|oblique|condensed|narrow)/gi, '')
-      .replace(/[_-]+/g, '') || base;
   const weight = /black|heavy/.test(base)
     ? 900
     : /extrabold|ultrabold/.test(base)
@@ -196,7 +192,7 @@ export function getStyleBucketFromPath(p: string): string {
                   : 400;
   const italic = /italic|oblique/.test(base) ? 'i' : 'n';
   const condensed = /condensed|narrow/.test(base) ? 'c' : 'r';
-  return `${family}:${weight}:${italic}:${condensed}`;
+  return `${weight}:${italic}:${condensed}`;
 }
 
 /**
@@ -237,6 +233,18 @@ export function detectDuplicateFontBinaries(
   return groups.sort((a, b) => b.paths.length - a.paths.length);
 }
 
+function normPkgKey(raw: string): string {
+  const clean = normPath(raw)
+    .replace(/\.(uasset|uexp|ubulk|ufont|ttf|otf)$/i, '')
+    .toLowerCase();
+  const slashIdx = clean.lastIndexOf('/');
+  const dotIdx = clean.lastIndexOf('.');
+  if (dotIdx > slashIdx && slashIdx >= 0) {
+    return clean.slice(0, dotIdx);
+  }
+  return clean;
+}
+
 /**
  * Checks runtime linkage between Engine/Content/Slate/Fonts/*.ttf and Engine/Content/EngineFonts/Faces/*.ufont.
  */
@@ -245,24 +253,40 @@ export function analyzeEngineFontFaceLinks(
   replacements?: FontBuildManifestEntry[],
 ): EngineFontDependencyLink[] {
   const fontByLowerPath = new Map<string, GameFontAsset>();
+  const fontByPkgKey = new Map<string, GameFontAsset>();
   for (const f of fonts) {
-    fontByLowerPath.set(normPath(f.internalPath).toLowerCase(), f);
+    const low = normPath(f.internalPath).toLowerCase();
+    fontByLowerPath.set(low, f);
+    const pkg = normPkgKey(f.internalPath);
+    if (!fontByPkgKey.has(pkg)) fontByPkgKey.set(pkg, f);
+    for (const comp of f.companions ?? []) {
+      const compLow = normPath(comp).toLowerCase();
+      if (!fontByLowerPath.has(compLow)) fontByLowerPath.set(compLow, f);
+    }
   }
   const repByLowerPath = new Map<string, FontBuildManifestEntry>();
+  const repByPkgKey = new Map<string, FontBuildManifestEntry>();
   for (const r of replacements ?? []) {
-    repByLowerPath.set(normPath(r.originalInternalPath).toLowerCase(), r);
+    const origLow = normPath(r.originalInternalPath).toLowerCase();
+    repByLowerPath.set(origLow, r);
+    const origPkg = normPkgKey(r.originalInternalPath);
+    if (!repByPkgKey.has(origPkg)) repByPkgKey.set(origPkg, r);
     if (r.outputRelativePath) {
-      repByLowerPath.set(normPath(r.outputRelativePath).toLowerCase(), r);
+      const outLow = normPath(r.outputRelativePath).toLowerCase();
+      repByLowerPath.set(outLow, r);
+      const outPkg = normPkgKey(r.outputRelativePath);
+      if (!repByPkgKey.has(outPkg)) repByPkgKey.set(outPkg, r);
     }
   }
 
   return SLATE_TO_ENGINE_FONTFACE_MAP.map(({ slatePath, engineFacePath }) => {
     const sLow = slatePath.toLowerCase();
     const eLow = engineFacePath.toLowerCase();
-    const slateFont = fontByLowerPath.get(sLow);
-    const engineFont = fontByLowerPath.get(eLow);
-    const slateRep = repByLowerPath.get(sLow);
-    const engineRep = repByLowerPath.get(eLow);
+    const ePkg = normPkgKey(engineFacePath);
+    const slateFont = fontByLowerPath.get(sLow) ?? fontByPkgKey.get(normPkgKey(slatePath));
+    const engineFont = fontByLowerPath.get(eLow) ?? fontByPkgKey.get(ePkg);
+    const slateRep = repByLowerPath.get(sLow) ?? repByPkgKey.get(normPkgKey(slatePath));
+    const engineRep = repByLowerPath.get(eLow) ?? repByPkgKey.get(ePkg);
 
     const slatePresent = Boolean(slateFont || slateRep?.validated);
     const engineFacePresent = Boolean(engineFont || engineRep?.validated);
@@ -280,7 +304,7 @@ export function analyzeEngineFontFaceLinks(
       engineFacePresent,
       slateAssigned,
       engineFaceAssigned,
-      synced: !slateAssigned || engineFaceAssigned,
+      synced: !slateAssigned || !engineFacePresent || engineFaceAssigned,
     };
   });
 }
@@ -503,7 +527,9 @@ export function buildPakParityReport(params: {
     );
   }
 
-  const unsyncedEngineFaces = engineFontFaceLinks.filter((l) => l.slateAssigned && !l.engineFaceAssigned);
+  const unsyncedEngineFaces = engineFontFaceLinks.filter(
+    (l) => l.slateAssigned && l.engineFacePresent && !l.engineFaceAssigned,
+  );
   if (unsyncedEngineFaces.length > 0) {
     warnings.push(
       `${unsyncedEngineFaces.length} Engine Slate font(s) are replaced without matching EngineFonts/Faces/*.ufont companion overrides: ${unsyncedEngineFaces.map((l) => l.engineFacePath.split('/').pop()).join(', ')}.`,

@@ -18,7 +18,8 @@ import {
   isFiveUiFontPath,
   SLATE_TO_ENGINE_FONTFACE_MAP,
 } from '../../src/shared/pakParity.js';
-import { inspectFontBinary } from '../../src/shared/parsers/fontInspector.js';
+import { inspectFontBinary, type FontInspectionResult } from '../../src/shared/parsers/fontInspector.js';
+import { extractTranslatedProjectTexts } from '../../src/shared/fontAnalyzer.js';
 import type {
   FontBuildManifestEntry,
   FontDiagnosticsReport,
@@ -1043,6 +1044,49 @@ export function findSfntOffsetNode(buf: Buffer): number {
   return -1;
 }
 
+const projectFontInspectCache = new Map<string, FontInspectionResult>();
+
+/**
+ * Re-inspects UserFontItem binaries against current translated project texts (cached by binary SHA-256 + text digest)
+ * so projectMissingChars and projectMissingMtavruli never go stale when translations are added after font import.
+ */
+export function inspectUserFontsForProjectTexts(
+  userFonts: UserFontItem[],
+  projectTexts: string[],
+): UserFontItem[] {
+  if (!userFonts.length || !projectTexts.length) return userFonts;
+  const h = crypto.createHash('sha1');
+  for (const t of projectTexts) {
+    h.update(t);
+    h.update('\0');
+  }
+  const textsDigest = h.digest('hex').slice(0, 16);
+
+  return userFonts.map((item) => {
+    const cacheKey = `${item.sha256 || item.id}::${textsDigest}`;
+    const cached = projectFontInspectCache.get(cacheKey);
+    if (cached) {
+      return { ...item, inspection: cached };
+    }
+    try {
+      if (item.storedPath && fs.existsSync(item.storedPath)) {
+        const fresh = inspectFontBinary(fs.readFileSync(item.storedPath), projectTexts);
+        if (fresh.valid) {
+          if (projectFontInspectCache.size >= 128) {
+            const oldestKey = projectFontInspectCache.keys().next().value;
+            if (oldestKey) projectFontInspectCache.delete(oldestKey);
+          }
+          projectFontInspectCache.set(cacheKey, fresh);
+          return { ...item, inspection: fresh };
+        }
+      }
+    } catch {
+      // Ignore unreadable font binary; fall back to stored inspection
+    }
+    return item;
+  });
+}
+
 export async function rebuildAssignedFontsForBuild(params: {
   dataDir: string;
   toolsDir: string;
@@ -1060,20 +1104,30 @@ export async function rebuildAssignedFontsForBuild(params: {
   warnings: string[];
   stagedRelativeFiles: string[];
 }> {
-  const userFonts = params.db.getUserFonts(params.projectId);
+  const rawUserFonts = params.db.getUserFonts(params.projectId);
+  const projectTexts = params.projectTexts ?? [];
+  const userFonts = inspectUserFontsForProjectTexts(rawUserFonts, projectTexts);
   const replacements: FontBuildManifestEntry[] = [];
   const warnings: string[] = [];
   const stagedRelativeFiles: string[] = [];
-  const projectTexts = params.projectTexts ?? [];
   const syncEngineFontFaces = params.syncEngineFontFaces !== false;
 
   const projectRoot =
     params.projectRootPrefix || determineProjectRootPrefix(params.project, params.fonts);
   const compositeChildrenById = resolveCompositeSubFaces(params.fonts);
   const fontById = new Map(params.fonts.map((f) => [f.id, f]));
-  const fontByLowerPath = new Map(
-    params.fonts.map((f) => [f.internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase(), f]),
-  );
+  const fontByLowerPath = new Map<string, GameFontAsset>();
+  const fontByPkgKey = new Map<string, GameFontAsset>();
+  for (const f of params.fonts) {
+    const low = f.internalPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    fontByLowerPath.set(low, f);
+    const pkgKey = normalizeAssetPackagePath(low);
+    if (!fontByPkgKey.has(pkgKey)) fontByPkgKey.set(pkgKey, f);
+    for (const comp of f.companions ?? []) {
+      const compLow = comp.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      if (!fontByLowerPath.has(compLow)) fontByLowerPath.set(compLow, f);
+    }
+  }
 
   const toSourceCategory = (internalPath: string, assetCategory?: string): FontBuildManifestEntry['sourceCategory'] => {
     const cat = classifyPakResourceCategory(internalPath);
@@ -1131,8 +1185,12 @@ export async function rebuildAssignedFontsForBuild(params: {
   // (never overrides explicit custom assignments or noReplacementNeeded flags).
   if (syncEngineFontFaces && userFonts.length > 0) {
     for (const { slatePath, engineFacePath } of SLATE_TO_ENGINE_FONTFACE_MAP) {
-      const slateFont = fontByLowerPath.get(slatePath.toLowerCase());
-      const engineFaceFont = fontByLowerPath.get(engineFacePath.toLowerCase());
+      const slateFont =
+        fontByLowerPath.get(slatePath.toLowerCase()) ??
+        fontByPkgKey.get(normalizeAssetPackagePath(slatePath));
+      const engineFaceFont =
+        fontByLowerPath.get(engineFacePath.toLowerCase()) ??
+        fontByPkgKey.get(normalizeAssetPackagePath(engineFacePath));
       if (!slateFont?.replacementFontId || !engineFaceFont || engineFaceFont.isStale) continue;
       if (engineFaceFont.replacementFontId || engineFaceFont.noReplacementNeeded || jobMap.has(engineFaceFont.id)) {
         continue;
@@ -1755,7 +1813,8 @@ export function runFontDiagnosticsForProject(params: {
   db: QartuDatabase;
 }): FontDiagnosticsReport {
   const fonts = params.db.getFonts(params.projectId);
-  const userFonts = params.db.getUserFonts(params.projectId);
   const entries = params.db.getEntries(params.projectId);
+  const rawUserFonts = params.db.getUserFonts(params.projectId);
+  const userFonts = inspectUserFontsForProjectTexts(rawUserFonts, extractTranslatedProjectTexts(entries));
   return diagnoseFontInventory({ fonts, userFonts, entries });
 }

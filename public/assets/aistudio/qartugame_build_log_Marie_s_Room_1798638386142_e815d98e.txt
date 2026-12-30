@@ -1,0 +1,27 @@
+QartuGame Build Diagnostic Log
+Project: Marie's Room (proj_1798637504126)
+Engine: UE4 4.x (verified UE layout)
+Timestamp: 2026-12-30T13:46:26.142Z
+Message: Build validation failed; refusing to install into game folder. Reasons: Primary .locres invalid (bytes=37, entries=0). | DataTable/UAsset validation failed (translated=469, updated=440, failedFiles=2, expectedFiles=90).
+Build ID: bld_1798638240810
+Status: blocked
+Format: pak
+Size: 2468130 bytes
+Output: C:\Users\Gogson25\AppData\Roaming\QartuGame\QartuGame\builds\proj_1798637504126\bld_1798638240810\zzz_QartuGame_Marie_s_Room_ka_P.pak
+Validation Failure Reasons:
+  - Primary .locres invalid (bytes=37, entries=0).
+  - DataTable/UAsset validation failed (translated=469, updated=440, failedFiles=2, expectedFiles=90).
+Warnings:
+  - Separated 467 Georgian translation(s) originating from DataTable/StringTable/UAsset files from .locres so their keys are not silently dropped.
+  - Failed DataTable/UAsset rebuild for "MariesRoom/Content/Blueprints/UI/MouseInverted.uasset" (Georgian UTF-16LE payload verification failed inside rebuilt .uasset/.uexp) — verify FText keys and source asset format.
+  - Failed DataTable/UAsset rebuild for "MariesRoom/Content/Blueprints/UI/Laptop/Desktop.uasset" (Georgian UTF-16LE payload verification failed inside rebuilt .uasset/.uexp) — verify FText keys and source asset format.
+  - Single-binary font collapse detected: 26 font outputs spanning 19 distinct styles share identical SHA-256 0172d09dc11a…
+  - 1 Engine Slate font(s) are replaced without matching EngineFonts/Faces/*.ufont companion overrides: DroidSansMono.ufont.
+  - Single-binary font collapse detected: 26 distinct font paths (19 styles) share identical SHA-256 0172d09dc11a (Mosheneba Regular).
+  - Assigned font(s) (Mosheneba) lack Georgian Mtavruli uppercase (U+1C90–U+1CBF). Unreal Engine ToUpper() / ALL-CAPS titles and subtitles may render invisible, blank, or as X/fallback symbols — use a full Mkhedruli+Mtavruli font (e.g., Noto Sans Georgian).
+  - Assigned font(s) are missing 16 character(s) used in project translations: ₽ № ل ي ט י ע ד ן М о л
+  - All 26 assigned game font styles (spanning Regular/Bold/Italic/Light) resolve to a single identical binary (Mosheneba). Import matching weight/italic variants into My Fonts for distinct in-game typography.
+  - 1 EngineFonts/Faces/*.ufont companion(s) are not synced with replaced Slate TTF fonts.
+  - DataTable/UAsset validation failed: 469 translated DataTable entry/entries exist, updated=440, failedFiles=2, packedDataTableFiles=176. Subtitles or dialogue may remain untranslated/invisible in-game.
+  - Primary .locres invalid (bytes=37, entries=0).
+  - DataTable/UAsset validation failed (translated=469, updated=440, failedFiles=2, expectedFiles=90).

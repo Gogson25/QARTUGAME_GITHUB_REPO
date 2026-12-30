@@ -16,11 +16,11 @@ export const GEMINI_PRIVACY_NOTICE_KA =
 export const GEMINI_DEFAULT_MODEL = 'gemini-helium';
 
 export const DEFAULT_GEMINI_FALLBACK_ORDER: Array<{ id: string; enabled: boolean }> = [
-  { id: 'gemini-3.5-flash-lite', enabled: true },
   { id: 'gemini-helium', enabled: true },
+  { id: 'gemini-3.8-flash', enabled: true },
+  { id: 'gemini-3.5-flash-lite', enabled: true },
   { id: 'gemini-3.1-flash-lite', enabled: true },
   { id: 'gemini-2.5-flash', enabled: true },
-  { id: 'gemini-3.8-flash', enabled: true },
 ];
 
 export const GEMINI_CANDIDATE_MODELS: Array<{
@@ -33,6 +33,17 @@ export const GEMINI_CANDIDATE_MODELS: Array<{
   recommended: boolean;
 }> = [
   {
+    id: 'gemini-helium',
+    displayName: 'Gemini Helium',
+    role: 'fast',
+    descriptionEn:
+      'Recommended fast primary model for natural Georgian game localization with high throughput.',
+    descriptionKa:
+      'რეკომენდებული სწრაფი მთავარი მოდელი ბუნებრივი ქართული ლოკალიზაციისთვის და მაღალი სიჩქარისთვის.',
+    requiresPaidKey: false,
+    recommended: true,
+  },
+  {
     id: 'gemini-4-argon',
     displayName: 'Gemini 4 Argon',
     role: 'narrative',
@@ -41,7 +52,7 @@ export const GEMINI_CANDIDATE_MODELS: Array<{
     descriptionKa:
       'უმაღლესი ხარისხის კანდიდატი რთული სიუჟეტური დიალოგებისთვის, იუმორის, იდიომების და ბუნებრივი ქართული ლოკალიზაციისთვის.',
     requiresPaidKey: true,
-    recommended: true,
+    recommended: false,
   },
   {
     id: 'gemini-3.8-flash',
@@ -59,20 +70,9 @@ export const GEMINI_CANDIDATE_MODELS: Array<{
     displayName: 'Gemini 3.5 Flash Lite',
     role: 'fast',
     descriptionEn:
-      'Fast, high-throughput Gemini Flash Lite model ideal for UI strings and quota fallback.',
+      'Secondary fallback model used when primary models hit temporary quota limits.',
     descriptionKa:
-      'სწრაფი და მაღალი გამტარუნარიანობის Flash Lite მოდელი UI სტრიქონებისა და ავტომატური რეზერვისთვის.',
-    requiresPaidKey: false,
-    recommended: false,
-  },
-  {
-    id: 'gemini-helium',
-    displayName: 'Gemini Helium',
-    role: 'fast',
-    descriptionEn:
-      'Lightweight fallback Gemini model — enabled when your connected API account supports it.',
-    descriptionKa:
-      'მსუბუქი სარეზერვო Gemini მოდელი — გამოიყენება მაშინ, როცა თქვენს API ანგარიშს აქვს მასზე წვდომა.',
+      'მეორადი სარეზერვო მოდელი — გამოიყენება მაშინ, როცა მთავარი მოდელები დროებით ლიმიტზეა.',
     requiresPaidKey: false,
     recommended: false,
   },

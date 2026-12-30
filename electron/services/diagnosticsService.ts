@@ -348,6 +348,79 @@ export async function runFullSystemDiagnostics(params: {
       repairLabelEn: backups.length === 0 ? 'Create Backup Now' : undefined,
       requiresConfirmation: false,
     });
+
+    // 10. Latest Build Validation Health
+    const builds = params.db.getBuilds(activeProject.id);
+    const latestBuild = builds[0];
+    if (!latestBuild) {
+      checks.push({
+        id: 'latest_build_validation',
+        category: 'build',
+        titleKa: 'ბოლო ბილდის ვალიდაცია',
+        titleEn: 'Latest Build Validation',
+        status: 'not_tested',
+        explanationKa: 'ამ პროექტისთვის ჯერ არ შექმნილა პაჩის ან ტესტ ბილდი.',
+        explanationEn: 'No patch or test build has been generated for this project yet.',
+        impactKa: 'აგების შემდეგ აქ გამოჩნდება .locres, .uasset და .pak ვალიდაციის ზუსტი შედეგი.',
+        impactEn: 'Once a build runs, .locres, .uasset, and .pak validation results appear here.',
+        remediationKa: 'გახსენით Build გვერდი და გაუშვით პაჩის ან ტესტ ბილდის შექმნა.',
+        remediationEn: 'Run a Test Build or Final Patch Build in the Build view to validate output.',
+      });
+    } else {
+      const isBuildFailed = latestBuild.status === 'blocked' || latestBuild.validationPassed === false;
+      const isBuildWarning = !isBuildFailed && latestBuild.status === 'warning';
+      const reasons = latestBuild.validationFailureReasons ?? [];
+      const rec = latestBuild.uassetReconciliation;
+      const recSummaryText = rec
+        ? `uassetUpdated=${rec.uassetUpdatedCount}, locresCompiled=${rec.locresCompiledCount}, pairs=${rec.succeededPackagePairs}/${rec.expectedPackagePairs}, missingFile=${rec.missingOriginalFileCount}, unmatchedKey=${rec.helperUnmatchedKeyCount}, saveError=${rec.saveErrorCount}`
+        : '';
+      checks.push({
+        id: 'latest_build_validation',
+        category: 'build',
+        titleKa: 'ბოლო ბილდის ვალიდაცია',
+        titleEn: 'Latest Build Validation',
+        status: isBuildFailed ? 'failed' : isBuildWarning ? 'warning' : 'passed',
+        explanationKa: isBuildFailed
+          ? `ბოლო ბილდი (${latestBuild.id}) დაბლოკილია ან ვერ გაიარა ვალიდაცია${reasons.length > 0 ? `: ${reasons[0]}` : '.'}`
+          : isBuildWarning
+            ? `ბოლო ბილდი (${latestBuild.id}) აიგო გაფრთხილებებით (${latestBuild.warnings.length}).`
+            : `ბოლო ბილდი (${latestBuild.id}) სრულად ვალიდურია (${latestBuild.sizeBytes} ბაიტი).`,
+        explanationEn: isBuildFailed
+          ? `Latest build (${latestBuild.id}) is blocked or failed validation${reasons.length > 0 ? `: ${reasons[0]}` : '.'}`
+          : isBuildWarning
+            ? `Latest build (${latestBuild.id}) succeeded with ${latestBuild.warnings.length} warning(s).`
+            : `Latest build (${latestBuild.id}) passed all validation checks (${latestBuild.sizeBytes} bytes).`,
+        impactKa: isBuildFailed
+          ? 'პაჩი არასრულია ან დაზიანებულია — თამაშში ტექსტები/ფონტები შეიძლება არ აისახოს სწორად.'
+          : isBuildWarning
+            ? 'ბილდი დასაშვებია ტესტირებისთვის, მაგრამ შეამოწმეთ გაფრთხილებები.'
+            : 'ყველა ექსპორტირებული ლოკალიზაციის ფაილი და .pak ინდექსი დადასტურებულია.',
+        impactEn: isBuildFailed
+          ? 'Build validation failed; affected subtitles, UI strings, or fonts may fail to load in-game.'
+          : isBuildWarning
+            ? 'Build completed with non-blocking warnings; inspect warnings before final release.'
+            : 'All staged localization payloads and archive indices passed integrity validation.',
+        remediationKa: isBuildFailed
+          ? 'შეამოწმეთ ვალიდაციის მიზეზები Build ჟურნალში და გამოასწორეთ პრობლემური ასეტები/ფონტები.'
+          : isBuildWarning
+            ? 'გადახედეთ ბილდის გაფრთხილებებს Build გვერდზე.'
+            : 'მოქმედება არ არის საჭირო.',
+        remediationEn: isBuildFailed
+          ? 'Inspect validationFailureReasons in the Build log and resolve failing UAssets, .locres targets, or fonts before deploying.'
+          : isBuildWarning
+            ? 'Review build warnings in the Build view before final distribution.'
+            : 'No action needed.',
+        technicalDetail: [
+          `buildId=${latestBuild.id}`,
+          `status=${latestBuild.status}`,
+          `validationPassed=${String(latestBuild.validationPassed)}`,
+          recSummaryText,
+          reasons.length > 0 ? `reasons=${reasons.join(' | ')}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      });
+    }
   } else {
     checks.push({
       id: 'active_project',

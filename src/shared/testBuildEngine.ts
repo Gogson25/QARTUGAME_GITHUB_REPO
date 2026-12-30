@@ -39,7 +39,7 @@ export function prepareTestBuildEntries(
 
   const compiledEntries = entries.map((entry) => {
     const hasBlockingError =
-      entry.status === 'error' || entry.validationWarnings.some((w) => w.severity === 'error');
+      entry.status === 'error' || Boolean(entry.validationWarnings?.some((w) => w.severity === 'error'));
     const hasText = !isInvisibleOnlyText(entry.translatedText);
 
     if (hasBlockingError) {

@@ -145,6 +145,7 @@ import {
   GLOBAL_USER_FONTS_PROJECT_ID,
   importUserFontBuffers,
   importUserFontFilesFromDisk,
+  inspectUserFontsForProjectTexts,
   migrateProjectUserFontsToGlobal,
   readSafeFontPreviewBytes,
   runFontDiagnosticsForProject,
@@ -1491,6 +1492,7 @@ function registerIpcHandlers() {
     if (save.canceled || !save.filePath) return { filePath: null };
 
     const pid = typeof projectId === 'string' ? projectId : undefined;
+    if (pid) db.recomputeAndSyncProjectStats(pid);
     const project = pid ? db.getProjects().find((p) => p.id === pid) ?? null : null;
     const diagReport = await runFullSystemDiagnostics({
       db,
@@ -1808,20 +1810,7 @@ function registerIpcHandlers() {
     const list = db.getUserFonts(GLOBAL_USER_FONTS_PROJECT_ID);
     const projectTexts =
       requestedPid !== GLOBAL_USER_FONTS_PROJECT_ID ? extractTranslatedProjectTexts(db.getEntries(requestedPid)) : [];
-    if (projectTexts.length === 0) return list;
-    return list.map((item) => {
-      try {
-        if (item.storedPath && fs.existsSync(item.storedPath)) {
-          const fresh = inspectFontBinary(fs.readFileSync(item.storedPath), projectTexts);
-          if (fresh.valid) {
-            return { ...item, inspection: fresh };
-          }
-        }
-      } catch {
-        // ignore read error
-      }
-      return item;
-    });
+    return inspectUserFontsForProjectTexts(list, projectTexts);
   });
   ipcMain.handle('fonts:getGlobalUsage', async () => getGlobalFontUsage({ db }));
   ipcMain.handle('fonts:importUserFiles', async (_event, params: unknown) => {

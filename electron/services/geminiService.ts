@@ -80,10 +80,10 @@ function recordModelSuccess(modelId: string, durationMs?: number): void {
 function markModelCooldown(modelId: string, kind: GeminiErrorKind): void {
   const now = Date.now();
   if (kind === 'model_quota_or_rate_limit') {
-    modelCooldownUntil.set(modelId, now + 30_000);
+    modelCooldownUntil.set(modelId, now + 12_000);
     modelPermanentFailure.set(modelId, false);
   } else if (kind === 'network_error') {
-    modelCooldownUntil.set(modelId, now + 30_000);
+    modelCooldownUntil.set(modelId, now + 12_000);
     modelPermanentFailure.set(modelId, false);
   } else if (kind === 'daily_quota_exhausted') {
     modelCooldownUntil.set(modelId, now + 3_600_000);
@@ -719,8 +719,8 @@ async function translateSingleBatchOnce(
     // instead of stalling the worker pool. Scale timeout cleanly for large 50–100 entry batches.
     const maxAttempts = params.hasFallbackModels ? 1 : 2;
     const timeoutMs = params.hasFallbackModels
-      ? Math.min(28_000, 12_000 + params.entries.length * 220)
-      : Math.min(50_000, 20_000 + params.entries.length * 320);
+      ? Math.min(20_000, 9_000 + params.entries.length * 160)
+      : Math.min(45_000, 18_000 + params.entries.length * 280);
     const interaction = await runWithRetry(
       () =>
         withTimeout(
@@ -863,12 +863,20 @@ export async function translateBatchWithAutoFallback(
     const permanentCooled = rawOrdered.filter(
       (m) => isGeminiModelInCooldown(m) && modelPermanentFailure.get(m),
     );
-    if (healthy.length > 0 && isGeminiModelInCooldown(params.model) && lastHealthyModel && healthy.includes(lastHealthyModel)) {
-      ordered = [
-        lastHealthyModel,
-        ...healthy.filter((m) => m !== lastHealthyModel),
-        ...transientCooled,
-      ];
+    if (healthy.length > 0 && isGeminiModelInCooldown(params.model)) {
+      const sortedByLatency = [...healthy].sort((a, b) => {
+        const la = modelAvgLatencyMs.get(a);
+        const lb = modelAvgLatencyMs.get(b);
+        if (la !== undefined && lb !== undefined && la !== lb) return la - lb;
+        if (la !== undefined && lb === undefined) return -1;
+        if (la === undefined && lb !== undefined) return 1;
+        if (lastHealthyModel) {
+          if (a === lastHealthyModel) return -1;
+          if (b === lastHealthyModel) return 1;
+        }
+        return rawOrdered.indexOf(a) - rawOrdered.indexOf(b);
+      });
+      ordered = [...sortedByLatency, ...transientCooled];
     } else if (healthy.length > 0) {
       ordered = [...healthy, ...transientCooled];
     } else if (transientCooled.length > 0) {

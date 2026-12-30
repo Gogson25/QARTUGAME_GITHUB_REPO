@@ -1,9 +1,11 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type {
   BuildHistoryEntry,
+  BuildStageTimingsMs,
   CultureActivationStrategy,
   FontBuildManifestEntry,
   GameFontAsset,
@@ -13,6 +15,8 @@ import type {
   SubtitleCue,
   TestBuildConfig,
   TranslationEntry,
+  UassetEntryReconciliationItem,
+  UassetReconciliationSummary,
   UserFontItem,
 } from '../../src/shared/types.js';
 import {
@@ -20,9 +24,11 @@ import {
   mergeTranslationsIntoSourceLocres,
   parseLocres,
   resolveFTextLocresIdentity,
+  ueStrCrc32,
   verifyLocresRoundTrip,
   writeLocresByVersion,
   writeLocresOptimizedV3,
+  type LocresEntry,
   type LocresFile,
 } from '../../src/shared/parsers/locresParser.js';
 import { parseLocmeta, writeLocmetaV1, writeLocmetaV2 } from '../../src/shared/parsers/locmetaParser.js';
@@ -58,9 +64,9 @@ import {
 } from '../../src/shared/pakParity.js';
 import { inspectPakFooter } from './aesKeyService.js';
 import { assertPathInside } from './pathGuard.js';
-import { extractArchive, listArchiveEntries, packArchive, packIoStoreArchive } from './archiveService.js';
+import { extractArchive, inspectArchive, listArchiveEntries, packArchive, packIoStoreArchive } from './archiveService.js';
 import type { QartuDatabase } from './database.js';
-import { rebuildAssignedFontsForBuild } from './fontService.js';
+import { inspectUserFontsForProjectTexts, rebuildAssignedFontsForBuild } from './fontService.js';
 import { runUeHelper } from './locToolService.js';
 import { createTraceId, getAppLogger } from './loggerService.js';
 import { detectUeBuildStrategyProfile, resolveRecommendedPakFileName } from './ueBuildProfile.js';
@@ -179,9 +185,18 @@ export function inspectGameLocalizationIniHints(params: {
   return hints;
 }
 
+const baseMountPointCache = new Map<string, { mtimeMs: number; mountPoint: string }>();
+const basePakVersionCache = new Map<string, { mtimeMs: number; version?: string }>();
+
+export function clearPatchServiceCaches(): void {
+  baseMountPointCache.clear();
+  basePakVersionCache.clear();
+}
+
 /**
  * Inspects a game's base non-QartuGame .pak file (if present and repak is available)
  * to discover its real Unreal mount point instead of blindly assuming '../../../'.
+ * Uses fast inspectArchive (repak info) cached by mtime to avoid expensive full archive scans.
  */
 export async function detectBasePakMountPoint(
   gameDir: string | undefined,
@@ -212,6 +227,27 @@ export async function detectBasePakMountPoint(
   if (!basePakPath) return fallback;
 
   try {
+    const stat = fs.statSync(basePakPath);
+    const cached = baseMountPointCache.get(basePakPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs) {
+      return cached.mountPoint;
+    }
+
+    // Fast path: inspectArchive (repak info) returns mountPoint in <50ms without listing entries
+    const info = await inspectArchive(
+      basePakPath,
+      toolsDir,
+      undefined,
+      spawnEnv ? { spawnEnv } : undefined,
+    );
+    const mp = info.mountPoint?.trim();
+    if (mp && mp.startsWith('../')) {
+      const normalizedMp = mp.endsWith('/') ? mp : `${mp}/`;
+      baseMountPointCache.set(basePakPath, { mtimeMs: stat.mtimeMs, mountPoint: normalizedMp });
+      return normalizedMp;
+    }
+
+    // Fallback if repak info didn't return mountPoint (older binary)
     const listed = await listArchiveEntries(
       basePakPath,
       toolsDir,
@@ -220,9 +256,11 @@ export async function detectBasePakMountPoint(
       undefined,
       spawnEnv ? { spawnEnv } : undefined,
     );
-    const mp = listed.info.mountPoint?.trim();
-    if (mp && mp.startsWith('../')) {
-      return mp.endsWith('/') ? mp : `${mp}/`;
+    const listMp = listed.info.mountPoint?.trim();
+    if (listMp && listMp.startsWith('../')) {
+      const normalizedMp = listMp.endsWith('/') ? listMp : `${listMp}/`;
+      baseMountPointCache.set(basePakPath, { mtimeMs: stat.mtimeMs, mountPoint: normalizedMp });
+      return normalizedMp;
     }
   } catch {
     // Fallback cleanly when repak is absent or base pak is encrypted
@@ -327,11 +365,24 @@ export function detectBasePakVersionFromGameDir(gameDir?: string): string | unde
       for (const f of files) {
         if (!f.isFile() || !f.name.toLowerCase().endsWith('.pak')) continue;
         if (/^zzz_qartugame_/i.test(f.name)) continue;
-        const footer = inspectPakFooter(path.join(dir, f.name));
-        if (footer.isPak && footer.version) {
-          if (footer.version === 8) return 'V8B';
-          if (footer.version >= 1 && footer.version <= 11) return `V${footer.version}`;
-          if (footer.version > 11) return 'V11';
+        const fullPath = path.join(dir, f.name);
+        try {
+          const stat = fs.statSync(fullPath);
+          const cached = basePakVersionCache.get(fullPath);
+          if (cached && cached.mtimeMs === stat.mtimeMs) {
+            return cached.version;
+          }
+          const footer = inspectPakFooter(fullPath);
+          let version: string | undefined = undefined;
+          if (footer.isPak && footer.version) {
+            if (footer.version === 8) version = 'V8B';
+            else if (footer.version >= 1 && footer.version <= 11) version = `V${footer.version}`;
+            else if (footer.version > 11) version = 'V11';
+          }
+          basePakVersionCache.set(fullPath, { mtimeMs: stat.mtimeMs, version });
+          if (version) return version;
+        } catch {
+          // Ignore candidate file stat/read errors
         }
       }
     } catch {
@@ -452,10 +503,13 @@ interface StagedLocresSummary {
   primaryLocresValid: boolean;
   detectedCultures: string[];
   hasLocmeta: boolean;
-  roundTripValidated: boolean;
+  roundTripValidated?: boolean;
   roundTripError?: string;
   locresVersion: 0 | 1 | 2 | 3;
   normalizedFTextCount: number;
+  synthesizedFromFText?: boolean;
+  synthesizedLocresEntryIds?: string[];
+  expectedLocresEntries?: LocresEntry[];
   warnings: string[];
 }
 
@@ -519,6 +573,44 @@ export function detectPreferredLocresVersion(params: {
   return 3; // UE4.26+ / UE5: Optimized_CityHash64_UTF16 v3
 }
 
+export function evaluateDataTableValidation(params: {
+  translatedUassetCount: number;
+  stagedLocEntriesWritten: number;
+  primaryLocresValid: boolean;
+  updatedCount: number;
+  failedFilesCount: number;
+  expectedFilesCount: number;
+  pakReopened: boolean;
+  dataTableInPakCount: number;
+  missingUassetInPakCount: number;
+}): { passed: boolean; partialWarning?: string } {
+  if (params.translatedUassetCount === 0) return { passed: true };
+  if (
+    params.stagedLocEntriesWritten > 0 &&
+    params.primaryLocresValid &&
+    params.updatedCount === 0 &&
+    params.failedFilesCount === 0
+  ) {
+    return { passed: true };
+  }
+  if (params.updatedCount <= 0) return { passed: false };
+  if (params.pakReopened && (params.dataTableInPakCount === 0 || params.missingUassetInPakCount > 0)) {
+    return { passed: false };
+  }
+  if (params.failedFilesCount === 0) return { passed: true };
+
+  const expected = Math.max(params.expectedFilesCount, params.failedFilesCount);
+  const succeeded = Math.max(0, expected - params.failedFilesCount);
+  const ratio = expected > 0 ? succeeded / expected : 0;
+  if (succeeded > 0 && ratio >= 0.8) {
+    return {
+      passed: true,
+      partialWarning: `Partial DataTable/UAsset rebuild allowed: ${succeeded}/${expected} file(s) succeeded (${params.updatedCount}/${params.translatedUassetCount} translated entries). ${params.failedFilesCount} skipped asset(s) were excluded cleanly so no corrupt files were packed.`,
+    };
+  }
+  return { passed: false };
+}
+
 function collectBuildValidationFailureReasons(params: {
   stagedLoc: StagedLocresSummary;
   dataTableValidationPassed: boolean;
@@ -536,12 +628,18 @@ function collectBuildValidationFailureReasons(params: {
         : `Primary .locres invalid (bytes=${params.stagedLoc.totalBytesWritten}, entries=${params.stagedLoc.totalEntriesWritten}).`,
     );
   }
-  if (!params.stagedLoc.roundTripValidated) {
-    reasons.push(`Round-trip .locres check failed: ${params.stagedLoc.roundTripError || 'key/value mismatch'}.`);
+  const locresRequired =
+    params.stagedLoc.totalBytesWritten > 0 ||
+    params.stagedLoc.totalEntriesWritten > 0 ||
+    !params.stagedLoc.primaryLocresValid;
+  if (locresRequired && params.stagedLoc.roundTripValidated !== true) {
+    reasons.push(
+      `Round-trip .locres check failed: ${params.stagedLoc.roundTripError || 'key/value mismatch or unverified'}.`,
+    );
   }
   if (!params.dataTableValidationPassed) {
     reasons.push(
-      `DataTable/UAsset validation failed (translated=${params.translatedUassetCount}, updated=${params.stagedUassets.updatedCount}, failedFiles=${params.stagedUassets.failedFilesCount}, expectedFiles=${params.stagedUassets.expectedFilesCount}).`,
+      `DataTable/UAsset validation failed (translated=${params.translatedUassetCount}, updated=${params.stagedUassets.updatedCount}, expectedPackagePairs=${params.stagedUassets.expectedFilesCount}, failedPackagePairs=${params.stagedUassets.failedFilesCount}).`,
     );
   }
   if (params.pakSize <= 0) {
@@ -553,6 +651,11 @@ function collectBuildValidationFailureReasons(params: {
     }
     if (params.pakVerification.missingExpectedPaths.length > 0) {
       reasons.push(`PAK index missing expected files: ${params.pakVerification.missingExpectedPaths.slice(0, 5).join(', ')}.`);
+    }
+    if (params.pakVerification.semanticValidationErrors?.length) {
+      for (const semErr of params.pakVerification.semanticValidationErrors.slice(0, 5)) {
+        reasons.push(`PAK semantic validation failed: ${semErr}`);
+      }
     }
   }
   return reasons;
@@ -759,6 +862,121 @@ function detectLocmetaPresence(params: {
   return findOriginalLocmetaPath(params) !== null;
 }
 
+export function verifyExtractedPakLocalizationPayloads(params: {
+  extractedDir: string;
+  locresPaths: string[];
+  locmetaPaths?: string[];
+  expectedLocresEntries?: LocresEntry[];
+  requireGeorgian?: boolean;
+}): {
+  locresSemanticVerified?: boolean;
+  locresParsedEntriesCount: number;
+  locmetaSemanticVerified?: boolean;
+  semanticValidationErrors: string[];
+} {
+  const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
+  const semanticValidationErrors: string[] = [];
+  let locresParsedEntriesCount = 0;
+  let locresFilesChecked = 0;
+  let locresAllValid = true;
+  let locmetaFilesChecked = 0;
+  let locmetaAllValid = true;
+
+  const findExtractedFile = (relNorm: string): string | null => {
+    const cleaned = relNorm.replace(/\\/g, '/').replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '');
+    const direct = path.join(params.extractedDir, cleaned);
+    if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return direct;
+    const targetLower = cleaned.toLowerCase();
+    const baseLower = path.posix.basename(targetLower);
+    let found: string | null = null;
+    const walk = (dir: string, depth: number) => {
+      if (found || depth > 10) return;
+      try {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (found) return;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full, depth + 1);
+          else if (entry.isFile() && entry.name.toLowerCase() === baseLower) {
+            const relPosix = path.relative(params.extractedDir, full).replace(/\\/g, '/').toLowerCase();
+            if (relPosix === targetLower || relPosix.endsWith(`/${targetLower}`)) found = full;
+          }
+        }
+      } catch {
+        // ignore unreadable extracted subdir
+      }
+    };
+    walk(params.extractedDir, 0);
+    return found;
+  };
+
+  for (const relLocres of params.locresPaths) {
+    const fileOnDisk = findExtractedFile(relLocres);
+    if (!fileOnDisk) {
+      locresAllValid = false;
+      semanticValidationErrors.push(`Could not extract packed .locres from archive: ${relLocres}`);
+      continue;
+    }
+    locresFilesChecked += 1;
+    try {
+      const bytes = new Uint8Array(fs.readFileSync(fileOnDisk));
+      const parsed = parseLocres(bytes);
+      if (parsed.entries.length === 0) {
+        locresAllValid = false;
+        semanticValidationErrors.push(`Packed ${relLocres} parsed 0 localization entries.`);
+        continue;
+      }
+      locresParsedEntriesCount = Math.max(locresParsedEntriesCount, parsed.entries.length);
+
+      const isEngineFile = relLocres.toLowerCase().startsWith('engine/');
+      if (!isEngineFile && params.requireGeorgian && !parsed.entries.some((e) => georgianRe.test(e.value))) {
+        locresAllValid = false;
+        semanticValidationErrors.push(`Packed ${relLocres} contains 0 Georgian UTF-16LE entries.`);
+      }
+      if (!isEngineFile && params.expectedLocresEntries && params.expectedLocresEntries.length > 0) {
+        const rt = verifyLocresRoundTrip(bytes, params.expectedLocresEntries, parsed);
+        if (!rt.ok) {
+          locresAllValid = false;
+          semanticValidationErrors.push(`Packed ${relLocres} failed round-trip check: ${rt.error || 'mismatch'}`);
+        }
+      }
+    } catch (err) {
+      locresAllValid = false;
+      semanticValidationErrors.push(
+        `Packed ${relLocres} failed binary parse: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  for (const relMeta of params.locmetaPaths ?? []) {
+    const fileOnDisk = findExtractedFile(relMeta);
+    if (!fileOnDisk) {
+      locmetaAllValid = false;
+      semanticValidationErrors.push(`Could not extract packed .locmeta from archive: ${relMeta}`);
+      continue;
+    }
+    locmetaFilesChecked += 1;
+    try {
+      const meta = parseLocmeta(new Uint8Array(fs.readFileSync(fileOnDisk)));
+      if (!meta.nativeCulture || meta.compiledCultures.length === 0) {
+        locmetaAllValid = false;
+        semanticValidationErrors.push(`Packed ${relMeta} has invalid/empty culture metadata.`);
+      }
+    } catch (err) {
+      locmetaAllValid = false;
+      semanticValidationErrors.push(
+        `Packed ${relMeta} failed binary parse: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  return {
+    locresSemanticVerified: locresFilesChecked > 0 ? locresAllValid : params.locresPaths.length > 0 ? false : undefined,
+    locresParsedEntriesCount,
+    locmetaSemanticVerified: locmetaFilesChecked > 0 ? locmetaAllValid : (params.locmetaPaths?.length ?? 0) > 0 ? false : undefined,
+    semanticValidationErrors,
+  };
+}
+
 async function verifyPackedArchiveIndex(params: {
   pakPath: string;
   toolsDir: string;
@@ -766,6 +984,8 @@ async function verifyPackedArchiveIndex(params: {
   projectRoot: string;
   jobId: string;
   spawnEnv?: NodeJS.ProcessEnv;
+  expectedLocresEntries?: LocresEntry[];
+  requireGeorgianInLocres?: boolean;
 }): Promise<PakIndexVerificationReport> {
   const normalize = (p: string) => p.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
   try {
@@ -784,6 +1004,7 @@ async function verifyPackedArchiveIndex(params: {
         pakPath: params.pakPath,
         entryCount: 0,
         locresPaths: [],
+        locmetaPaths: [],
         fontPaths: [],
         duplicatePaths: [],
         unexpectedRoots: [],
@@ -795,6 +1016,7 @@ async function verifyPackedArchiveIndex(params: {
     const seen = new Set<string>();
     const duplicatePaths: string[] = [];
     const locresPaths: string[] = [];
+    const locmetaPaths: string[] = [];
     const fontPaths: string[] = [];
     const dataTablePaths: string[] = [];
     const rootSet = new Set<string>();
@@ -812,6 +1034,7 @@ async function verifyPackedArchiveIndex(params: {
       }
       allNormalized.add(lower);
       if (lower.endsWith('.locres')) locresPaths.push(norm);
+      if (lower.endsWith('.locmeta')) locmetaPaths.push(norm);
       if (
         /\.(ufont|ttf|otf)$/i.test(lower) ||
         (/\.(uasset|uexp)$/i.test(lower) && /(\/fonts?\/|\/5_ui\/|fontface|compositefont|typeface|roboto|noto|dejavu)/i.test(lower))
@@ -830,6 +1053,53 @@ async function verifyPackedArchiveIndex(params: {
       .map(normalize)
       .filter((expected) => !allNormalized.has(expected.toLowerCase()));
 
+    let locresSemanticVerified: boolean | undefined;
+    let locresParsedEntriesCount: number | undefined;
+    let locmetaSemanticVerified: boolean | undefined;
+    let semanticValidationErrors: string[] | undefined;
+
+    if (locresPaths.length > 0 || locmetaPaths.length > 0) {
+      const verifyTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qg-pak-sem-'));
+      try {
+        const selectedForSemantic = [...locresPaths, ...locmetaPaths];
+        const extractRes = await extractArchive({
+          archivePath: params.pakPath,
+          outputDir: verifyTmpDir,
+          toolsDir: params.toolsDir,
+          selectedPaths: selectedForSemantic,
+          jobId: `${params.jobId}_sem`,
+          spawnEnv: params.spawnEnv,
+        });
+        if (!extractRes.ok) {
+          locresSemanticVerified = locresPaths.length > 0 ? false : undefined;
+          locmetaSemanticVerified = locmetaPaths.length > 0 ? false : undefined;
+          semanticValidationErrors = [
+            extractRes.error || 'Failed to extract localization files from rebuilt .pak for semantic check.',
+          ];
+        } else {
+          const sem = verifyExtractedPakLocalizationPayloads({
+            extractedDir: verifyTmpDir,
+            locresPaths,
+            locmetaPaths,
+            expectedLocresEntries: params.expectedLocresEntries,
+            requireGeorgian: params.requireGeorgianInLocres,
+          });
+          locresSemanticVerified = sem.locresSemanticVerified;
+          locresParsedEntriesCount = sem.locresParsedEntriesCount;
+          locmetaSemanticVerified = sem.locmetaSemanticVerified;
+          if (sem.semanticValidationErrors.length > 0) {
+            semanticValidationErrors = sem.semanticValidationErrors;
+          }
+        }
+      } finally {
+        try {
+          fs.rmSync(verifyTmpDir, { recursive: true, force: true });
+        } catch {
+          // ignore temp cleanup failure
+        }
+      }
+    }
+
     return {
       reopened: true,
       pakPath: params.pakPath,
@@ -837,12 +1107,17 @@ async function verifyPackedArchiveIndex(params: {
       pakVersion: listed.info.pakVersion ? `V${listed.info.pakVersion}` : undefined,
       entryCount: listed.entries.length,
       locresPaths,
+      locmetaPaths,
       fontPaths,
       dataTablePaths,
       allPaths: allPathsList,
       duplicatePaths,
       unexpectedRoots,
       missingExpectedPaths,
+      locresSemanticVerified,
+      locresParsedEntriesCount,
+      locmetaSemanticVerified,
+      semanticValidationErrors,
     };
   } catch (err) {
     return {
@@ -850,6 +1125,7 @@ async function verifyPackedArchiveIndex(params: {
       pakPath: params.pakPath,
       entryCount: 0,
       locresPaths: [],
+      locmetaPaths: [],
       fontPaths: [],
       dataTablePaths: [],
       duplicatePaths: [],
@@ -1101,30 +1377,117 @@ export async function stageNonLocresUassetTargetsToDir(params: {
   projectId?: string;
   aesKey?: string;
   spawnEnv?: NodeJS.ProcessEnv;
+  synthesizedLocresEntryIds?: Set<string>;
 }): Promise<{
   stagedRelativePaths: string[];
   warnings: string[];
   updatedCount: number;
   expectedFilesCount: number;
   failedFilesCount: number;
+  reconciliation: UassetReconciliationSummary;
 }> {
   const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
-  const translated = params.uassetEntries.filter(
-    (e) =>
+  const reconciliationItems: UassetEntryReconciliationItem[] = [];
+  const translated: TranslationEntry[] = [];
+  const synthIds = params.synthesizedLocresEntryIds;
+
+  for (const e of params.uassetEntries) {
+    const isTranslated =
       !isInvisibleOnlyText(e.translatedText) &&
-      (georgianRe.test(e.translatedText) || e.translatedText !== e.sourceText),
-  );
+      (georgianRe.test(e.translatedText) || e.translatedText !== e.sourceText);
+    if (isTranslated) {
+      translated.push(e);
+    } else {
+      reconciliationItems.push({
+        entryId: e.id,
+        filePath: (e.filePath || '').replace(/\\/g, '/'),
+        sourceKey: e.sourceKey,
+        status: 'unchanged_source_only',
+      });
+    }
+  }
+
+  const buildReconciliationSummary = (
+    expectedPackagePairs: number,
+    failedPackagePairs: number,
+    stagedPackageFiles: number,
+  ): UassetReconciliationSummary => {
+    let locresCompiledCount = 0;
+    let uassetUpdatedCount = 0;
+    let unchangedSourceOnlyCount = 0;
+    let missingOriginalFileCount = 0;
+    let helperUnmatchedKeyCount = 0;
+    let saveErrorCount = 0;
+    for (const item of reconciliationItems) {
+      switch (item.status) {
+        case 'locres_compiled':
+          locresCompiledCount += 1;
+          break;
+        case 'uasset_updated':
+          uassetUpdatedCount += 1;
+          break;
+        case 'unchanged_source_only':
+          unchangedSourceOnlyCount += 1;
+          break;
+        case 'missing_original_file':
+          missingOriginalFileCount += 1;
+          break;
+        case 'helper_unmatched_key':
+          helperUnmatchedKeyCount += 1;
+          break;
+        case 'save_error':
+          saveErrorCount += 1;
+          break;
+      }
+    }
+    return {
+      totalUassetEntries: params.uassetEntries.length,
+      locresCompiledCount,
+      uassetUpdatedCount,
+      unchangedSourceOnlyCount,
+      missingOriginalFileCount,
+      helperUnmatchedKeyCount,
+      saveErrorCount,
+      expectedPackagePairs,
+      succeededPackagePairs: Math.max(0, expectedPackagePairs - failedPackagePairs),
+      failedPackagePairs,
+      stagedPackageFiles,
+      reconciledTotal: reconciliationItems.length,
+      entries: reconciliationItems,
+    };
+  };
+
   if (translated.length === 0) {
-    return { stagedRelativePaths: [], warnings: [], updatedCount: 0, expectedFilesCount: 0, failedFilesCount: 0 };
+    return {
+      stagedRelativePaths: [],
+      warnings: [],
+      updatedCount: 0,
+      expectedFilesCount: 0,
+      failedFilesCount: 0,
+      reconciliation: buildReconciliationSummary(0, 0, 0),
+    };
   }
 
   const byFile = new Map<string, TranslationEntry[]>();
+  const noFilePathEntries: TranslationEntry[] = [];
   for (const e of translated) {
     const key = (e.filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!key) continue;
+    if (!key) {
+      noFilePathEntries.push(e);
+      continue;
+    }
     const list = byFile.get(key) ?? [];
     list.push(e);
     byFile.set(key, list);
+  }
+  for (const e of noFilePathEntries) {
+    reconciliationItems.push({
+      entryId: e.id,
+      filePath: '',
+      sourceKey: e.sourceKey,
+      status: 'missing_original_file',
+      reason: 'Entry has no filePath.',
+    });
   }
 
   const stagedRelativePaths: string[] = [];
@@ -1139,6 +1502,15 @@ export async function stageNonLocresUassetTargetsToDir(params: {
       const isUasset = lowerRel.endsWith('.uasset');
       if (!isUasset) {
         failedFilesCount += 1;
+        for (const e of list) {
+          reconciliationItems.push({
+            entryId: e.id,
+            filePath: relFile,
+            sourceKey: e.sourceKey,
+            status: 'missing_original_file',
+            reason: 'No source .uasset path is associated.',
+          });
+        }
         warnings.push(
           `Skipped ${list.length} translated DataTable/StringTable entry/entries from "${relFile}" because no source .uasset path is associated.`,
         );
@@ -1158,6 +1530,15 @@ export async function stageNonLocresUassetTargetsToDir(params: {
       });
       if (!origPath) {
         failedFilesCount += 1;
+        for (const e of list) {
+          reconciliationItems.push({
+            entryId: e.id,
+            filePath: relFile,
+            sourceKey: e.sourceKey,
+            status: 'missing_original_file',
+            reason: 'Original .uasset/.uexp was not extracted to disk or archives.',
+          });
+        }
         warnings.push(
           `Could not patch ${list.length} translated entry/entries into "${relFile}" because the original .uasset/.uexp was not extracted to disk or archives.`,
         );
@@ -1180,10 +1561,13 @@ export async function stageNonLocresUassetTargetsToDir(params: {
       fs.mkdirSync(path.dirname(outUasset), { recursive: true });
 
       const payload = list.map((e) => ({
+        id: e.id,
         namespace: e.namespace ?? '',
         key: e.sourceKey,
         sourceText: e.sourceText,
         translatedText: e.translatedText,
+        sourceKind: e.sourceKind,
+        historyType: e.historyType,
       }));
       fs.writeFileSync(tempJson, JSON.stringify(payload, null, 2), 'utf-8');
 
@@ -1197,6 +1581,16 @@ export async function stageNonLocresUassetTargetsToDir(params: {
         });
         if (!res.ok) {
           failedFilesCount += 1;
+          const failReason = res.error || 'QartuUeHelper import-strings failed.';
+          for (const e of list) {
+            reconciliationItems.push({
+              entryId: e.id,
+              filePath: relFile,
+              sourceKey: e.sourceKey,
+              status: 'save_error',
+              reason: failReason,
+            });
+          }
           getAppLogger()?.warn('build:uasset:import', `QartuUeHelper import-strings failed for ${relFile}`, {
             projectId: params.projectId,
             meta: {
@@ -1208,17 +1602,25 @@ export async function stageNonLocresUassetTargetsToDir(params: {
             },
           });
           warnings.push(
-            `Could not rebuild "${relFile}" (${list.length} translated entry/entries): ${res.error || 'QartuUeHelper import-strings failed.'}`,
+            `Could not rebuild "${relFile}" (${list.length} translated entry/entries): ${failReason}`,
           );
           continue;
         }
 
         let fileUpdated = 0;
         let helperUnicodeOk = true;
+        let matchedEntryIdSet: Set<string> | null = null;
         try {
-          const parsed = JSON.parse(res.stdout) as { updatedCount?: number; unicodePayloadVerified?: boolean };
+          const parsed = JSON.parse(res.stdout) as {
+            updatedCount?: number;
+            unicodePayloadVerified?: boolean;
+            matchedEntryIds?: string[];
+          };
           fileUpdated = typeof parsed.updatedCount === 'number' ? parsed.updatedCount : 0;
           if (parsed.unicodePayloadVerified === false) helperUnicodeOk = false;
+          if (Array.isArray(parsed.matchedEntryIds)) {
+            matchedEntryIdSet = new Set(parsed.matchedEntryIds.map(String));
+          }
         } catch {
           fileUpdated = 0;
         }
@@ -1227,20 +1629,48 @@ export async function stageNonLocresUassetTargetsToDir(params: {
         const outUexp = outUasset.replace(/\.uasset$/i, '.uexp');
         const hasOutUexp = fs.existsSync(outUexp);
 
-        // Verify Georgian UTF-16LE / UTF-8 text actually exists in rebuilt .uexp / .uasset bytes
+        // Verify Georgian UTF-16LE / UTF-8 text exists in rebuilt .uexp or .uasset bytes.
+        // Probes matched entries (if reported) or full list with CRLF/line fallbacks.
         let binaryUnicodeOk = true;
-        const georgianSamples = list
-          .map((e) => e.translatedText.trim())
-          .filter((t) => georgianRe.test(t))
-          .slice(0, 5);
-        if (georgianSamples.length > 0 && (hasOutUexp || fs.existsSync(outUasset))) {
-          const payloadBuf = fs.readFileSync(hasOutUexp ? outUexp : outUasset);
-          binaryUnicodeOk = georgianSamples.some(
-            (s) => payloadBuf.includes(Buffer.from(s, 'utf16le')) || payloadBuf.includes(Buffer.from(s, 'utf8')),
-          );
+        const georgianProbes: string[] = [];
+        const probeSeen = new Set<string>();
+        const pushProbe = (raw: string) => {
+          const clean = raw.trim();
+          if (!clean || !georgianRe.test(clean) || probeSeen.has(clean)) return;
+          probeSeen.add(clean);
+          georgianProbes.push(clean);
+        };
+        const probePool =
+          matchedEntryIdSet && matchedEntryIdSet.size > 0
+            ? list.filter((e) => matchedEntryIdSet!.has(e.id))
+            : list;
+        for (const e of probePool) {
+          if (georgianProbes.length >= 60) break;
+          const t = e.translatedText.trim();
+          if (!georgianRe.test(t)) continue;
+          pushProbe(t);
+          if (t.includes('\n')) {
+            pushProbe(t.replace(/\r?\n/g, '\r\n'));
+            for (const line of t.split(/\r?\n/)) {
+              if (line.trim().length >= 3) pushProbe(line);
+            }
+          }
+          const runMatch = t.match(/[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]{3,}/);
+          if (runMatch) pushProbe(runMatch[0]);
+        }
+        const outUassetExists = fs.existsSync(outUasset);
+        const payloadBufs: Buffer[] = [];
+        if (hasOutUexp) payloadBufs.push(fs.readFileSync(outUexp));
+        if (outUassetExists) payloadBufs.push(fs.readFileSync(outUasset));
+        if (georgianProbes.length > 0 && payloadBufs.length > 0) {
+          binaryUnicodeOk = georgianProbes.some((s) => {
+            const u16 = Buffer.from(s, 'utf16le');
+            const u8 = Buffer.from(s, 'utf8');
+            return payloadBufs.some((buf) => buf.includes(u16) || buf.includes(u8));
+          });
         }
 
-        if (fileUpdated === 0 || !fs.existsSync(outUasset) || (origHasUexp && !hasOutUexp) || !helperUnicodeOk || !binaryUnicodeOk) {
+        if (fileUpdated === 0 || !outUassetExists || (origHasUexp && !hasOutUexp) || !helperUnicodeOk || !binaryUnicodeOk) {
           failedFilesCount += 1;
           const reason =
             origHasUexp && !hasOutUexp
@@ -1248,16 +1678,72 @@ export async function stageNonLocresUassetTargetsToDir(params: {
               : !binaryUnicodeOk || !helperUnicodeOk
                 ? 'Georgian UTF-16LE payload verification failed inside rebuilt .uasset/.uexp'
                 : `updated 0/${list.length} entry/entries`;
+          for (const e of list) {
+            reconciliationItems.push({
+              entryId: e.id,
+              filePath: relFile,
+              sourceKey: e.sourceKey,
+              status: 'save_error',
+              reason,
+            });
+          }
+          getAppLogger()?.warn('build:uasset:verify', `Rebuilt asset failed verification: ${relFile} (${reason})`, {
+            projectId: params.projectId,
+            meta: {
+              relFile,
+              fileUpdated,
+              expectedCount: list.length,
+              helperUnicodeOk,
+              binaryUnicodeOk,
+              origHasUexp,
+              hasOutUexp,
+              outUassetBytes: payloadBufs[hasOutUexp ? 1 : 0]?.byteLength ?? 0,
+              outUexpBytes: hasOutUexp ? payloadBufs[0]?.byteLength ?? 0 : 0,
+              probeCount: georgianProbes.length,
+            },
+          });
           warnings.push(
             `Failed DataTable/UAsset rebuild for "${relFile}" (${reason}) — verify FText keys and source asset format.`,
           );
           try {
-            if (fs.existsSync(outUasset)) fs.unlinkSync(outUasset);
+            if (outUassetExists) fs.unlinkSync(outUasset);
             if (hasOutUexp) fs.unlinkSync(outUexp);
           } catch {
             // ignore cleanup failure
           }
           continue;
+        }
+
+        let remainingFallbackUpdates = fileUpdated;
+        for (const e of list) {
+          const matchedDirectly = matchedEntryIdSet
+            ? matchedEntryIdSet.has(e.id)
+            : remainingFallbackUpdates > 0;
+          if (matchedDirectly) {
+            if (!matchedEntryIdSet) remainingFallbackUpdates -= 1;
+            reconciliationItems.push({
+              entryId: e.id,
+              filePath: relFile,
+              sourceKey: e.sourceKey,
+              status: 'uasset_updated',
+            });
+          } else if (synthIds?.has(e.id)) {
+            reconciliationItems.push({
+              entryId: e.id,
+              filePath: relFile,
+              sourceKey: e.sourceKey,
+              status: 'locres_compiled',
+              reason: 'Compiled into synthesized Game.locres.',
+            });
+          } else {
+            reconciliationItems.push({
+              entryId: e.id,
+              filePath: relFile,
+              sourceKey: e.sourceKey,
+              status: 'helper_unmatched_key',
+              reason: 'QartuUeHelper rebuilt package without matching this entry key/source.',
+            });
+          }
         }
 
         updatedCount += fileUpdated;
@@ -1294,7 +1780,14 @@ export async function stageNonLocresUassetTargetsToDir(params: {
     }
   }
 
-  return { stagedRelativePaths, warnings, updatedCount, expectedFilesCount: byFile.size, failedFilesCount };
+  return {
+    stagedRelativePaths,
+    warnings,
+    updatedCount,
+    expectedFilesCount: byFile.size,
+    failedFilesCount,
+    reconciliation: buildReconciliationSummary(byFile.size, failedFilesCount, stagedRelativePaths.length),
+  };
 }
 
 function stageSubtitleFilesToDir(params: {
@@ -1381,8 +1874,21 @@ export function stageLocalizationTargetsToDir(params: {
 }): StagedLocresSummary {
   const logger = getAppLogger();
   const diskRoot = detectUnrealProjectRootFromGameDir(params.gameDir);
-  const fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, params.fonts);
-  const { locresEntries, uassetEntries, subtitleFileEntries } = partitionEntriesByBuildTarget(params.entries);
+  let fallbackRoot = diskRoot || determineProjectRootPrefix(params.project, params.fonts);
+  if (!diskRoot && fallbackRoot === 'Game') {
+    const skipTop = new Set(['engine', 'content', 'localization', 'paks', 'game', 'plugins', 'binaries']);
+    for (const e of params.entries) {
+      const parts = (e.filePath || '').replace(/\\/g, '/').replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '').split('/');
+      if (parts.length > 2 && (parts[1].toLowerCase() === 'content' || parts[1].toLowerCase() === 'plugins')) {
+        if (!skipTop.has(parts[0].toLowerCase())) {
+          fallbackRoot = parts[0];
+          break;
+        }
+      }
+    }
+  }
+  const { locresEntries, uassetEntries, subtitleFileEntries, synthesizedFTextEntries } =
+    partitionEntriesByBuildTarget(params.entries);
   const fallbackCulture = resolveActiveSourceCulture(locresEntries.length > 0 ? locresEntries : params.entries, params.targetLang, 'en');
   const targets = detectLocalizationTargetsFromEntries(locresEntries, fallbackRoot, fallbackCulture);
   const preferredLocresVersion = detectPreferredLocresVersion({
@@ -1392,26 +1898,55 @@ export function stageLocalizationTargetsToDir(params: {
     basePakVersion: params.basePakVersion,
   });
 
-  const nonEngineTarget = targets.find((t) => !t.isEngineResource);
-  const resolvedProjectRoot =
+  let nonEngineTarget = targets.find((t) => !t.isEngineResource);
+  let resolvedProjectRoot =
     diskRoot || (nonEngineTarget && nonEngineTarget.projectRoot !== 'Engine' ? nonEngineTarget.projectRoot : fallbackRoot);
-  const primaryTargetName = nonEngineTarget?.targetName || targets[0]?.targetName || 'Game';
+  let primaryTargetName = nonEngineTarget?.targetName || targets[0]?.targetName || 'Game';
 
   const stagedRelativePaths: string[] = [];
   const warnings: string[] = [];
   let totalBytesWritten = 0;
   let totalEntriesWritten = 0;
   let primaryLocresValid = true;
-  let roundTripValidated = true;
+  let roundTripValidated: boolean | undefined = undefined;
+  let allRoundTripsOk = true;
   let roundTripError: string | undefined;
   let wroteAny = false;
   let normalizedFTextCount = 0;
+  let synthesizedFromFText = false;
+  let synthesizedLocresEntryIds: string[] = [];
+  let lastExpectedLocresEntries: LocresEntry[] | undefined;
   let lastLocresVersion: 0 | 1 | 2 | 3 = preferredLocresVersion;
 
   const georgianRe = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/;
   const userCultures = parseCultureList(params.overrideCulture, fallbackCulture || 'en');
   const entryCultures = detectAllSourceCultures(locresEntries.length > 0 ? locresEntries : params.entries, params.targetLang, 'en');
   const discoveredCulturesSet = new Set<string>(entryCultures);
+
+  if (!nonEngineTarget && synthesizedFTextEntries.length > 0) {
+    const translatedSynth = synthesizedFTextEntries.filter(
+      (e) =>
+        !isInvisibleOnlyText(e.translatedText) &&
+        (georgianRe.test(e.translatedText) || e.translatedText !== e.sourceText),
+    );
+    if (translatedSynth.length > 0) {
+      targets.push({
+        projectRoot: resolvedProjectRoot,
+        targetName: 'Game',
+        sourceCulture: fallbackCulture || 'en',
+        fileName: 'Game.locres',
+        isEngineResource: false,
+        entries: synthesizedFTextEntries,
+      });
+      nonEngineTarget = targets[targets.length - 1];
+      primaryTargetName = 'Game';
+      synthesizedFromFText = true;
+      synthesizedLocresEntryIds = translatedSynth.map((e) => e.id);
+      warnings.push(
+        `Synthesized Game.locres + Game.locmeta from ${synthesizedFTextEntries.length} cooked Blueprint FText entry/entries (normalized namespaces & UE CRC-32 hashes).`,
+      );
+    }
+  }
 
   const primarySiblingCultures = discoverSiblingLocalizationCultures({
     dataDir: params.dataDir,
@@ -1491,7 +2026,7 @@ export function stageLocalizationTargetsToDir(params: {
     }
 
     const effectiveRoot = target.isEngineResource ? 'Engine' : resolvedProjectRoot;
-    const mappedEntries = target.entries.map((e) => {
+    const rawMappedEntries = target.entries.map((e) => {
       const resolvedId = resolveFTextLocresIdentity({
         namespace: e.namespace,
         key: e.sourceKey,
@@ -1499,14 +2034,33 @@ export function stageLocalizationTargetsToDir(params: {
         sourceKind: e.sourceKind,
       });
       if (resolvedId.normalized) normalizedFTextCount += 1;
+      const val = isInvisibleOnlyText(e.translatedText) ? e.sourceText : e.translatedText;
       return {
         namespace: resolvedId.namespace,
         key: resolvedId.key,
-        sourceStringHash: e.sourceHash ?? 0,
+        sourceStringHash: e.sourceHash && e.sourceHash !== 0 ? e.sourceHash : ueStrCrc32(e.sourceText),
         sourceText: e.sourceText,
-        value: isInvisibleOnlyText(e.translatedText) ? e.sourceText : e.translatedText,
+        value: val,
       };
     });
+
+    // Deduplicate identical (namespace, key) pairs while preferring Georgian / translated values
+    // so verifyLocresRoundTrip expectations match serialized entries 1:1.
+    const dedupMap = new Map<string, (typeof rawMappedEntries)[number]>();
+    for (const item of rawMappedEntries) {
+      const id = `${item.namespace}::${item.key}`;
+      const prev = dedupMap.get(id);
+      if (!prev) {
+        dedupMap.set(id, item);
+      } else {
+        const prevKa = georgianRe.test(prev.value);
+        const currKa = georgianRe.test(item.value);
+        if (currKa && !prevKa) {
+          dedupMap.set(id, item);
+        }
+      }
+    }
+    const mappedEntries = Array.from(dedupMap.values());
 
     const siblingCultures = discoverSiblingLocalizationCultures({
       dataDir: params.dataDir,
@@ -1621,7 +2175,11 @@ export function stageLocalizationTargetsToDir(params: {
       appendAll(warnings, validation.warnings);
 
       const rt = verifyLocresRoundTrip(new Uint8Array(locresBin), expectedForRoundTrip, preParsedLocres);
+      if (!target.isEngineResource) {
+        lastExpectedLocresEntries = expectedForRoundTrip;
+      }
       if (!rt.ok) {
+        allRoundTripsOk = false;
         roundTripValidated = false;
         roundTripError = `${cult}/${target.fileName}: ${rt.error || 'round-trip mismatch'}`;
         primaryLocresValid = false;
@@ -1700,6 +2258,7 @@ export function stageLocalizationTargetsToDir(params: {
               ? writeLocmetaV2({ ...metaParams, isUGC: parsedMeta.isUGC })
               : writeLocmetaV1(metaParams),
           );
+          parseLocmeta(new Uint8Array(updatedMetaBin));
           const relMetaPosix = path.posix.join(
             effectiveRoot,
             'Content',
@@ -1720,12 +2279,16 @@ export function stageLocalizationTargetsToDir(params: {
       } else {
         try {
           const nativeCulture = target.sourceCulture || 'en';
+          const compiledCultures = Array.from(
+            new Set([...culturesToWrite, (params.targetLang || 'ka').trim()].filter(Boolean)),
+          );
           const metaParams = {
             nativeCulture,
             nativeLocRes: `${nativeCulture}/${target.fileName}`,
-            compiledCultures: culturesToWrite.length > 0 ? culturesToWrite : [nativeCulture],
+            compiledCultures: compiledCultures.length > 0 ? compiledCultures : [nativeCulture],
           };
           const newMetaBin = Buffer.from(writeLocmetaV1(metaParams));
+          parseLocmeta(new Uint8Array(newMetaBin));
           const relMetaPosix = path.posix.join(
             effectiveRoot,
             'Content',
@@ -1746,20 +2309,38 @@ export function stageLocalizationTargetsToDir(params: {
       }
     }
 
-    totalEntriesWritten += target.entries.length;
+    totalEntriesWritten += mappedEntries.length;
   }
 
-  // Fallback safeguard if no .locres target was emitted and no subtitle files were staged
-  if (!wroteAny && stagedRelativePaths.length === 0) {
-    const emptyBin = Buffer.from(writeLocresOptimizedV3([]));
-    const cult = params.strategy === 'new_culture' ? params.targetLang || 'ka' : userCultures[0] || 'en';
-    const relPosix = path.posix.join(resolvedProjectRoot, 'Content', 'Localization', 'Game', cult, 'Game.locres');
-    const absOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relPosix));
-    fs.mkdirSync(path.dirname(absOut), { recursive: true });
-    fs.writeFileSync(absOut, emptyBin);
-    stagedRelativePaths.push(relPosix);
-    totalBytesWritten = emptyBin.byteLength;
-    primaryLocresValid = false;
+  const hasTranslatedUassets = uassetEntries.some(
+    (e) =>
+      !isInvisibleOnlyText(e.translatedText) &&
+      (georgianRe.test(e.translatedText) || e.translatedText !== e.sourceText),
+  );
+  if (wroteAny) {
+    roundTripValidated = allRoundTripsOk;
+  } else if (stagedRelativePaths.length === 0) {
+    if (hasTranslatedUassets) {
+      // Blueprint/DataTable-only localization without cooked FText Base keys: do NOT pack a fake 0-entry 37-byte Game.locres
+      // and do NOT claim .locres round-trip validation passed when 0 .locres files were written.
+      primaryLocresValid = true;
+      roundTripValidated = undefined;
+      warnings.push(
+        `No .locres targets found; using ${uassetEntries.length} Blueprint/DataTable/UAsset localization entry/entries as the primary patch payload.`,
+      );
+    } else {
+      const emptyBin = Buffer.from(writeLocresOptimizedV3([]));
+      const cult = params.strategy === 'new_culture' ? params.targetLang || 'ka' : userCultures[0] || 'en';
+      const relPosix = path.posix.join(resolvedProjectRoot, 'Content', 'Localization', 'Game', cult, 'Game.locres');
+      const absOut = assertPathInside(params.stageRoot, path.join(params.stageRoot, relPosix));
+      fs.mkdirSync(path.dirname(absOut), { recursive: true });
+      fs.writeFileSync(absOut, emptyBin);
+      stagedRelativePaths.push(relPosix);
+      totalBytesWritten = emptyBin.byteLength;
+      primaryLocresValid = false;
+      roundTripValidated = false;
+      roundTripError = 'No translated localization entries were available to compile into Game.locres.';
+    }
   }
 
   logger?.info('build:locres:staged', `Staged ${stagedRelativePaths.length} localization file(s) (v${lastLocresVersion}, ${totalEntriesWritten} entries, ${totalBytesWritten} bytes)`, {
@@ -1779,6 +2360,7 @@ export function stageLocalizationTargetsToDir(params: {
       hasLocmeta,
       primaryLocresValid,
       roundTripValidated,
+      synthesizedFromFText,
       stagedRelativePaths,
       detectedCultures: Array.from(discoveredCulturesSet),
     },
@@ -1797,6 +2379,9 @@ export function stageLocalizationTargetsToDir(params: {
     roundTripError,
     locresVersion: lastLocresVersion,
     normalizedFTextCount,
+    synthesizedFromFText,
+    synthesizedLocresEntryIds,
+    expectedLocresEntries: lastExpectedLocresEntries,
     warnings: Array.from(new Set(warnings)),
   };
 }
@@ -1990,6 +2575,7 @@ export async function createTestBuildToDisk(params: {
   db?: QartuDatabase;
   project?: GameProject | null;
 }): Promise<BuildHistoryEntry> {
+  const tBuildStart = performance.now();
   const effectiveGameDir = resolveEffectiveUnrealGameRoot(params.gameDir, params.targetModsDir ?? params.config.targetModsDir);
   const testBuildNumber = params.existingBuildsCount + 1;
   const buildId = `test_bld_${testBuildNumber}_${Date.now()}`;
@@ -2006,7 +2592,9 @@ export async function createTestBuildToDisk(params: {
 
   if (params.config.format === 'pak') {
     const paddedNum = String(testBuildNumber).padStart(4, '0');
+    const tDualRoutingStart = performance.now();
     const planDualRouted = applyDualRoutingToBuildEntries(plan.compiledEntries);
+    const dualRoutingMs = Math.round(performance.now() - tDualRoutingStart);
     const effectiveCompiledEntries = planDualRouted.entries;
     if (planDualRouted.syncedToUassetCount > 0 || planDualRouted.syncedToLocresCount > 0) {
       warnings.push(
@@ -2057,6 +2645,7 @@ export async function createTestBuildToDisk(params: {
       appendAll(warnings, testBuildProfile.notes);
     }
 
+    const tLocresStart = performance.now();
     const stagedLoc = stageLocalizationTargetsToDir({
       stageRoot,
       entries: effectiveCompiledEntries,
@@ -2071,8 +2660,10 @@ export async function createTestBuildToDisk(params: {
       basePakVersion,
       traceId: testTraceId,
     });
+    const locresStageMs = Math.round(performance.now() - tLocresStart);
     appendAll(warnings, stagedLoc.warnings);
 
+    const tUassetStart = performance.now();
     const { uassetEntries: testUassetEntries } = partitionEntriesByBuildTarget(effectiveCompiledEntries);
     const stagedUassets = await stageNonLocresUassetTargetsToDir({
       stageRoot,
@@ -2085,7 +2676,9 @@ export async function createTestBuildToDisk(params: {
       projectId: params.projectId,
       aesKey: (params.project as { aesKey?: string } | null | undefined)?.aesKey,
       spawnEnv: params.spawnEnv,
+      synthesizedLocresEntryIds: new Set(stagedLoc.synthesizedLocresEntryIds ?? []),
     });
+    const uassetStageMs = Math.round(performance.now() - tUassetStart);
     appendAll(warnings, stagedUassets.warnings);
 
     const testProjectTexts = plan.compiledEntries
@@ -2094,7 +2687,9 @@ export async function createTestBuildToDisk(params: {
 
     let fontReplacements: FontBuildManifestEntry[] = [];
     let stagedFontFiles: string[] = [];
+    let fontsRebuildMs: number | undefined = undefined;
     if (fonts.length > 0 && params.db && params.dataDir) {
+      const tFontsStart = performance.now();
       const rebuilt = await rebuildAssignedFontsForBuild({
         dataDir: params.dataDir,
         toolsDir: params.toolsDir,
@@ -2108,6 +2703,7 @@ export async function createTestBuildToDisk(params: {
         projectTexts: testProjectTexts,
         syncEngineFontFaces: true,
       });
+      fontsRebuildMs = Math.round(performance.now() - tFontsStart);
       fontReplacements = rebuilt.replacements;
       stagedFontFiles = rebuilt.stagedRelativeFiles;
       appendAll(warnings, rebuilt.warnings);
@@ -2121,6 +2717,7 @@ export async function createTestBuildToDisk(params: {
     }
 
     const effectiveMountPoint = testBuildProfile.mountPoint || detectedMountPoint;
+    const tPackStart = performance.now();
     const packRes = await packArchive({
       inputDir: stageRoot,
       outputPakPath: pakOutPath,
@@ -2130,6 +2727,7 @@ export async function createTestBuildToDisk(params: {
       jobId: `test_pack_${buildId}`,
       spawnEnv: params.spawnEnv,
     });
+    const archivePackMs = Math.round(performance.now() - tPackStart);
 
     if (!packRes.ok) {
       throw new Error(
@@ -2141,7 +2739,9 @@ export async function createTestBuildToDisk(params: {
     const hasModifiedNonLocresAssets = stagedUassets.stagedRelativePaths.length > 0 || stagedFontFiles.length > 0;
     const gameUsesIoStore =
       testBuildProfile.hasIoStore || detectGameUsesIoStore(effectiveGameDir, params.targetModsDir ?? params.config.targetModsDir);
+    let ioStorePackMs: number | undefined = undefined;
     if (gameUsesIoStore && hasModifiedNonLocresAssets) {
+      const tIoStoreStart = performance.now();
       const utocOutPath = pakOutPath.replace(/\.pak$/i, '.utoc');
       const ioRes = await packIoStoreArchive({
         inputPath: stageRoot,
@@ -2152,6 +2752,7 @@ export async function createTestBuildToDisk(params: {
         jobId: `test_iostore_${buildId}`,
         spawnEnv: params.spawnEnv,
       });
+      ioStorePackMs = Math.round(performance.now() - tIoStoreStart);
       if (ioRes.ok) {
         getAppLogger()?.info('build:test:iostore', `Generated IoStore companion pair for test build ${paddedNum}`, {
           traceId: testTraceId,
@@ -2197,6 +2798,7 @@ export async function createTestBuildToDisk(params: {
       ...stagedUassets.stagedRelativePaths,
       ...stagedFontFiles,
     ];
+    const tVerifyStart = performance.now();
     const pakVerification = await verifyPackedArchiveIndex({
       pakPath: pakOutPath,
       toolsDir: params.toolsDir,
@@ -2204,6 +2806,8 @@ export async function createTestBuildToDisk(params: {
       projectRoot: stagedLoc.projectRoot,
       jobId: `verify_test_${buildId}`,
       spawnEnv: params.spawnEnv,
+      expectedLocresEntries: stagedLoc.expectedLocresEntries,
+      requireGeorgianInLocres: effectiveGeorgianEntriesCount > 0 && stagedLoc.totalEntriesWritten > 0,
     });
     const pakParity = buildPakParityReport({
       projectRoot: stagedLoc.projectRoot,
@@ -2213,6 +2817,7 @@ export async function createTestBuildToDisk(params: {
       expectedStagedPaths: expectedStagedFiles,
       projectTexts: testProjectTexts,
     });
+    const verificationMs = Math.round(performance.now() - tVerifyStart);
     pakVerification.duplicateBinaryGroups = detectDuplicateFontBinaries(fontReplacements);
     pakVerification.pakParity = pakParity;
     try {
@@ -2232,6 +2837,7 @@ export async function createTestBuildToDisk(params: {
       warnings.push(`PAK index is missing ${pakVerification.missingExpectedPaths.length} expected staged file(s).`);
     }
 
+    const tDiagStart = performance.now();
     const pakSize = companionFiles.reduce((sum, name) => {
       try {
         return sum + fs.statSync(path.join(outDir, name)).size;
@@ -2268,10 +2874,11 @@ export async function createTestBuildToDisk(params: {
       overrideCulture: overrideCult,
       extraIniHints,
     });
+    const freshTestUserFonts = inspectUserFontsForProjectTexts(userFonts, testProjectTexts);
     const fontDiagnosis = diagnoseFontRendering({
       fonts,
       replacements: fontReplacements,
-      userFonts,
+      userFonts: freshTestUserFonts,
       pakVerification,
       dryRun: false,
     });
@@ -2284,25 +2891,55 @@ export async function createTestBuildToDisk(params: {
     ).length;
     const missingUassetInPak = pakVerification.missingExpectedPaths.filter((p) => /\.(uasset|uexp)$/i.test(p));
     const dataTableInPakCount = pakVerification.dataTablePaths?.length ?? 0;
-    const dataTableValidationPassed =
-      translatedUassetCount === 0 ||
-      (stagedUassets.updatedCount > 0 &&
-        stagedUassets.failedFilesCount === 0 &&
-        (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0))) ||
-      (stagedLoc.totalEntriesWritten > 0 && stagedLoc.primaryLocresValid && stagedUassets.updatedCount === 0);
+    const dtEval = evaluateDataTableValidation({
+      translatedUassetCount,
+      stagedLocEntriesWritten: stagedLoc.totalEntriesWritten,
+      primaryLocresValid: stagedLoc.primaryLocresValid,
+      updatedCount: stagedUassets.updatedCount,
+      failedFilesCount: stagedUassets.failedFilesCount,
+      expectedFilesCount: stagedUassets.expectedFilesCount,
+      pakReopened: pakVerification.reopened,
+      dataTableInPakCount,
+      missingUassetInPakCount: missingUassetInPak.length,
+    });
+    const diagnosticsMs = Math.round(performance.now() - tDiagStart);
+    const totalMs = Math.round(performance.now() - tBuildStart);
+    const stageTimingsMs: BuildStageTimingsMs = {
+      dualRoutingMs,
+      locresStageMs,
+      uassetStageMs,
+      fontsRebuildMs,
+      archivePackMs,
+      ioStorePackMs,
+      verificationMs,
+      diagnosticsMs,
+      totalMs,
+    };
+    const dataTableValidationPassed = dtEval.passed;
+    if (dtEval.partialWarning) {
+      warnings.push(dtEval.partialWarning);
+    }
     if (!dataTableValidationPassed) {
       warnings.push(
-        `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable entry/entries exist, updated=${stagedUassets.updatedCount}, failedFiles=${stagedUassets.failedFilesCount}, packedDataTableFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
+        `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable/UAsset entry/entries exist, updated=${stagedUassets.updatedCount}, expectedPackagePairs=${stagedUassets.expectedFilesCount}, failedPackagePairs=${stagedUassets.failedFilesCount}, stagedPackageFiles=${stagedUassets.stagedRelativePaths.length}, packedPackageFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
       );
     }
 
+    const pakSemanticOk =
+      !pakVerification.reopened ||
+      ((pakVerification.semanticValidationErrors?.length ?? 0) === 0 &&
+        pakVerification.locresSemanticVerified !== false);
     const pakIndexOk =
       !pakVerification.reopened ||
       (pakVerification.duplicatePaths.length === 0 &&
-        pakVerification.missingExpectedPaths.length === 0);
+        pakVerification.missingExpectedPaths.length === 0 &&
+        pakSemanticOk);
+    const locresRequired =
+      stagedLoc.totalBytesWritten > 0 || stagedLoc.totalEntriesWritten > 0 || !stagedLoc.primaryLocresValid;
+    const roundTripOk = locresRequired ? stagedLoc.roundTripValidated === true : true;
     const validationPassed =
       stagedLoc.primaryLocresValid &&
-      stagedLoc.roundTripValidated &&
+      roundTripOk &&
       dataTableValidationPassed &&
       pakSize > 0 &&
       pakIndexOk;
@@ -2335,15 +2972,24 @@ export async function createTestBuildToDisk(params: {
           roundTripValidated: stagedLoc.roundTripValidated,
           roundTripError: stagedLoc.roundTripError,
           pakVerification,
+          stageTimingsMs,
         },
       });
     } else {
-      getAppLogger()?.info('build:test:complete', `Test build ${testBuildNumber} validated (${pakSize} bytes, locres v${stagedLoc.locresVersion})`, {
+      getAppLogger()?.info('build:test:complete', `Test build ${testBuildNumber} validated (${pakSize} bytes, locres v${stagedLoc.locresVersion}) in ${totalMs}ms`, {
         traceId: testTraceId,
         projectId: params.projectId,
         jobId: buildId,
+        meta: {
+          stageTimingsMs,
+        },
       });
     }
+
+    const uassetReconciliation: UassetReconciliationSummary = {
+      ...stagedUassets.reconciliation,
+      packedPackageFiles: dataTableInPakCount,
+    };
 
     const manifest = {
       buildId,
@@ -2359,6 +3005,7 @@ export async function createTestBuildToDisk(params: {
       locresVersion: stagedLoc.locresVersion,
       normalizedFTextCount: stagedLoc.normalizedFTextCount,
       buildStrategy: testBuildProfile,
+      stageTimingsMs,
       includedCount: plan.includedCount,
       excludedCount: plan.excludedCount,
       untranslatedPreservedCount: plan.untranslatedPreservedCount,
@@ -2370,6 +3017,11 @@ export async function createTestBuildToDisk(params: {
       dataTableVerification: {
         translatedUassetCount,
         updatedCount: stagedUassets.updatedCount,
+        expectedPackagePairs: uassetReconciliation.expectedPackagePairs,
+        succeededPackagePairs: uassetReconciliation.succeededPackagePairs,
+        failedPackagePairs: uassetReconciliation.failedPackagePairs,
+        stagedPackageFiles: uassetReconciliation.stagedPackageFiles,
+        packedPackageFiles: dataTableInPakCount,
         expectedFilesCount: stagedUassets.expectedFilesCount,
         failedFilesCount: stagedUassets.failedFilesCount,
         stagedFiles: stagedUassets.stagedRelativePaths,
@@ -2378,6 +3030,7 @@ export async function createTestBuildToDisk(params: {
         syncedToLocresCount: planDualRouted.syncedToLocresCount,
         passed: dataTableValidationPassed,
       },
+      uassetReconciliation,
       pakVerification,
       localizationDiagnosis,
       fontDiagnosis,
@@ -2414,6 +3067,7 @@ export async function createTestBuildToDisk(params: {
       isTestBuild: true,
       testBuildNumber,
       workflowStage: params.config.workflowStage ?? 'translate',
+      stageTimingsMs,
       includedCount: plan.includedCount,
       excludedCount: plan.excludedCount,
       untranslatedPreservedCount: plan.untranslatedPreservedCount,
@@ -2423,6 +3077,7 @@ export async function createTestBuildToDisk(params: {
       fontReplacements,
       localizationDiagnosis,
       fontDiagnosis,
+      uassetReconciliation,
     };
   }
 
@@ -2509,6 +3164,7 @@ export async function createTestBuildToDisk(params: {
     localizationDiagnosis,
     fontDiagnosis,
     validationPassed: validation.valid,
+    stageTimingsMs: { totalMs: Math.round(performance.now() - tBuildStart) },
     createdAt,
   };
   fs.writeFileSync(path.join(outDir, 'test-build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -2532,6 +3188,7 @@ export async function createTestBuildToDisk(params: {
     isTestBuild: true,
     testBuildNumber,
     workflowStage: params.config.workflowStage ?? 'translate',
+    stageTimingsMs: { totalMs: Math.round(performance.now() - tBuildStart) },
     includedCount: plan.includedCount,
     excludedCount: plan.excludedCount,
     untranslatedPreservedCount: plan.untranslatedPreservedCount,
@@ -2563,6 +3220,7 @@ export async function buildPakPatchToDisk(params: {
   cultureActivationStrategy?: CultureActivationStrategy;
   overrideCulture?: string;
 }): Promise<BuildHistoryEntry> {
+  const tBuildStart = performance.now();
   const effectiveGameDir = resolveEffectiveUnrealGameRoot(params.gameDir, params.targetModsDir);
   const buildId = `bld_${Date.now()}`;
   const outDir = path.join(params.buildsRoot, params.projectId, buildId);
@@ -2667,13 +3325,16 @@ export async function buildPakPatchToDisk(params: {
       outputFormat: 'pak',
       isTestBuild: false,
       validationPassed: true,
+      stageTimingsMs: { totalMs: Math.round(performance.now() - tBuildStart) },
       localizationDiagnosis,
       fontDiagnosis,
     };
   }
 
   const stageRoot = path.join(outDir, 'stage');
+  const tDualRoutingStart = performance.now();
   const buildDualRouted = applyDualRoutingToBuildEntries(params.entries);
+  const dualRoutingMs = Math.round(performance.now() - tDualRoutingStart);
   const effectiveBuildEntries = buildDualRouted.entries;
   const effectiveBuildGeorgianCount = effectiveBuildEntries.filter((e) =>
     /[\u10A0-\u10FF\u1C90-\u1CBF]/.test(e.translatedText),
@@ -2698,6 +3359,7 @@ export async function buildPakPatchToDisk(params: {
     },
   });
 
+  const tLocresStart = performance.now();
   const stagedLoc = stageLocalizationTargetsToDir({
     stageRoot,
     entries: effectiveBuildEntries,
@@ -2712,6 +3374,7 @@ export async function buildPakPatchToDisk(params: {
     basePakVersion,
     traceId: buildTraceId,
   });
+  const locresStageMs = Math.round(performance.now() - tLocresStart);
 
   const warnings: string[] = [...stagedLoc.warnings, ...buildProfile.blockers];
   if (buildProfile.hasSfpaksCache || buildProfile.requiresSignatureBypass || buildProfile.customLocalizationContainers.length > 0) {
@@ -2723,6 +3386,7 @@ export async function buildPakPatchToDisk(params: {
     );
   }
   const { uassetEntries: buildUassetEntries } = partitionEntriesByBuildTarget(effectiveBuildEntries);
+  const tUassetStart = performance.now();
   const stagedUassets = await stageNonLocresUassetTargetsToDir({
     stageRoot,
     outDir,
@@ -2734,7 +3398,9 @@ export async function buildPakPatchToDisk(params: {
     projectId: params.projectId,
     aesKey: (params.project as { aesKey?: string } | null | undefined)?.aesKey,
     spawnEnv: params.spawnEnv,
+    synthesizedLocresEntryIds: new Set(stagedLoc.synthesizedLocresEntryIds ?? []),
   });
+  const uassetStageMs = Math.round(performance.now() - tUassetStart);
   appendAll(warnings, stagedUassets.warnings);
   const buildProjectTexts = effectiveBuildEntries
     .map((e) => (e.translatedText || '').trim())
@@ -2742,7 +3408,9 @@ export async function buildPakPatchToDisk(params: {
 
   let fontReplacements: FontBuildManifestEntry[] = [];
   let stagedFontFiles: string[] = [];
+  let fontsRebuildMs: number | undefined = undefined;
   if (fonts.length > 0 && params.db && params.dataDir) {
+    const tFontsStart = performance.now();
     const rebuilt = await rebuildAssignedFontsForBuild({
       dataDir: params.dataDir,
       toolsDir: params.toolsDir,
@@ -2756,6 +3424,7 @@ export async function buildPakPatchToDisk(params: {
       projectTexts: buildProjectTexts,
       syncEngineFontFaces: true,
     });
+    fontsRebuildMs = Math.round(performance.now() - tFontsStart);
     fontReplacements = rebuilt.replacements;
     stagedFontFiles = rebuilt.stagedRelativeFiles;
     appendAll(warnings, rebuilt.warnings);
@@ -2772,6 +3441,7 @@ export async function buildPakPatchToDisk(params: {
     buildProfile.mountPoint !== '../../../'
       ? buildProfile.mountPoint
       : await detectBasePakMountPoint(effectiveGameDir, params.toolsDir, params.spawnEnv);
+  const tPackStart = performance.now();
   const packRes = await packArchive({
     inputDir: stageRoot,
     outputPakPath: pakOutPath,
@@ -2781,6 +3451,7 @@ export async function buildPakPatchToDisk(params: {
     jobId: `pack_${buildId}`,
     spawnEnv: params.spawnEnv,
   });
+  const archivePackMs = Math.round(performance.now() - tPackStart);
 
   if (!packRes.ok) {
     throw new Error(
@@ -2792,7 +3463,9 @@ export async function buildPakPatchToDisk(params: {
   const hasModifiedNonLocresAssets = stagedUassets.stagedRelativePaths.length > 0 || stagedFontFiles.length > 0;
   const gameUsesIoStore =
     buildProfile.hasIoStore || detectGameUsesIoStore(effectiveGameDir, params.targetModsDir);
+  let ioStorePackMs: number | undefined = undefined;
   if (gameUsesIoStore && hasModifiedNonLocresAssets) {
+    const tIoStoreStart = performance.now();
     const utocOutPath = pakOutPath.replace(/\.pak$/i, '.utoc');
     const ioRes = await packIoStoreArchive({
       inputPath: stageRoot,
@@ -2803,6 +3476,7 @@ export async function buildPakPatchToDisk(params: {
       jobId: `iostore_${buildId}`,
       spawnEnv: params.spawnEnv,
     });
+    ioStorePackMs = Math.round(performance.now() - tIoStoreStart);
     if (ioRes.ok) {
       getAppLogger()?.info('build:pak:iostore', `Generated IoStore companion pair for build ${buildId}`, {
         traceId: buildTraceId,
@@ -2848,6 +3522,7 @@ export async function buildPakPatchToDisk(params: {
     ...stagedUassets.stagedRelativePaths,
     ...stagedFontFiles,
   ];
+  const tVerifyStart = performance.now();
   const pakVerification = await verifyPackedArchiveIndex({
     pakPath: pakOutPath,
     toolsDir: params.toolsDir,
@@ -2855,6 +3530,8 @@ export async function buildPakPatchToDisk(params: {
     projectRoot: stagedLoc.projectRoot,
     jobId: `verify_build_${buildId}`,
     spawnEnv: params.spawnEnv,
+    expectedLocresEntries: stagedLoc.expectedLocresEntries,
+    requireGeorgianInLocres: effectiveBuildGeorgianCount > 0 && stagedLoc.totalEntriesWritten > 0,
   });
   const pakParity = buildPakParityReport({
     projectRoot: stagedLoc.projectRoot,
@@ -2864,6 +3541,7 @@ export async function buildPakPatchToDisk(params: {
     expectedStagedPaths: expectedStagedFiles,
     projectTexts: buildProjectTexts,
   });
+  const verificationMs = Math.round(performance.now() - tVerifyStart);
   pakVerification.duplicateBinaryGroups = detectDuplicateFontBinaries(fontReplacements);
   pakVerification.pakParity = pakParity;
   try {
@@ -2890,6 +3568,7 @@ export async function buildPakPatchToDisk(params: {
       return sum;
     }
   }, 0);
+  const tDiagStart = performance.now();
   const extraIniHints = inspectGameLocalizationIniHints({
     gameDir: effectiveGameDir,
     projectRoot: stagedLoc.projectRoot,
@@ -2919,10 +3598,11 @@ export async function buildPakPatchToDisk(params: {
     overrideCulture: overrideCult,
     extraIniHints,
   });
+  const freshBuildUserFonts = inspectUserFontsForProjectTexts(userFonts, buildProjectTexts);
   const fontDiagnosis = diagnoseFontRendering({
     fonts,
     replacements: fontReplacements,
-    userFonts,
+    userFonts: freshBuildUserFonts,
     pakVerification,
     dryRun: false,
   });
@@ -2935,25 +3615,55 @@ export async function buildPakPatchToDisk(params: {
   ).length;
   const missingUassetInPak = pakVerification.missingExpectedPaths.filter((p) => /\.(uasset|uexp)$/i.test(p));
   const dataTableInPakCount = pakVerification.dataTablePaths?.length ?? 0;
-  const dataTableValidationPassed =
-    translatedUassetCount === 0 ||
-    (stagedUassets.updatedCount > 0 &&
-      stagedUassets.failedFilesCount === 0 &&
-      (!pakVerification.reopened || (dataTableInPakCount > 0 && missingUassetInPak.length === 0))) ||
-    (stagedLoc.totalEntriesWritten > 0 && stagedLoc.primaryLocresValid && stagedUassets.updatedCount === 0);
+  const dtEval = evaluateDataTableValidation({
+    translatedUassetCount,
+    stagedLocEntriesWritten: stagedLoc.totalEntriesWritten,
+    primaryLocresValid: stagedLoc.primaryLocresValid,
+    updatedCount: stagedUassets.updatedCount,
+    failedFilesCount: stagedUassets.failedFilesCount,
+    expectedFilesCount: stagedUassets.expectedFilesCount,
+    pakReopened: pakVerification.reopened,
+    dataTableInPakCount,
+    missingUassetInPakCount: missingUassetInPak.length,
+  });
+  const diagnosticsMs = Math.round(performance.now() - tDiagStart);
+  const totalMs = Math.round(performance.now() - tBuildStart);
+  const stageTimingsMs: BuildStageTimingsMs = {
+    dualRoutingMs,
+    locresStageMs,
+    uassetStageMs,
+    fontsRebuildMs,
+    archivePackMs,
+    ioStorePackMs,
+    verificationMs,
+    diagnosticsMs,
+    totalMs,
+  };
+  const dataTableValidationPassed = dtEval.passed;
+  if (dtEval.partialWarning) {
+    warnings.push(dtEval.partialWarning);
+  }
   if (!dataTableValidationPassed) {
     warnings.push(
-      `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable entry/entries exist, updated=${stagedUassets.updatedCount}, failedFiles=${stagedUassets.failedFilesCount}, packedDataTableFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
+      `DataTable/UAsset validation failed: ${translatedUassetCount} translated DataTable/UAsset entry/entries exist, updated=${stagedUassets.updatedCount}, expectedPackagePairs=${stagedUassets.expectedFilesCount}, failedPackagePairs=${stagedUassets.failedFilesCount}, stagedPackageFiles=${stagedUassets.stagedRelativePaths.length}, packedPackageFiles=${dataTableInPakCount}. Subtitles or dialogue may remain untranslated/invisible in-game.`,
     );
   }
 
+  const pakSemanticOk =
+    !pakVerification.reopened ||
+    ((pakVerification.semanticValidationErrors?.length ?? 0) === 0 &&
+      pakVerification.locresSemanticVerified !== false);
   const pakIndexOk =
     !pakVerification.reopened ||
     (pakVerification.duplicatePaths.length === 0 &&
-      pakVerification.missingExpectedPaths.length === 0);
+      pakVerification.missingExpectedPaths.length === 0 &&
+      pakSemanticOk);
+  const locresRequired =
+    stagedLoc.totalBytesWritten > 0 || stagedLoc.totalEntriesWritten > 0 || !stagedLoc.primaryLocresValid;
+  const roundTripOk = locresRequired ? stagedLoc.roundTripValidated === true : true;
   const validationPassed =
     stagedLoc.primaryLocresValid &&
-    stagedLoc.roundTripValidated &&
+    roundTripOk &&
     dataTableValidationPassed &&
     pakSize > 0 &&
     pakIndexOk;
@@ -2987,10 +3697,11 @@ export async function buildPakPatchToDisk(params: {
         roundTripError: stagedLoc.roundTripError,
         stagedFiles: expectedStagedFiles,
         pakVerification,
+        stageTimingsMs,
       },
     });
   } else {
-    getAppLogger()?.info('build:pak:complete', `PAK build ${buildId} validated (${pakSize} bytes, locres v${stagedLoc.locresVersion}, ${stagedLoc.totalEntriesWritten} entries)`, {
+    getAppLogger()?.info('build:pak:complete', `PAK build ${buildId} validated (${pakSize} bytes, locres v${stagedLoc.locresVersion}, ${stagedLoc.totalEntriesWritten} entries) in ${totalMs}ms`, {
       traceId: buildTraceId,
       projectId: params.projectId,
       jobId: buildId,
@@ -3006,9 +3717,15 @@ export async function buildPakPatchToDisk(params: {
         locresVersion: stagedLoc.locresVersion,
         mountPoint: pakVerification.mountPoint || detectedMountPoint,
         hasLocmeta: stagedLoc.hasLocmeta,
+        stageTimingsMs,
       },
     });
   }
+
+  const uassetReconciliation: UassetReconciliationSummary = {
+    ...stagedUassets.reconciliation,
+    packedPackageFiles: dataTableInPakCount,
+  };
 
   const manifest = {
     buildId,
@@ -3021,6 +3738,7 @@ export async function buildPakPatchToDisk(params: {
     locresVersion: stagedLoc.locresVersion,
     normalizedFTextCount: stagedLoc.normalizedFTextCount,
     buildStrategy: buildProfile,
+    stageTimingsMs,
     stagedFiles: expectedStagedFiles,
     fontReplacements,
     pakParity,
@@ -3028,6 +3746,11 @@ export async function buildPakPatchToDisk(params: {
     dataTableVerification: {
       translatedUassetCount,
       updatedCount: stagedUassets.updatedCount,
+      expectedPackagePairs: uassetReconciliation.expectedPackagePairs,
+      succeededPackagePairs: uassetReconciliation.succeededPackagePairs,
+      failedPackagePairs: uassetReconciliation.failedPackagePairs,
+      stagedPackageFiles: uassetReconciliation.stagedPackageFiles,
+      packedPackageFiles: dataTableInPakCount,
       expectedFilesCount: stagedUassets.expectedFilesCount,
       failedFilesCount: stagedUassets.failedFilesCount,
       stagedFiles: stagedUassets.stagedRelativePaths,
@@ -3036,6 +3759,7 @@ export async function buildPakPatchToDisk(params: {
       syncedToLocresCount: buildDualRouted.syncedToLocresCount,
       passed: dataTableValidationPassed,
     },
+    uassetReconciliation,
     pakVerification,
     localizationDiagnosis,
     fontDiagnosis,
@@ -3070,11 +3794,13 @@ export async function buildPakPatchToDisk(params: {
     warnings,
     outputFormat: 'pak',
     isTestBuild: false,
+    stageTimingsMs,
     validationPassed,
     validationFailureReasons,
     fontReplacements,
     localizationDiagnosis,
     fontDiagnosis,
+    uassetReconciliation,
   };
 }
 

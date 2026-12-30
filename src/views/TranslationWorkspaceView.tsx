@@ -57,6 +57,11 @@ import type {
 import { MODE_LABELS, PROFILE_LABELS, STATUS_LABELS } from '../shared/i18n';
 import { buildLocalAIPrompt } from '../shared/georgianQuality';
 import {
+  computeAuthoritativeProjectStats,
+  isEntryStrictlyApproved,
+  isEntryUsablyTranslated,
+} from '../shared/projectStats';
+import {
   applyTmBeforeGeminiBatch,
   buildTmEngineIndex,
   normalizeTmRecord,
@@ -194,7 +199,7 @@ function buildFileTree(entries: TranslationEntry[]): FileTreeFolder[] {
     const fp = e.filePath?.trim() || 'Ungrouped';
     const cur = fileMap.get(fp) ?? { total: 0, translated: 0 };
     cur.total += 1;
-    if (e.status === 'translated' || e.status === 'verified') cur.translated += 1;
+    if (isEntryUsablyTranslated(e)) cur.translated += 1;
     fileMap.set(fp, cur);
   }
 
@@ -745,12 +750,15 @@ export function TranslationWorkspaceView({
     [activeEntry],
   );
 
-  const totalCount = entries.length;
-  const translatedCount = entries.filter((e) => e.status === 'translated' || e.status === 'verified').length;
-  const untranslatedCount = entries.filter((e) => e.status === 'untranslated').length;
+  const wsStats = useMemo(() => computeAuthoritativeProjectStats(entries), [entries]);
+  const totalCount = wsStats.totalStrings;
+  const translatedCount = wsStats.translatedStrings;
+  const approvedCount = entries.filter(isEntryStrictlyApproved).length;
+  const uniqueVisibleCount = wsStats.uniqueVisibleStrings;
+  const untranslatedCount = wsStats.untranslatedStrings;
   const reviewCount = entries.filter((e) => e.status === 'needs_review' || Boolean(e.reviewSuggestion?.hasIssue)).length;
-  const aiDraftCount = entries.filter((e) => e.status === 'ai_draft').length;
-  const errorCount = entries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length;
+  const aiDraftCount = wsStats.aiDraftStrings;
+  const errorCount = wsStats.errorStrings;
   const pct = totalCount > 0 ? Math.round((translatedCount / totalCount) * 100) : 0;
 
   const approvableEntries = useMemo(() => {
@@ -1597,7 +1605,7 @@ export function TranslationWorkspaceView({
       // don't collide on millisecond 0 and trigger burst 429 rate limits.
       const runWorker = async (workerIdx: number) => {
         if (workerIdx > 0) {
-          await new Promise((r) => setTimeout(r, workerIdx * 55));
+          await new Promise((r) => setTimeout(r, workerIdx * 35));
         }
         while (!batchStopRef.current && !fatalError) {
           while (batchPauseRef.current && !batchStopRef.current && !fatalError) {
@@ -1621,7 +1629,7 @@ export function TranslationWorkspaceView({
             if (res.fallbackDetail) latestFallbackDetail = res.fallbackDetail;
           }
           if (res.ok && res.modelUsed) {
-            currentModel = res.modelUsed;
+            if (overrideModel) currentModel = res.modelUsed;
             setBatchActiveModel(res.modelUsed);
           }
 
@@ -2024,13 +2032,28 @@ export function TranslationWorkspaceView({
           <div className="flex items-center gap-5">
             <div className="flex flex-col">
               <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-text-muted)]">
-                {isKa ? 'დასრულ.' : 'Done'}
+                {isKa ? 'ნათარგმნი' : 'Translated'}
               </span>
-              <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--qg-text)]">
+              <span
+                className="font-mono text-[13px] font-semibold tabular-nums text-[var(--qg-text)]"
+                title={
+                  isKa
+                    ? `სულ ${totalCount} ჩანაწერი · ${uniqueVisibleCount} უნიკალური ტექსტი · ${approvedCount} დამტკიცებული`
+                    : `${totalCount} entries · ${uniqueVisibleCount} unique strings · ${approvedCount} approved`
+                }
+              >
                 {translatedCount.toLocaleString()}{' '}
                 <span className="text-[11px] font-normal text-[var(--qg-text-muted)]">
                   / {totalCount.toLocaleString()}
                 </span>
+              </span>
+            </div>
+            <div className="hidden flex-col xl:flex">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--qg-text-muted)]">
+                {isKa ? 'უნიკალური' : 'Unique'}
+              </span>
+              <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--qg-text-secondary)]">
+                {uniqueVisibleCount.toLocaleString()}
               </span>
             </div>
             <div className="flex flex-col">

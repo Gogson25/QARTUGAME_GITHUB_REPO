@@ -28,6 +28,7 @@ import type {
   TranslationEntry,
 } from '../shared/types';
 import { PROJECT_STATUS_LABELS, t } from '../shared/i18n';
+import { computeAuthoritativeProjectStats } from '../shared/projectStats';
 import { CoverImage } from '../components/CoverImage';
 import { ArtworkPickerModal } from '../components/ArtworkPickerModal';
 import { Button, EmptyState, InlineNotice, Panel, ProgressBar, StatusText } from '../components/ui/Primitives';
@@ -92,19 +93,21 @@ export function GameOverviewView({
     );
   }
 
-  const totalStrings = entries.length;
-  const verifiedCount = entries.filter((e) => e.status === 'verified').length;
-  const manualCount = entries.filter((e) => e.status === 'translated').length;
-  const aiDraftCount = entries.filter((e) => e.status === 'ai_draft').length;
-  const needsReviewCount = entries.filter((e) => e.status === 'needs_review').length;
-  const errorCount = entries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length;
-  const untranslatedCount = entries.filter((e) => e.status === 'untranslated').length;
-  const completedCount = verifiedCount + manualCount;
+  const authStats = computeAuthoritativeProjectStats(entries, fonts, audioAssets);
+  const totalStrings = authStats.totalStrings;
+  const uniqueVisibleStrings = authStats.uniqueVisibleStrings;
+  const verifiedCount = authStats.verifiedStrings;
+  const manualCount = authStats.manualTranslatedStrings;
+  const aiDraftCount = authStats.aiDraftStrings;
+  const needsReviewCount = authStats.needsReviewStrings;
+  const errorCount = authStats.errorStrings;
+  const untranslatedCount = authStats.untranslatedStrings;
+  const completedCount = authStats.translatedStrings;
   const progressPct = totalStrings > 0 ? Math.round((completedCount / totalStrings) * 100) : 0;
 
-  const replacedFontsCount = fonts.filter((f) => Boolean(f.replacementFontId) || f.hasGeorgianGlyphs).length;
+  const replacedFontsCount = authStats.replacedFonts;
   const fontsPct = fonts.length > 0 ? Math.round((replacedFontsCount / fonts.length) * 100) : 100;
-  const localizedAudioCount = audioAssets.filter((a) => a.status === 'recorded').length;
+  const localizedAudioCount = authStats.localizedAudio;
   const latestBuild = builds[0] ?? null;
 
   return (
@@ -148,7 +151,14 @@ export function GameOverviewView({
               <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[var(--qg-text-secondary)]">
                 <span className="tabular-nums">
                   {isKa ? 'სულ სტრიქონი' : 'Strings'}:{' '}
-                  <strong className="font-mono text-[var(--qg-text)]">{totalStrings.toLocaleString()}</strong>
+                  <strong className="font-mono text-[var(--qg-text)]">
+                    {completedCount.toLocaleString()}/{totalStrings.toLocaleString()}
+                  </strong>
+                  {uniqueVisibleStrings < totalStrings && (
+                    <span className="ml-1 text-[var(--qg-text-muted)]">
+                      ({uniqueVisibleStrings.toLocaleString()} {isKa ? 'უნიკ.' : 'unique'})
+                    </span>
+                  )}
                 </span>
                 <span aria-hidden="true" className="text-[var(--qg-text-muted)]">
                   ·
@@ -236,7 +246,11 @@ export function GameOverviewView({
             </span>
           </div>
           <ProgressBar value={progressPct} tone={errorCount > 0 ? 'warning' : 'accent'} />
-          <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] tabular-nums">
+          <div className="grid grid-cols-4 gap-2 pt-1 text-[11px] tabular-nums">
+            <div>
+              <div className="text-[var(--qg-text-muted)]">{isKa ? 'ნათარგმნი' : 'Translated'}</div>
+              <div className="font-mono font-semibold text-[var(--qg-text)]">{completedCount}</div>
+            </div>
             <div>
               <div className="text-[var(--qg-text-muted)]">{isKa ? 'დამტკიც.' : 'Approved'}</div>
               <div className="font-mono font-semibold text-[var(--qg-success)]">{verifiedCount}</div>

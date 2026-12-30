@@ -1712,6 +1712,24 @@ export function FontsView({
                             <span className={uf.inspection?.mkhedruliComplete ? 'text-[var(--qg-accent-soft)]' : 'text-[var(--qg-warning)]'}>
                               {uf.inspection?.overallGeorgianPct ?? 0}% KA
                             </span>
+                            {uf.inspection?.mkhedruliComplete && !uf.inspection?.mtavruliComplete && (
+                              <>
+                                <span>·</span>
+                                <span className="text-[var(--qg-warning)]">
+                                  {isKa ? 'მთავრული აკლია' : 'No Mtavruli'}
+                                </span>
+                              </>
+                            )}
+                            {(uf.inspection?.projectMissingChars?.length ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="text-amber-300" title={uf.inspection?.projectMissingChars.slice(0, 12).join(' ')}>
+                                  {isKa
+                                    ? `-${uf.inspection?.projectMissingChars.length} სიმბ.`
+                                    : `-${uf.inspection?.projectMissingChars.length} chars`}
+                                </span>
+                              </>
+                            )}
                             {usedAssignmentsCount > 0 && (
                               <>
                                 <span>·</span>

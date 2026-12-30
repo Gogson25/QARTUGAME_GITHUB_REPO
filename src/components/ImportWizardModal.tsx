@@ -32,6 +32,7 @@ import type {
 } from '../shared/types';
 import { analyzeAndExtractFileList } from '../shared/browserExtractor';
 import { resolveTargetUeModsDir } from '../shared/localizationDiagnostics';
+import { computeAuthoritativeProjectStats } from '../shared/projectStats';
 import { LANGUAGE_CATALOG, formatLanguageLabel } from '../shared/languageCatalog';
 import { CoverImage } from './CoverImage';
 import { Button, InlineNotice, Input, ModalShell, Panel, ProgressBar, Select } from './ui/Primitives';
@@ -760,19 +761,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
       adaptivePlan: autoSummary?.adaptivePlan,
       lastExtractionCounts: autoSummary?.counts,
       lastExtractionResources: autoSummary?.resources,
-      stats: {
-        totalStrings: finalEntries.length,
-        translatedStrings: finalEntries.filter((e) => e.status === 'translated' || e.status === 'verified').length,
-        aiDraftStrings: finalEntries.filter((e) => e.status === 'ai_draft').length,
-        needsReviewStrings: finalEntries.filter((e) => e.status === 'needs_review').length,
-        verifiedStrings: finalEntries.filter((e) => e.status === 'verified').length,
-        skippedStrings: finalEntries.filter((e) => e.status === 'skipped').length,
-        errorStrings: finalEntries.filter((e) => e.validationWarnings.some((w) => w.severity === 'error')).length,
-        totalFonts: finalFonts.length,
-        replacedFonts: finalFonts.filter((f) => Boolean(f.replacementFontId)).length,
-        totalAudio: audioCount,
-        localizedAudio: 0,
-      },
+      stats: computeAuthoritativeProjectStats(finalEntries, finalFonts, extractedAudio),
       extractionReport: report ?? {
         extractedTextAssets: textCount,
         extractedFonts: finalFonts.length,

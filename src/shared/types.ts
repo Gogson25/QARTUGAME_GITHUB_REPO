@@ -168,6 +168,13 @@ export interface ProjectStats {
   replacedFonts: number;
   totalAudio: number;
   localizedAudio: number;
+  uniqueVisibleStrings?: number;
+  duplicateVisibleStrings?: number;
+  manualTranslatedStrings?: number;
+  untranslatedStrings?: number;
+  georgianValidatedStrings?: number;
+  uassetTranslatedStrings?: number;
+  locresTranslatedStrings?: number;
 }
 
 export type ExtractionProfile = 'localization_only' | 'localization_and_fonts' | 'full_advanced';
@@ -411,6 +418,7 @@ export interface TranslationEntry {
   sourceCulture?: string;
   sourceKind?: 'locres' | 'string_table' | 'data_table' | 'ftext' | 'fstring' | 'subtitle' | 'other';
   historyType?: string;
+  cultureInvariant?: boolean;
   exportClass?: string;
   objectPath?: string;
   owningPackage?: string;
@@ -989,6 +997,7 @@ export interface PakIndexVerificationReport {
   pakVersion?: string;
   entryCount: number;
   locresPaths: string[];
+  locmetaPaths?: string[];
   fontPaths: string[];
   dataTablePaths?: string[];
   allPaths?: string[];
@@ -996,6 +1005,10 @@ export interface PakIndexVerificationReport {
   duplicateBinaryGroups?: DuplicateBinaryGroup[];
   unexpectedRoots: string[];
   missingExpectedPaths: string[];
+  locresSemanticVerified?: boolean;
+  locresParsedEntriesCount?: number;
+  locmetaSemanticVerified?: boolean;
+  semanticValidationErrors?: string[];
   pakParity?: PakParityReport;
   error?: string;
 }
@@ -1949,6 +1962,51 @@ export interface HardwareInfo {
   detected: boolean;
 }
 
+export type UassetEntryReconciliationStatus =
+  | 'locres_compiled'
+  | 'uasset_updated'
+  | 'unchanged_source_only'
+  | 'missing_original_file'
+  | 'helper_unmatched_key'
+  | 'save_error';
+
+export interface UassetEntryReconciliationItem {
+  entryId: string;
+  filePath: string;
+  sourceKey: string;
+  status: UassetEntryReconciliationStatus;
+  reason?: string;
+}
+
+export interface UassetReconciliationSummary {
+  totalUassetEntries: number;
+  locresCompiledCount: number;
+  uassetUpdatedCount: number;
+  unchangedSourceOnlyCount: number;
+  missingOriginalFileCount: number;
+  helperUnmatchedKeyCount: number;
+  saveErrorCount: number;
+  expectedPackagePairs: number;
+  succeededPackagePairs: number;
+  failedPackagePairs: number;
+  stagedPackageFiles: number;
+  packedPackageFiles?: number;
+  reconciledTotal: number;
+  entries: UassetEntryReconciliationItem[];
+}
+
+export interface BuildStageTimingsMs {
+  dualRoutingMs?: number;
+  locresStageMs?: number;
+  uassetStageMs?: number;
+  fontsRebuildMs?: number;
+  archivePackMs?: number;
+  ioStorePackMs?: number;
+  verificationMs?: number;
+  diagnosticsMs?: number;
+  totalMs: number;
+}
+
 export interface BuildHistoryEntry {
   id: string;
   projectId: string;
@@ -1980,6 +2038,8 @@ export interface BuildHistoryEntry {
   fontReplacements?: FontBuildManifestEntry[];
   localizationDiagnosis?: LocalizationActivationReport;
   fontDiagnosis?: FontRenderingReport;
+  uassetReconciliation?: UassetReconciliationSummary;
+  stageTimingsMs?: BuildStageTimingsMs;
 }
 
 export interface BuildPatchOptions {
