@@ -245,8 +245,8 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 900,
-    minHeight: 620,
+    minWidth: 640,
+    minHeight: 520,
     frame: false,
     thickFrame: true,
     resizable: true,

@@ -162,8 +162,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   geminiFallbackOrder: DEFAULT_GEMINI_FALLBACK_ORDER,
   geminiAutoReview: false,
   geminiThinkingLevel: 'minimal',
-  aiBatchSize: 50,
-  aiConcurrency: 6,
+  aiBatchSize: 80,
+  aiConcurrency: 8,
   aiContextWindow: 8192,
   defaultProfile: 'natural_ka',
   defaultTranslationMode: 'natural',
@@ -2988,16 +2988,6 @@ export default function App() {
                 <CircularProgress value={activePct} size={20} strokeWidth={2.5} showLabel={false} />
                 <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
               </div>
-              {isDesktop && (
-                <button
-                  type="button"
-                  onClick={() => setTestBuildOpen(true)}
-                  className="qg-btn-ghost hidden h-6.5 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium whitespace-nowrap sm:inline-flex"
-                >
-                  <Play className="h-3 w-3 text-[var(--qg-success)]" />
-                  <span>{lang === 'ka' ? 'გაშვება' : 'Test'}</span>
-                </button>
-              )}
             </div>
           </div>
         )}

@@ -540,7 +540,7 @@ test('isOpaqueHashKey, default fallback ordering, and sticky healthy-model routi
   assert.equal(isOpaqueHashKey(''), false);
 
   // Default fallback chain starts with healthy fast model and excludes 404-prone gemini-4-argon
-  assert.equal(DEFAULT_GEMINI_FALLBACK_ORDER[0]?.id, 'gemini-3.5-flash-lite');
+  assert.equal(DEFAULT_GEMINI_FALLBACK_ORDER[0]?.id, 'gemini-helium');
   assert.equal(
     DEFAULT_GEMINI_FALLBACK_ORDER.some((m) => m.id === 'gemini-4-argon'),
     false,

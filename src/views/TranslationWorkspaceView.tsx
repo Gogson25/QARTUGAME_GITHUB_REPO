@@ -1605,7 +1605,7 @@ export function TranslationWorkspaceView({
       // don't collide on millisecond 0 and trigger burst 429 rate limits.
       const runWorker = async (workerIdx: number) => {
         if (workerIdx > 0) {
-          await new Promise((r) => setTimeout(r, workerIdx * 35));
+          await new Promise((r) => setTimeout(r, workerIdx * 15));
         }
         while (!batchStopRef.current && !fatalError) {
           while (batchPauseRef.current && !batchStopRef.current && !fatalError) {
@@ -3301,15 +3301,6 @@ export function TranslationWorkspaceView({
                 )}
               </div>
               <div className="flex items-center gap-1.5">
-                {onOpenTestBuild && (
-                  <button
-                    type="button"
-                    onClick={onOpenTestBuild}
-                    className="hidden rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] hover:bg-[var(--qg-accent)]/20 md:inline-flex"
-                  >
-                    {isKa ? 'ტესტ ბილდი' : 'Test Build'}
-                  </button>
-                )}
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as typeof sortBy)}

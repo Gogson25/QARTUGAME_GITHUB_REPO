@@ -200,13 +200,6 @@ export function GameOverviewView({
               {isKa ? 'თარგმნის გახსნა' : 'Open Translation'}
             </Button>
             <Button
-              variant="subtle"
-              leftIcon={<Hammer className="h-3.5 w-3.5" />}
-              onClick={onOpenTestBuild}
-            >
-              {t('createTestBuild', lang)}
-            </Button>
-            <Button
               variant="secondary"
               leftIcon={<PackageCheck className="h-3.5 w-3.5" />}
               onClick={() => onNavigate('build')}
