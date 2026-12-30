@@ -3,6 +3,7 @@ interface CircularProgressProps {
   size?: number;
   strokeWidth?: number;
   className?: string;
+  showLabel?: boolean;
 }
 
 /**
@@ -13,6 +14,7 @@ export function CircularProgress({
   size = 44,
   strokeWidth = 3.5,
   className = '',
+  showLabel = true,
 }: CircularProgressProps) {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   const radius = (size - strokeWidth) / 2;
@@ -46,9 +48,11 @@ export function CircularProgress({
           style={{ transition: 'stroke-dashoffset 280ms var(--qg-ease), stroke 220ms var(--qg-ease)' }}
         />
       </svg>
-      <span className="absolute font-mono text-[10px] font-semibold tabular-nums text-[var(--qg-text)]">
-        {Math.round(clamped)}%
-      </span>
+      {showLabel && (
+        <span className="absolute font-mono text-[10px] font-semibold tabular-nums text-[var(--qg-text)]">
+          {Math.round(clamped)}%
+        </span>
+      )}
     </div>
   );
 }

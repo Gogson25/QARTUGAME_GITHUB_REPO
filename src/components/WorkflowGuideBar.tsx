@@ -84,8 +84,8 @@ export function WorkflowGuideBar({
       : stages.find((s) => !s.done) ?? null;
 
   return (
-    <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-4 py-1">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="shrink-0 border-b border-[var(--qg-border)] bg-[var(--qg-rail)] px-3 py-1 sm:px-4">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
         {/* 5-Stage Localization Pipeline */}
         <div className="flex flex-wrap items-center gap-0.5">
           {stages.map((item, idx) => {
@@ -96,7 +96,7 @@ export function WorkflowGuideBar({
                 <button
                   type="button"
                   onClick={() => onNavigate(item.section)}
-                  className={`inline-flex h-6 items-center gap-1.5 rounded border px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-2 ${
                     isCurrent
                       ? 'border-[var(--qg-accent)]/45 bg-[var(--qg-accent)]/12 text-[var(--qg-accent-soft)]'
                       : item.done

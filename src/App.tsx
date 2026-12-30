@@ -8,7 +8,6 @@ import {
   Database,
   FolderKanban,
   FolderPlus,
-  Hammer,
   HelpCircle,
   Home,
   Info,
@@ -2395,7 +2394,7 @@ export default function App() {
       <aside
         data-tour="sidebar-nav"
         className={`qg-rail-surface fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden border-r border-[var(--qg-border)] transition-[width,transform] duration-200 ease-out lg:static lg:z-10 lg:translate-x-0 ${
-          sidebarCollapsed ? 'lg:w-[60px] w-[238px]' : 'w-[238px]'
+          sidebarCollapsed ? 'lg:w-[60px] w-[228px]' : 'w-[228px] lg:w-[214px] xl:w-[238px]'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         {/* Brand Row + Collapse Toggle */}
@@ -2788,7 +2787,7 @@ export default function App() {
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Sleek Top Navigation Bar with Real Ctrl+K Command Palette */}
         <header
-          className="qg-rail-surface relative z-20 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--qg-border)] px-4"
+          className="qg-rail-surface relative z-20 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--qg-border)] px-3 sm:gap-3 sm:px-4"
           style={isDesktop ? ({ WebkitAppRegion: 'drag' } as React.CSSProperties) : undefined}
           onDoubleClick={(e) => {
             if (isDesktop && e.target === e.currentTarget) {
@@ -2797,7 +2796,7 @@ export default function App() {
           }}
         >
           <div
-            className="flex min-w-0 shrink-0 max-w-[240px] items-center gap-2.5"
+            className="flex min-w-0 shrink items-center gap-2 max-w-[160px] sm:max-w-[200px] xl:max-w-[240px]"
             style={isDesktop ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
           >
             <button
@@ -2807,7 +2806,7 @@ export default function App() {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <span className="truncate text-[13px] font-semibold text-[var(--qg-text)] whitespace-nowrap">
+            <span className="truncate text-[12.5px] font-semibold text-[var(--qg-text)] whitespace-nowrap sm:text-[13px]">
               {NAV_LABELS[effectiveNavSection]?.[lang] ?? NAV_LABELS[section][lang]}
             </span>
           </div>
@@ -2823,7 +2822,7 @@ export default function App() {
                 ? 'მოძებნე თამაში, სექცია ან ხელსაწყო… (Ctrl+K)'
                 : 'Search games, projects, tools… (Ctrl+K)'
             }
-            className="hidden h-7 min-w-[130px] flex-1 max-w-[250px] items-center justify-between gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11.5px] text-[var(--qg-text-muted)] transition-colors hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text-secondary)] sm:flex lg:max-w-[270px] xl:max-w-[310px]"
+            className="hidden h-7 min-w-[120px] flex-1 max-w-[240px] items-center justify-between gap-2 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-surface)] px-2.5 text-[11.5px] text-[var(--qg-text-muted)] transition-colors hover:border-[var(--qg-border-strong)] hover:text-[var(--qg-text-secondary)] sm:flex lg:max-w-[270px] xl:max-w-[310px]"
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <Search className="h-3 w-3 shrink-0" />
@@ -2833,7 +2832,7 @@ export default function App() {
                   : 'Search games, projects, tools…'}
               </span>
             </span>
-            <span className="flex shrink-0 items-center gap-0.5">
+            <span className="hidden shrink-0 items-center gap-0.5 lg:flex">
               <span className="qg-kbd h-4 px-1 text-[9.5px]">Ctrl</span>
               <span className="qg-kbd h-4 px-1 text-[9.5px]">K</span>
             </span>
@@ -2912,18 +2911,6 @@ export default function App() {
               <span className="font-mono text-[10px]">{settings.geminiModelId}</span>
             </button>
 
-
-            {activeProject && (
-              <button
-                type="button"
-                onClick={() => setTestBuildOpen(true)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-2.5 text-[11px] font-semibold text-[var(--qg-accent-soft)] transition-colors hover:bg-[var(--qg-accent)]/20 whitespace-nowrap shrink-0"
-              >
-                <Hammer className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">{t('createTestBuild', lang)}</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => setWizardOpen(true)}
@@ -2938,13 +2925,13 @@ export default function App() {
 
         {/* Sleek Contextual Project Workspace Bar */}
         {showWorkspaceSubHeader && activeProject && (
-          <div className="qg-surface-translucent flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--qg-border)] px-4">
-            <div className="flex min-w-0 items-center gap-3 overflow-x-auto">
-              <div className="flex shrink-0 items-center gap-2">
-                <span className="max-w-[190px] truncate text-[13px] font-semibold text-[var(--qg-text)]">
+          <div className="qg-surface-translucent flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--qg-border)] px-3 sm:gap-3 sm:px-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-2.5">
+              <div className="flex min-w-0 shrink items-center gap-1.5">
+                <span className="max-w-[120px] truncate text-[12.5px] font-semibold text-[var(--qg-text)] sm:max-w-[155px] 2xl:max-w-[200px] sm:text-[13px]">
                   {activeProject.name}
                 </span>
-                <span className="rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] whitespace-nowrap">
+                <span className="hidden shrink-0 rounded border border-[var(--qg-accent)]/35 bg-[var(--qg-accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--qg-accent-soft)] whitespace-nowrap 2xl:inline-flex">
                   {activeProject.targetLanguage === 'ka'
                     ? lang === 'ka'
                       ? 'ქართული'
@@ -2953,17 +2940,17 @@ export default function App() {
                 </span>
               </div>
 
-              <div className="flex items-center gap-0.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-0.5">
+              <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--qg-border)] bg-[var(--qg-canvas)] p-0.5">
                 {(
                   [
                     { id: 'overview', icon: LayoutDashboard, label: NAV_LABELS.overview[lang], count: null },
                     { id: 'translation', icon: Languages, label: NAV_LABELS.translation[lang], count: activeProject.stats.totalStrings },
                     { id: 'audio', icon: Mic, label: lang === 'ka' ? 'აუდიო' : 'Audio', count: activeProject.stats.totalAudio },
                     { id: 'fonts', icon: Type, label: NAV_LABELS.fonts[lang], count: activeProject.stats.totalFonts },
-                    { id: 'glossary', icon: BookOpen, label: NAV_LABELS.glossary[lang], count: activeGlossary.length },
+                    { id: 'glossary', icon: BookOpen, label: lang === 'ka' ? 'გლოსარიუმი' : NAV_LABELS.glossary[lang], count: activeGlossary.length },
                     { id: 'archives', icon: Archive, label: lang === 'ka' ? 'არქივები' : 'Archives', count: null },
-                    { id: 'review', icon: ShieldCheck, label: NAV_LABELS.review[lang], count: activeProject.stats.errorStrings },
-                    { id: 'build', icon: PackageCheck, label: NAV_LABELS.build[lang], count: null },
+                    { id: 'review', icon: ShieldCheck, label: lang === 'ka' ? 'შემოწმება' : NAV_LABELS.review[lang], count: activeProject.stats.errorStrings },
+                    { id: 'build', icon: PackageCheck, label: lang === 'ka' ? 'აგება' : NAV_LABELS.build[lang], count: null },
                   ] as Array<{ id: NavSection; icon: React.ComponentType<{ className?: string }>; label: string; count: number | null }>
                 ).map(({ id, icon: TabIcon, label, count }) => {
                   const active = isNavItemActive(id);
@@ -2972,8 +2959,8 @@ export default function App() {
                       key={id}
                       type="button"
                       onClick={() => setSection(id)}
-                      title={label}
-                      className={`inline-flex h-6.5 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      title={NAV_LABELS[id]?.[lang] ?? label}
+                      className={`inline-flex h-6.5 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 2xl:gap-1.5 2xl:px-2 ${
                         active
                           ? 'bg-[var(--qg-elevated)] text-[var(--qg-text)] shadow-[inset_0_0_0_1px_var(--qg-border-strong)]'
                           : 'text-[var(--qg-text-muted)] hover:bg-[var(--qg-surface)] hover:text-[var(--qg-text)]'
@@ -2998,16 +2985,16 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--qg-text-muted)] md:flex">
-                <CircularProgress value={activePct} size={22} strokeWidth={2.5} />
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <div className="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--qg-text-muted)] sm:flex">
+                <CircularProgress value={activePct} size={20} strokeWidth={2.5} showLabel={false} />
                 <span className="text-[var(--qg-accent-soft)]">{activePct}%</span>
               </div>
               {isDesktop && (
                 <button
                   type="button"
                   onClick={() => setTestBuildOpen(true)}
-                  className="qg-btn-ghost hidden h-6.5 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium whitespace-nowrap md:inline-flex"
+                  className="qg-btn-ghost hidden h-6.5 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium whitespace-nowrap sm:inline-flex"
                 >
                   <Play className="h-3 w-3 text-[var(--qg-success)]" />
                   <span>{lang === 'ka' ? 'გაშვება' : 'Test'}</span>
