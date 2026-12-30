@@ -1697,7 +1697,16 @@ internal static class Program
                     .Select(l => l.Trim())
                     .Where(l => l.Length >= 3)
                     .ToList();
-                if (lines.Count > 0 && lines.All(l => span.IndexOf(Encoding.Unicode.GetBytes(l)) >= 0))
+                bool allFound = true;
+                foreach (var l in lines)
+                {
+                    if (span.IndexOf(Encoding.Unicode.GetBytes(l)) < 0)
+                    {
+                        allFound = false;
+                        break;
+                    }
+                }
+                if (allFound && lines.Count > 0)
                 {
                     continue;
                 }
