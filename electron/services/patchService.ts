@@ -1378,6 +1378,7 @@ export async function stageNonLocresUassetTargetsToDir(params: {
   aesKey?: string;
   spawnEnv?: NodeJS.ProcessEnv;
   synthesizedLocresEntryIds?: Set<string>;
+  runUeHelperOverride?: typeof runUeHelper;
 }): Promise<{
   stagedRelativePaths: string[];
   warnings: string[];
@@ -1572,7 +1573,8 @@ export async function stageNonLocresUassetTargetsToDir(params: {
       fs.writeFileSync(tempJson, JSON.stringify(payload, null, 2), 'utf-8');
 
       try {
-        const res = await runUeHelper({
+        const invokeUeHelper = params.runUeHelperOverride ?? runUeHelper;
+        const res = await invokeUeHelper({
           toolsDir: params.toolsDir,
           mode: 'import-strings',
           inputPath: origPath,
@@ -3084,7 +3086,9 @@ export async function createTestBuildToDisk(params: {
   const fmt = params.config.format;
   const { fileName, bytes } = compilePatchPayloadBytes(plan.compiledEntries, fmt, params.targetLang);
   const outputBuffer = Buffer.from(bytes);
+  const tVerifyStart = performance.now();
   const validation = validateCompiledBuildOutput(fmt, outputBuffer, plan.compiledEntries.length);
+  const verificationMs = Math.round(performance.now() - tVerifyStart);
   appendAll(warnings, validation.warnings);
 
   const { uassetEntries: looseUassetEntries } = partitionEntriesByBuildTarget(plan.compiledEntries);
@@ -3121,6 +3125,7 @@ export async function createTestBuildToDisk(params: {
     projectId: params.projectId,
   });
 
+  const tDiagStart = performance.now();
   const localizationDiagnosis = diagnoseLocalizationActivation({
     project: params.project,
     targetCulture: params.targetLang,
@@ -3141,12 +3146,18 @@ export async function createTestBuildToDisk(params: {
     userFonts,
     dryRun: false,
   });
+  const diagnosticsMs = Math.round(performance.now() - tDiagStart);
 
   fs.mkdirSync(outDir, { recursive: true });
   const outFile = path.join(outDir, fileName);
   fs.writeFileSync(outFile, outputBuffer);
 
   const createdAt = new Date().toISOString();
+  const stageTimingsMs: BuildStageTimingsMs = {
+    verificationMs,
+    diagnosticsMs,
+    totalMs: Math.round(performance.now() - tBuildStart),
+  };
   const manifest = {
     buildId,
     isTestBuild: true,
@@ -3164,7 +3175,7 @@ export async function createTestBuildToDisk(params: {
     localizationDiagnosis,
     fontDiagnosis,
     validationPassed: validation.valid,
-    stageTimingsMs: { totalMs: Math.round(performance.now() - tBuildStart) },
+    stageTimingsMs,
     createdAt,
   };
   fs.writeFileSync(path.join(outDir, 'test-build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -3188,7 +3199,7 @@ export async function createTestBuildToDisk(params: {
     isTestBuild: true,
     testBuildNumber,
     workflowStage: params.config.workflowStage ?? 'translate',
-    stageTimingsMs: { totalMs: Math.round(performance.now() - tBuildStart) },
+    stageTimingsMs,
     includedCount: plan.includedCount,
     excludedCount: plan.excludedCount,
     untranslatedPreservedCount: plan.untranslatedPreservedCount,

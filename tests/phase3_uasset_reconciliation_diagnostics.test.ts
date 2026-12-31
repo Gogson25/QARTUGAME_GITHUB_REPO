@@ -114,45 +114,48 @@ test('stageNonLocresUassetTargetsToDir accounts for 100% of UAsset entries acros
     fs.writeFileSync(errUasset, Buffer.from('BROKEN_UASSET'));
     fs.writeFileSync(errUexp, Buffer.from('BROKEN_UEXP'));
 
-    // Mock QartuUeHelper script (compatible with POSIX spawn with shell: false)
-    const mockHelperPath = path.join(uehelperDir, 'uehelper');
-    const mockScript = [
-      '#!/usr/bin/env node',
-      'const fs = require("fs");',
-      'const path = require("path");',
-      'const [mode, inputPath, extraJsonPath, outputPath] = process.argv.slice(2);',
-      'if (mode === "--version") { console.log("QartuUeHelper 1.0.0"); process.exit(0); }',
-      'if (mode !== "import-strings") { process.exit(1); }',
-      'if (path.basename(inputPath) === "BrokenWidget.uasset") {',
-      '  console.error("Serialized size mismatch on BrokenWidget");',
-      '  process.exit(2);',
-      '}',
-      'const updates = JSON.parse(fs.readFileSync(extraJsonPath, "utf8"));',
-      'const matched = updates.filter((u) => u.key.includes("MATCHED"));',
-      'fs.mkdirSync(path.dirname(outputPath), { recursive: true });',
-      'fs.writeFileSync(outputPath, Buffer.from("UASSET_HDR"));',
-      'const chunks = matched.map((u) => Buffer.from(u.translatedText, "utf16le"));',
-      'fs.writeFileSync(outputPath.replace(/\\.uasset$/i, ".uexp"), Buffer.concat(chunks));',
-      'console.log(JSON.stringify({',
-      '  updatedCount: matched.length,',
-      '  unicodePayloadVerified: true,',
-      '  matchedEntryIds: matched.map((u) => u.id),',
-      '}));',
-    ].join('\n');
-    fs.writeFileSync(mockHelperPath, mockScript, { mode: 0o755 });
-    fs.writeFileSync(
-      path.join(toolsDir, 'tools-manifest.json'),
-      JSON.stringify({
-        uehelper: {
-          id: 'uehelper',
-          installedVersion: '1.0.0',
-          executablePath: mockHelperPath,
-          installedAt: new Date().toISOString(),
-          lastCheckedAt: new Date().toISOString(),
-          sourceUrl: 'local-test',
-        },
-      }),
-    );
+    // Use runUeHelperOverride instead of a POSIX-only #!/usr/bin/env node shim so the test runs
+    // identically on Windows (where plain-text shebang scripts cannot be spawned) and Linux/macOS.
+    const runUeHelperOverride = async (helperParams: {
+      mode: string;
+      inputPath: string;
+      extraJsonPath?: string;
+      outputPath?: string;
+    }) => {
+      if (helperParams.mode === 'version') {
+        return { ok: true, stdout: 'QartuUeHelper 1.0.0\n', stderr: '' };
+      }
+      if (helperParams.mode !== 'import-strings' || !helperParams.extraJsonPath || !helperParams.outputPath) {
+        return { ok: false, stdout: '', stderr: 'Unsupported mode', error: 'Unsupported mode' };
+      }
+      if (path.basename(helperParams.inputPath) === 'BrokenWidget.uasset') {
+        return {
+          ok: false,
+          stdout: '',
+          stderr: 'Serialized size mismatch on BrokenWidget',
+          error: 'Serialized size mismatch on BrokenWidget',
+        };
+      }
+      const updates = JSON.parse(fs.readFileSync(helperParams.extraJsonPath, 'utf8')) as Array<{
+        id: string;
+        key: string;
+        translatedText: string;
+      }>;
+      const matched = updates.filter((u) => u.key.includes('MATCHED'));
+      fs.mkdirSync(path.dirname(helperParams.outputPath), { recursive: true });
+      fs.writeFileSync(helperParams.outputPath, Buffer.from('UASSET_HDR'));
+      const chunks = matched.map((u) => Buffer.from(u.translatedText, 'utf16le'));
+      fs.writeFileSync(helperParams.outputPath.replace(/\.uasset$/i, '.uexp'), Buffer.concat(chunks));
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          updatedCount: matched.length,
+          unicodePayloadVerified: true,
+          matchedEntryIds: matched.map((u) => u.id),
+        }),
+        stderr: '',
+      };
+    };
 
     const entries: TranslationEntry[] = [
       makeEntry({
@@ -209,6 +212,7 @@ test('stageNonLocresUassetTargetsToDir accounts for 100% of UAsset entries acros
       dataDir,
       projectId: 'proj_phase3',
       synthesizedLocresEntryIds: new Set(['e_locres_synth']),
+      runUeHelperOverride,
     });
 
     // 1 pair succeeded (.uasset + .uexp = 2 staged files), 2 pairs failed (MissingAsset + BrokenWidget)
@@ -243,6 +247,39 @@ test('stageNonLocresUassetTargetsToDir accounts for 100% of UAsset entries acros
     assert.equal(rec.succeededPackagePairs, 1);
     assert.equal(rec.failedPackagePairs, 2);
     assert.equal(rec.stagedPackageFiles, 2);
+
+    // Regression check: when QartuUeHelper genuinely fails on all present packages,
+    // failedFilesCount must honestly report all 3 failed packages (not swallow helper errors).
+    const failStageRoot = path.join(root, 'stage_fail');
+    const failOutDir = path.join(root, 'out_fail');
+    fs.mkdirSync(failStageRoot, { recursive: true });
+    fs.mkdirSync(failOutDir, { recursive: true });
+    const allFailRes = await stageNonLocresUassetTargetsToDir({
+      stageRoot: failStageRoot,
+      outDir: failOutDir,
+      uassetEntries: entries,
+      projectRoot: 'MariesRoom',
+      toolsDir,
+      gameDir,
+      dataDir,
+      projectId: 'proj_phase3',
+      synthesizedLocresEntryIds: new Set(['e_locres_synth']),
+      runUeHelperOverride: async () => ({
+        ok: false,
+        stdout: '',
+        stderr: 'Simulated helper launch failure',
+        error: 'Simulated helper launch failure',
+      }),
+    });
+    assert.equal(allFailRes.expectedFilesCount, 3);
+    assert.equal(allFailRes.failedFilesCount, 3);
+    assert.equal(allFailRes.stagedRelativePaths.length, 0);
+    assert.equal(allFailRes.reconciliation.failedPackagePairs, 3);
+    assert.equal(allFailRes.reconciliation.succeededPackagePairs, 0);
+    assert.equal(allFailRes.reconciliation.missingOriginalFileCount, 1);
+    assert.equal(allFailRes.reconciliation.saveErrorCount, 4);
+    assert.equal(allFailRes.reconciliation.unchangedSourceOnlyCount, 1);
+    assert.equal(allFailRes.reconciliation.reconciledTotal, 6);
   } finally {
     safeRemoveTempDir(root);
   }

@@ -126,8 +126,12 @@ describe('Phase 5: Performance Profiling, Caching and Stage Timings', () => {
 
     assert.ok(build);
     assert.ok(build.stageTimingsMs);
-    assert.ok(typeof build.stageTimingsMs?.totalMs === 'number');
-    assert.ok((build.stageTimingsMs?.totalMs ?? 0) >= 0);
+    assert.equal(typeof build.stageTimingsMs?.verificationMs, 'number');
+    assert.ok((build.stageTimingsMs?.verificationMs ?? -1) >= 0);
+    assert.equal(typeof build.stageTimingsMs?.diagnosticsMs, 'number');
+    assert.ok((build.stageTimingsMs?.diagnosticsMs ?? -1) >= 0);
+    assert.equal(typeof build.stageTimingsMs?.totalMs, 'number');
+    assert.ok((build.stageTimingsMs?.totalMs ?? -1) >= 0);
 
     const outDir = build.outputDir;
     assert.ok(outDir);
@@ -136,5 +140,6 @@ describe('Phase 5: Performance Profiling, Caching and Stage Timings', () => {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
     assert.ok(manifest.stageTimingsMs);
     assert.equal(manifest.stageTimingsMs.totalMs, build.stageTimingsMs?.totalMs);
+    assert.deepEqual(manifest.stageTimingsMs, build.stageTimingsMs);
   });
 });
