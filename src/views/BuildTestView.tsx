@@ -80,7 +80,7 @@ interface BuildTestViewProps {
   onNavigateToFonts: () => void;
 }
 
-type BuildFormat = 'locres' | 'po' | 'csv' | 'json' | 'pak';
+type BuildFormat = 'locres' | 'po' | 'csv' | 'json' | 'pak' | 'unity';
 
 function downloadBytes(filename: string, bytes: Uint8Array, mime: string) {
   const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: mime });
@@ -118,9 +118,11 @@ export function BuildTestView({
 }: BuildTestViewProps) {
   const isKa = lang === 'ka';
   const [format, setFormat] = useState<BuildFormat>(() =>
-    isDesktop && project && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))
-      ? 'pak'
-      : 'locres',
+    project?.engine === 'Unity'
+      ? 'unity'
+      : isDesktop && project && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))
+        ? 'pak'
+        : 'locres',
   );
   const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_all');
   const [overrideCulture, setOverrideCulture] = useState<string>('en');
@@ -137,7 +139,9 @@ export function BuildTestView({
 
   useEffect(() => {
     if (!project) return;
-    if (isDesktop && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))) {
+    if (project.engine === 'Unity') {
+      setFormat('unity');
+    } else if (isDesktop && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))) {
       setFormat('pak');
     }
     const detectedAll = detectAllSourceCultures(entries, project.targetLanguage || 'ka', 'en');
@@ -857,7 +861,8 @@ export function BuildTestView({
               {isKa ? 'პაჩის ფორმატი' : 'Patch Format'}
             </label>
             <Select value={format} onChange={(e) => setFormat(e.target.value as BuildFormat)}>
-              {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
+              {project?.engine === 'Unity' && <option value="unity">Unity Native Package (Assets / Bundle / Tables)</option>}
+              {isDesktop && project?.engine !== 'Unity' && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
               <option value="locres">Unreal Binary .locres (UE5 v3 CityHash64)</option>
               <option value="po">Gettext .po (UTF-8)</option>
               <option value="csv">Spreadsheet .csv (Formula-safe)</option>

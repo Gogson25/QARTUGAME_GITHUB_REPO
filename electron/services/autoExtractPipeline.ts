@@ -26,10 +26,12 @@ import type {
 import { extractArchive, listArchiveEntries } from './archiveService.js';
 import { extractAssetsFromDisk } from './assetExtractor.js';
 import { extractSfntSliceNode, inspectDiscoveredFontDtoToAsset, makeFontAssetId } from './fontService.js';
-import { inspectGameDirectory } from './gameDetector.js';
+import { fingerprintGameDirectory, inspectGameDirectory } from './gameDetector.js';
 import { extractStringsWithUeHelper, runUeHelper } from './locToolService.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 import { UnrealEngineAdapter } from './unrealAdapter.js';
+import { detectUnityDirectory } from './unityDetector.js';
+import { UnityEngineAdapter } from './unityAdapter.js';
 import {
   deduplicateLocEntries,
   isGenuineLocalizationTextFile,
@@ -416,6 +418,83 @@ export async function autoAnalyzeAndExtractGame(params: {
   const hasExplicitSourceLang = Boolean(params.sourceLanguage && params.sourceLanguage.trim() && params.sourceLanguage !== 'unknown');
   const sourceLang = hasExplicitSourceLang ? params.sourceLanguage!.trim() : 'en';
   const targetLang = params.targetLanguage ?? 'ka';
+  const ueFingerprint = fingerprintGameDirectory(safeGameDir);
+  const isVerifiedUe =
+    ueFingerprint.compatibilityState === 'verified_ue4' ||
+    ueFingerprint.compatibilityState === 'verified_ue5';
+  if (!isVerifiedUe) {
+    const unityDet = detectUnityDirectory(safeGameDir);
+    if (unityDet.engine === 'Unity' && unityDet.confidenceScore >= 40) {
+      const unityAdapter = new UnityEngineAdapter();
+      const unityResult = await unityAdapter.extract({
+        projectId: params.projectId,
+        gameDir: safeGameDir,
+        targetLanguage: targetLang,
+        onProgress: params.onProgress,
+      });
+      const steamAppIdUnity = detectSteamAppIdFromGameDir(safeGameDir);
+      const elapsedSeconds = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+      const detectedCultures = Array.from(
+        new Set(unityResult.entries.map((e) => e.sourceCulture || e.sourceLang).filter(Boolean)),
+      );
+      const summary: AutoExtractionSummary = {
+        gameName: unityDet.gameName,
+        engine: 'Unity',
+        steamAppId: steamAppIdUnity,
+        profile,
+        totalArchivesScanned: unityResult.assets.filter((a) => a.category === 'archive').length,
+        extractedLocalizationFiles: unityResult.resourceReports.filter((r) => r.includedInMainTable).length,
+        extractedFontFiles: unityResult.fonts.length,
+        extractedAudioFiles: unityResult.audioAssets.length,
+        extractedTextStrings: unityResult.entries.length,
+        recordCount: unityResult.entries.length,
+        uniqueTextCount: new Set(unityResult.entries.map((e) => e.sourceText)).size,
+        unstructuredCandidateStrings: 0,
+        ueHelperUsed: false,
+        selectedPrimaryCulture: detectedCultures[0] ?? 'en',
+        cultureStatus: detectedCultures.length > 0 ? 'detected' : 'unknown',
+        detectedCultures,
+        advancedCandidatesCount: 0,
+        extractionOutcome: unityResult.entries.length > 0 ? 'game_text_extracted' : 'no_localization_found',
+        counts: {
+          archivesInspected: unityResult.assets.filter((a) => a.category === 'archive').length,
+          locresDiscovered: unityResult.resourceReports.filter((r) => r.resourceType === 'UNITY_LOCALIZATION_TABLE').length,
+          locresParsed: unityResult.resourceReports.filter((r) => r.resourceType === 'UNITY_LOCALIZATION_TABLE' && r.status === 'parsed').length,
+          rawCandidates: unityResult.entries.length,
+          locresEntriesParsed: unityResult.entries.length,
+          validUniqueEntries: unityResult.entries.length,
+          duplicateEntries: 0,
+          invalidRecords: 0,
+          unsupportedResources: unityResult.assets.filter((a) => !a.supported).length,
+          fontsDiscovered: unityResult.fonts.length,
+          audioDiscovered: unityResult.audioAssets.length,
+          elapsedSeconds,
+        },
+        resources: unityResult.resourceReports,
+        warnings: [
+          ...unityResult.warnings,
+          ...unityResult.diagnostics.filter((d) => d.severity !== 'info').map((d) => d.message),
+        ],
+        adapterId: unityAdapter.id,
+        engineCapabilities: unityDet.capabilities,
+        unityProfile: unityResult.profile,
+        unityDiagnostics: unityResult.diagnostics,
+      };
+      return {
+        projectPatch: {
+          ...unityResult.projectPatch,
+          steamAppId: steamAppIdUnity,
+        },
+        assets: unityResult.assets,
+        entries: unityResult.entries,
+        fonts: unityResult.fonts,
+        audioAssets: unityResult.audioAssets,
+        subtitles: unityResult.subtitles,
+        summary,
+      };
+    }
+  }
+
   const adapter = new UnrealEngineAdapter();
   const runExtractStrings = params.extractStringsOverride ?? extractStringsWithUeHelper;
 

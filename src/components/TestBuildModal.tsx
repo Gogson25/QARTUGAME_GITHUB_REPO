@@ -92,9 +92,11 @@ export function TestBuildModal({
 }: TestBuildModalProps) {
   const isKa = lang === 'ka';
   const [format, setFormat] = useState<TestBuildConfig['format']>(() =>
-    isDesktop && project && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))
-      ? 'pak'
-      : 'locres',
+    project?.engine === 'Unity'
+      ? 'unity'
+      : isDesktop && project && (project.engine === 'UE4' || project.engine === 'UE5' || project.archiveFormats.includes('.pak'))
+        ? 'pak'
+        : 'locres',
   );
   const [cultureStrategy, setCultureStrategy] = useState<CultureActivationStrategy>('override_all');
   const [overrideCulture, setOverrideCulture] = useState<string>('en');
@@ -209,7 +211,7 @@ export function TestBuildModal({
             : `Test Build #${res.build.testBuildNumber} built (${res.build.includedCount ?? 0} translated, ${res.build.untranslatedPreservedCount ?? 0} original preserved)${res.installed ? ` · Copied (${copiedList}) → ${destDir}` : ''}.`,
         );
       } else {
-        const fmt = format === 'pak' ? 'locres' : format;
+        const fmt = format === 'pak' ? 'locres' : format === 'unity' ? 'json' : format;
         const { fileName, bytes } = compilePatchPayloadBytes(
           plan.compiledEntries,
           fmt,
@@ -534,7 +536,8 @@ export function TestBuildModal({
                 onChange={(e) => setFormat(e.target.value as TestBuildConfig['format'])}
                 className="bg-[var(--qg-surface)]"
               >
-                {isDesktop && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
+                {project?.engine === 'Unity' && <option value="unity">Unity Native Package (Assets / Bundle / Tables)</option>}
+                {isDesktop && project?.engine !== 'Unity' && <option value="pak">Unreal Mod .pak (~mods via RePak)</option>}
                 <option value="locres">Unreal Binary .locres (UE5 v3 CityHash64)</option>
                 <option value="po">Gettext .po</option>
                 <option value="csv">Spreadsheet .csv</option>

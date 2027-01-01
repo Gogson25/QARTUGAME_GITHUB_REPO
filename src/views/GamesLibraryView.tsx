@@ -51,7 +51,7 @@ export function GamesLibraryView({
 }: GamesLibraryViewProps) {
   const isKa = lang === 'ka';
   const [query, setQuery] = useState('');
-  const [engineFilter, setEngineFilter] = useState<'ALL' | 'UE5' | 'UE4' | 'FAVORITES'>('ALL');
+  const [engineFilter, setEngineFilter] = useState<'ALL' | 'UE5' | 'UE4' | 'Unity' | 'FAVORITES'>('ALL');
   const [sortBy, setSortBy] = useState<'recent' | 'progress' | 'name'>('recent');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -83,7 +83,7 @@ export function GamesLibraryView({
     return projects
       .filter((p) => {
         if (engineFilter === 'FAVORITES' && !pinnedIds.includes(p.id)) return false;
-        if ((engineFilter === 'UE4' || engineFilter === 'UE5') && p.engine !== engineFilter) return false;
+        if ((engineFilter === 'UE4' || engineFilter === 'UE5' || engineFilter === 'Unity') && p.engine !== engineFilter) return false;
         if (!q) return true;
         return (
           p.name.toLowerCase().includes(q) ||
@@ -173,6 +173,7 @@ export function GamesLibraryView({
                 { id: 'ALL', label: isKa ? 'ყველა' : 'All', count: projects.length },
                 { id: 'UE5', label: 'UE5' },
                 { id: 'UE4', label: 'UE4' },
+                { id: 'Unity', label: 'Unity' },
                 { id: 'FAVORITES', label: isKa ? 'რჩეული' : 'Pinned', count: pinnedIds.length },
               ]}
             />

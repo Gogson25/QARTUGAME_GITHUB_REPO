@@ -3084,6 +3084,9 @@ export async function createTestBuildToDisk(params: {
   }
 
   const fmt = params.config.format;
+  if (fmt === 'unity') {
+    throw new Error('Unity test builds are built natively via unityAdapter.build(), not the Unreal patchService.');
+  }
   const { fileName, bytes } = compilePatchPayloadBytes(plan.compiledEntries, fmt, params.targetLang);
   const outputBuffer = Buffer.from(bytes);
   const tVerifyStart = performance.now();

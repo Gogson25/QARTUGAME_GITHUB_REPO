@@ -70,6 +70,69 @@ const DEFAULT_KNOWLEDGE_BASE: KnowledgeBaseEntry[] = [
     tags: ['oodle', 'aes', 'compression', 'archives'],
     updatedAt: '2026-12-23T00:00:00.000Z',
   },
+  {
+    id: 'kb_unity_bundles_addressables',
+    category: 'archives',
+    title: 'Unity AssetBundles (UnityFS) & Addressables',
+    content:
+      'Unity games package assets inside SerializedFiles (.assets, level*), UnityFS AssetBundles (.bundle/.assetbundle with None or LZ4/LZ4HC blocks), and Addressables (StreamingAssets/aa/catalog.json or catalog.bin). QartuGame rebuilds only modified nodes/objects, preserves untouched nodes byte-for-byte, and updates matching catalog hashes without deleting catalogs or blindly disabling integrity checks. Remote Addressables URLs are reported honestly without downloading remote assets.',
+    tags: ['unity', 'assetbundle', 'unityfs', 'lz4', 'addressables', 'catalog'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'kb_unity_localization_tmp',
+    category: 'engine',
+    title: 'Unity Localization Package, Smart Strings & TextMeshPro',
+    content:
+      'Unity Localization pairs SharedTableData (stable numeric m_Id -> key mapping) with locale-specific StringTables and Smart String placeholders ({0}, {name}, plural/cond rules). TextMeshPro rich-text tags (<color>, <sprite>, <b>, <size>) must stay intact. Static TMP font atlases require pre-baked Mkhedruli (U+10D0–U+10FF) and Mtavruli (U+1C90–U+1CBF) glyphs; Dynamic TMP assets and legacy Font (ClassID 128) m_FontData can be upgraded cleanly.',
+    tags: ['unity', 'localization', 'smart-strings', 'tmp', 'fonts', 'georgian'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'kb_unity_mono_il2cpp',
+    category: 'engine',
+    title: 'Unity Mono vs IL2CPP Scripting Runtimes',
+    content:
+      'Mono builds store managed assemblies in <Game>_Data/Managed/. IL2CPP builds compile C# to native code (GameAssembly.dll) with metadata in global-metadata.dat. QartuGame prioritizes asset-based localization (.assets, bundles, StringTables, XLIFF, JSON/XML/CSV/UXML/YAML) and keeps GameAssembly.dll and global-metadata.dat strictly read-only to prevent binary corruption.',
+    tags: ['unity', 'mono', 'il2cpp', 'metadata', 'safety'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'kb_unity_i2_localization',
+    category: 'engine',
+    title: 'Unity I2 Localization (LanguageSourceAsset / CSV)',
+    content:
+      'QartuGame parses and rebuilds I2 Localization directly inside Unity SerializedFiles (TypeTree-backed and stripped canonical binary v2.7/v2.8.x with or without Languages_Touch) as well as exported I2 CSV tables. Term keys and TermTypes are preserved separately from visible text, existing locales remain untouched, and a Georgian (ka) language slot is created or updated with round-trip verification.',
+    tags: ['unity', 'i2', 'localization', 'monobehaviour', 'binary', 'raft', 'firewatch'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'kb_unity_monobehaviour_typetree',
+    category: 'engine',
+    title: 'Unity Custom MonoBehaviour & TypeTree Extraction',
+    content:
+      'When inline TypeTrees are present, QartuGame decodes nested structs, arrays, lists, and parallel key/value dictionaries inside custom MonoBehaviours, classifies player-facing text vs technical identifiers, and patches targeted string paths losslessly while keeping all booleans, numbers, PPtrs, and unknown fields intact. Mono ECMA-335 DLL metadata and IL2CPP global-metadata.dat are inspected read-only.',
+    tags: ['unity', 'monobehaviour', 'typetree', 'dictionary', 'the-forest', 'mono', 'il2cpp'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'kb_unity_tmp_sdf_generator',
+    category: 'fonts',
+    title: 'TextMeshPro (TMP) Georgian SDF Atlas Generation',
+    content:
+      'QartuGame uses opentype.js (MIT) to extract real TTF/OTF vector outlines and rasterize Euclidean Signed Distance Fields (Alpha8 + PNG preview) for Georgian Mkhedruli (U+10D0–U+10F0), Mtavruli (U+1C90–U+1CBF), punctuation, ASCII, and project-specific glyphs, producing TMP_FontAsset JSON descriptors, kerning, multi-atlas overflow pages, fallback linking, and SDF contrast validation. In-place swapping into stripped binary TMP FontAssets without TypeTree/Unity Editor bundle compilation still requires matching schema support.',
+    tags: ['unity', 'tmp', 'textmeshpro', 'sdf', 'atlas', 'georgian', 'fonts'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'kb_unity_extra_frameworks',
+    category: 'engine',
+    title: 'Additional Unity Localization Frameworks',
+    content:
+      'Strong-fingerprint adapters detect and process Smart Localization (RESX/XML), Lean Localization, Polyglot CSV, Yarn Spinner (.yarn/.strings.csv), Dialogue System for Unity (JSON), Fungus CSV, XML language databases, Firewatch-style flat UTF-8 JSON dictionaries, and SQLite localization databases (.db/.sqlite/.sqlite3 via safe copy-based better-sqlite3 rebuilds).',
+    tags: ['unity', 'yarn', 'dialogue-system', 'smart-localization', 'lean', 'polyglot', 'fungus', 'sqlite', 'xml'],
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  },
 ];
 
 export const SQLITE_MIGRATIONS = [
@@ -358,8 +421,9 @@ export class QartuDatabase {
       this.activeDriver = 'sqlite';
       this.driverError = undefined;
       this.migrateFromJsonIfNeeded();
-      if (this.getKnowledgeBase().length === 0) {
-        for (const entry of DEFAULT_KNOWLEDGE_BASE) {
+      const existingKbIds = new Set(this.getKnowledgeBase().map((k) => k.id));
+      for (const entry of DEFAULT_KNOWLEDGE_BASE) {
+        if (!existingKbIds.has(entry.id)) {
           this.saveKnowledgeBaseEntry(entry);
         }
       }
@@ -394,9 +458,12 @@ export class QartuDatabase {
           logs: [],
           settings: {},
         });
-      } else if (this.getKnowledgeBase().length === 0) {
+      } else {
+        const existingKbIds = new Set(this.getKnowledgeBase().map((k) => k.id));
         for (const entry of DEFAULT_KNOWLEDGE_BASE) {
-          this.saveKnowledgeBaseEntry(entry);
+          if (!existingKbIds.has(entry.id)) {
+            this.saveKnowledgeBaseEntry(entry);
+          }
         }
       }
       return { driver: 'json-atomic', driverError: reason };

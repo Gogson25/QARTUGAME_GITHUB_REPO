@@ -1145,10 +1145,10 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                         lang={lang}
                         titleKa="თამაშის ძრავის ამოცნობა"
                         titleEn="Game Engine Detection"
-                        whatKa="Auto-detect განსაზღვრავს Unreal Engine 4/5-ს ფაილების სტრუქტურით."
-                        whatEn="Auto-detect identifies Unreal Engine 4 or 5 from binaries and container layouts."
-                        whyKa="სწორი ძრავი ირჩევს შესაბამის .pak/.utoc ამომღებს და პაჩის საქაღალდეს."
-                        whyEn="Choosing the right engine selects the proper archive reader and mod folder structure."
+                        whatKa="Auto-detect განსაზღვრავს Unreal Engine 4/5-ს და Unity-ს ფაილების სტრუქტურით."
+                        whatEn="Auto-detect identifies Unreal Engine 4/5 or Unity from binaries and container layouts."
+                        whyKa="სწორი ძრავი ირჩევს შესაბამის ამომღებსა და აგების სტრატეგიას."
+                        whyEn="Choosing the right engine selects the proper internal adapter and build strategy."
                       />
                     </label>
                     <Select
@@ -1159,6 +1159,7 @@ export function ImportWizardModal({ open, lang, isDesktop, onClose, onComplete, 
                       <option value="Unknown">Auto-detect</option>
                       <option value="UE5">Unreal Engine 5 (Pak + IoStore)</option>
                       <option value="UE4">Unreal Engine 4 (Pak)</option>
+                      <option value="Unity">Unity (Assets / Bundle / Addressables)</option>
                     </Select>
                   </div>
                   <div className="space-y-1">

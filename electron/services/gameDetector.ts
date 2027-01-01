@@ -12,6 +12,8 @@ import type {
   UnrealPackagingProfile,
 } from '../../src/shared/types.js';
 import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
+import { detectUnityDirectory } from './unityDetector.js';
+import { UnityEngineAdapter } from './unityAdapter.js';
 
 export type DetectedGameCandidate = DetectedGameItem;
 
@@ -578,18 +580,42 @@ export function detectSteamInstallations(): DetectedGameCandidate[] {
           if (fs.existsSync(gameDir) && !seenDirs.has(normKey)) {
             seenDirs.add(normKey);
             const fp = fingerprintGameDirectory(gameDir);
+            let itemEngine = fp.engine;
+            let itemVersion = fp.engineVersion;
+            let itemState = fp.compatibilityState;
+            let itemScore = fp.confidenceScore;
+            let itemSignals = fp.signals;
+            let itemReason = fp.exclusionReason;
+            if (fp.nonUnrealEngine === 'Unity' || fp.compatibilityState === 'unsupported_engine') {
+              const u = detectUnityDirectory(gameDir);
+              if (u.engine === 'Unity' && u.confidenceScore >= 40) {
+                itemEngine = 'Unity';
+                itemVersion = u.engineVersion;
+                itemState = 'verified_unity';
+                itemScore = u.confidenceScore;
+                itemSignals = u.signals;
+                itemReason = undefined;
+              } else if (u.confidenceScore >= 20) {
+                itemEngine = 'Unity';
+                itemVersion = u.engineVersion;
+                itemState = 'possible_unity';
+                itemScore = u.confidenceScore;
+                itemSignals = u.signals;
+                itemReason = 'Insufficient Unity markers for automatic verification.';
+              }
+            }
             candidates.push({
               name: parsed.name,
               gameDir,
               platform: 'steam',
               steamAppId: parsed.appId,
-              engine: fp.engine,
-              engineVersion: fp.engineVersion,
-              compatibilityState: fp.compatibilityState,
+              engine: itemEngine,
+              engineVersion: itemVersion,
+              compatibilityState: itemState,
               packagingProfile: fp.packagingProfile,
-              confidenceScore: fp.confidenceScore,
-              detectionSignals: fp.signals,
-              exclusionReason: fp.exclusionReason,
+              confidenceScore: itemScore,
+              detectionSignals: itemSignals,
+              exclusionReason: itemReason,
             });
           }
         }
@@ -624,19 +650,43 @@ export function detectEpicInstallations(): DetectedGameCandidate[] {
         if (fs.existsSync(parsed.installLocation) && !seenDirs.has(normKey)) {
           seenDirs.add(normKey);
           const fp = fingerprintGameDirectory(parsed.installLocation);
+          let itemEngine = fp.engine;
+          let itemVersion = fp.engineVersion;
+          let itemState = fp.compatibilityState;
+          let itemScore = fp.confidenceScore;
+          let itemSignals = fp.signals;
+          let itemReason = fp.exclusionReason;
+          if (fp.nonUnrealEngine === 'Unity' || fp.compatibilityState === 'unsupported_engine') {
+            const u = detectUnityDirectory(parsed.installLocation);
+            if (u.engine === 'Unity' && u.confidenceScore >= 40) {
+              itemEngine = 'Unity';
+              itemVersion = u.engineVersion;
+              itemState = 'verified_unity';
+              itemScore = u.confidenceScore;
+              itemSignals = u.signals;
+              itemReason = undefined;
+            } else if (u.confidenceScore >= 20) {
+              itemEngine = 'Unity';
+              itemVersion = u.engineVersion;
+              itemState = 'possible_unity';
+              itemScore = u.confidenceScore;
+              itemSignals = u.signals;
+              itemReason = 'Insufficient Unity markers for automatic verification.';
+            }
+          }
           candidates.push({
             name: parsed.displayName,
             gameDir: parsed.installLocation,
             platform: 'epic',
             epicAppName: parsed.appName,
             epicCatalogItemId: parsed.catalogItemId,
-            engine: fp.engine,
-            engineVersion: fp.engineVersion,
-            compatibilityState: fp.compatibilityState,
+            engine: itemEngine,
+            engineVersion: itemVersion,
+            compatibilityState: itemState,
             packagingProfile: fp.packagingProfile,
-            confidenceScore: fp.confidenceScore,
-            detectionSignals: fp.signals,
-            exclusionReason: fp.exclusionReason,
+            confidenceScore: itemScore,
+            detectionSignals: itemSignals,
+            exclusionReason: itemReason,
           });
         }
       } catch {
@@ -663,9 +713,21 @@ export function filterDetectedUnrealGames(
   });
 }
 
+export function filterDetectedSupportedGames(
+  candidates: DetectedGameCandidate[],
+  options?: { includeUncertain?: boolean },
+): DetectedGameCandidate[] {
+  return candidates.filter((item) => {
+    const state = item.compatibilityState;
+    if (state === 'verified_ue4' || state === 'verified_ue5' || state === 'verified_unity') return true;
+    if (options?.includeUncertain && (state === 'possible_unreal' || state === 'possible_unity')) return true;
+    return false;
+  });
+}
+
 export function detectInstalledGames(options?: { includeUncertain?: boolean }): DetectedGameCandidate[] {
   const all = [...detectSteamInstallations(), ...detectEpicInstallations()];
-  return filterDetectedUnrealGames(all, options);
+  return filterDetectedSupportedGames(all, options);
 }
 
 export function getLauncherInstallShortcuts(): LauncherInstallShortcuts {
@@ -732,6 +794,23 @@ export function inspectGameDirectory(rawDir: string): Partial<GameProject> {
     executable = exes[0].fileName;
   }
 
+  // Check Unity Engine automatically when folder is not verified Unreal Engine 4/5
+  if (fp.compatibilityState !== 'verified_ue4' && fp.compatibilityState !== 'verified_ue5') {
+    const unityDet = detectUnityDirectory(gameDir);
+    if (unityDet.engine === 'Unity' && unityDet.confidenceScore >= 40) {
+      const unityAdapter = new UnityEngineAdapter();
+      const unityInspect = unityAdapter.inspect(gameDir);
+      return {
+        ...unityInspect,
+        executable: unityInspect.executable || executable,
+        launchExecutablePath: unityInspect.launchExecutablePath ?? launchExecutablePath,
+        antiCheatDetected,
+        antiCheatName,
+        platform: 'manual',
+      };
+    }
+  }
+
   return {
     name: path.basename(gameDir),
     executable,
@@ -745,6 +824,7 @@ export function inspectGameDirectory(rawDir: string): Partial<GameProject> {
     patchInstallPath,
     patchPathVerified: false,
     platform: 'manual',
+    adapterId: 'unreal-engine-4-5',
   };
 }
 

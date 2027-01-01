@@ -1,5 +1,12 @@
 import type { FontInspectionResult } from './parsers/fontInspector.js';
 import type { SubtitleCue } from './parsers/textFormats.js';
+import type {
+  EngineCapabilityReport,
+  EngineValidationLayers,
+  UnityBuildManifest,
+  UnityDiagnosticIssue,
+  UnityProjectProfile,
+} from './parsers/unity/unityTypes.js';
 
 export type InterfaceLang = 'ka' | 'en';
 
@@ -49,7 +56,7 @@ export type ExtractionCategory =
   | 'unreal_asset_text'
   | 'raw_diagnostic';
 
-export type GameEngineType = 'UE4' | 'UE5' | 'Unknown';
+export type GameEngineType = 'UE4' | 'UE5' | 'Unity' | 'Unknown';
 
 export type PlatformSource = 'steam' | 'epic' | 'manual' | 'file';
 
@@ -85,6 +92,13 @@ export type ResourceType =
   | 'AUDIO_RESOURCE'
   | 'TEXT_RESOURCE'
   | 'UNREAL_ASSET'
+  | 'UNITY_SERIALIZED_ASSET'
+  | 'UNITY_ASSET_BUNDLE'
+  | 'UNITY_ADDRESSABLES'
+  | 'UNITY_LOCALIZATION_TABLE'
+  | 'UNITY_TMP_FONT'
+  | 'UNITY_MANAGED_ASSEMBLY'
+  | 'UNITY_IL2CPP_METADATA'
   | 'OTHER';
 
 export type ArchiveInspectionStatus =
@@ -154,6 +168,13 @@ export interface GameProject {
   detectedProjectRoot?: string;
   adaptivePlan?: UeAdaptiveExtractionPlan;
   buildStrategy?: UeBuildStrategyProfile;
+  // Unified multi-engine metadata (backward-compatible optional fields)
+  adapterId?: string;
+  detectedBuildType?: string;
+  detectedRuntime?: string;
+  detectedPlatform?: string;
+  engineCapabilities?: EngineCapabilityReport;
+  unityProfile?: UnityProjectProfile;
 }
 
 export interface ProjectStats {
@@ -208,7 +229,9 @@ export interface LocalizationTargetInventoryItem {
 export type UnrealCompatibilityState =
   | 'verified_ue4'
   | 'verified_ue5'
+  | 'verified_unity'
   | 'possible_unreal'
+  | 'possible_unity'
   | 'unsupported_engine'
   | 'inaccessible';
 
@@ -279,6 +302,15 @@ export interface ExtractionResourceReport {
     | 'QartuUeHelper'
     | 'textFormat'
     | 'fontInspector'
+    | 'UnitySerializedFile'
+    | 'I2Localization'
+    | 'UnityMonoBehaviour'
+    | 'UnitySQLite'
+    | 'UnityAssetBundle'
+    | 'UnityAddressables'
+    | 'UnityLocalization'
+    | 'UnityFontProcessor'
+    | 'UnityTextParser'
     | 'none';
   rawEntriesFound: number;
   validEntriesCount: number;
@@ -391,7 +423,31 @@ export interface TranslationEntry {
   sourceLang: string;
   targetLang: string;
   filePath: string;
-  assetType: 'locres' | 'string_table' | 'data_table' | 'dialogue' | 'ui' | 'subtitle' | 'uasset' | 'po' | 'csv' | 'json' | 'xml' | 'ini' | 'manifest';
+  assetType:
+    | 'locres'
+    | 'string_table'
+    | 'data_table'
+    | 'dialogue'
+    | 'ui'
+    | 'subtitle'
+    | 'uasset'
+    | 'po'
+    | 'csv'
+    | 'json'
+    | 'xml'
+    | 'ini'
+    | 'manifest'
+    | 'unity_string_table'
+    | 'unity_text_asset'
+    | 'unity_serialized'
+    | 'unity_tmp_text'
+    | 'unity_ui_text'
+    | 'unity_uxml'
+    | 'unity_xliff'
+    | 'unity_yaml'
+    | 'unity_bundle'
+    | 'unity_addressable'
+    | 'unity_strings';
   category: 'dialogue' | 'ui' | 'quest' | 'item' | 'tutorial' | 'subtitle' | 'system' | 'achievement';
   speaker?: string;
   contextNote?: string;
@@ -416,7 +472,21 @@ export interface TranslationEntry {
   archivePath?: string;
   validationStatus?: 'valid' | 'warning' | 'rejected';
   sourceCulture?: string;
-  sourceKind?: 'locres' | 'string_table' | 'data_table' | 'ftext' | 'fstring' | 'subtitle' | 'other';
+  sourceKind?:
+    | 'locres'
+    | 'string_table'
+    | 'data_table'
+    | 'ftext'
+    | 'fstring'
+    | 'subtitle'
+    | 'unity_string_table'
+    | 'unity_text_asset'
+    | 'unity_tmp'
+    | 'unity_ui_text'
+    | 'unity_uxml'
+    | 'unity_xliff'
+    | 'unity_custom'
+    | 'other';
   historyType?: string;
   cultureInvariant?: boolean;
   exportClass?: string;
@@ -1118,7 +1188,7 @@ export interface AudioAsset {
   projectId: string;
   fileName: string;
   internalPath: string;
-  system: 'UnrealAudio' | 'Wwise' | 'FMOD' | 'CRIWARE' | 'WAV' | 'OGG';
+  system: 'UnrealAudio' | 'UnityAudio' | 'Wwise' | 'FMOD' | 'CRIWARE' | 'WAV' | 'OGG';
   durationSec: number;
   speaker?: string;
   linkedStringId?: string;
@@ -1856,6 +1926,10 @@ export interface AutoExtractionSummary {
   skippedTargets?: string[];
   resourceFingerprints?: ResourceFingerprint[];
   warnings: string[];
+  adapterId?: string;
+  engineCapabilities?: EngineCapabilityReport;
+  unityProfile?: UnityProjectProfile;
+  unityDiagnostics?: UnityDiagnosticIssue[];
 }
 
 export type ArtworkSource =
@@ -2040,6 +2114,8 @@ export interface BuildHistoryEntry {
   fontDiagnosis?: FontRenderingReport;
   uassetReconciliation?: UassetReconciliationSummary;
   stageTimingsMs?: BuildStageTimingsMs;
+  unityBuildManifest?: UnityBuildManifest;
+  validationLayers?: EngineValidationLayers;
 }
 
 export interface BuildPatchOptions {
@@ -2051,7 +2127,7 @@ export interface BuildPatchOptions {
 
 export interface TestBuildConfig {
   projectId: string;
-  format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
+  format: 'locres' | 'po' | 'csv' | 'json' | 'pak' | 'unity';
   includeAiDrafts: boolean;
   includeNeedsReview: boolean;
   deployToGame?: boolean;
@@ -2156,6 +2232,8 @@ export interface RestorePoint {
   addedFiles: string[];
   replacedFiles: string[];
   active: boolean;
+  backupDir?: string;
+  restoreManifestPath?: string;
 }
 
 export interface DiagnosticLogEntry {
@@ -2703,14 +2781,14 @@ export interface ElectronQartuAPI {
   buildPatch: (
     projectId: string,
     entries: TranslationEntry[],
-    format: 'locres' | 'po' | 'csv' | 'json' | 'pak',
+    format: 'locres' | 'po' | 'csv' | 'json' | 'pak' | 'unity',
     dryRun: boolean,
     options?: BuildPatchOptions,
   ) => Promise<BuildHistoryEntry>;
   buildAndInstallPatch?: (params: {
     projectId: string;
     entries: TranslationEntry[];
-    format: 'locres' | 'po' | 'csv' | 'json' | 'pak';
+    format: 'locres' | 'po' | 'csv' | 'json' | 'pak' | 'unity';
     options?: BuildPatchOptions;
   }) => Promise<{
     build: BuildHistoryEntry;

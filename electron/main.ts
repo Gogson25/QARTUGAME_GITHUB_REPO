@@ -162,6 +162,7 @@ import {
   verifyActiveRestorePointInstalled,
 } from './services/patchService.js';
 import { detectInstalledTools, UnrealEngineAdapter } from './services/unrealAdapter.js';
+import { getEngineAdapterForDirectory, getUnityEngineAdapter } from './services/engineRegistry.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -387,7 +388,8 @@ function registerIpcHandlers() {
     if (typeof projectId !== 'string' || typeof gameDir !== 'string') {
       throw new Error('Invalid scan arguments');
     }
-    return ueAdapter.scan(
+    const { adapter } = getEngineAdapterForDirectory(gameDir);
+    return adapter.scan(
       projectId,
       gameDir,
       (progress) => {
@@ -1072,6 +1074,100 @@ function registerIpcHandlers() {
       meta: { explicitModsDir, cultureStrategy: p.options?.cultureActivationStrategy, overrideCulture: p.options?.overrideCulture },
     });
 
+    if (project?.engine === 'Unity') {
+      const unityAdapter = getUnityEngineAdapter();
+      const buildId = `unity_build_${Date.now()}`;
+      const outputDir = path.join(testBuildsDir, p.projectId, buildId);
+      const userFonts = db.getUserFonts(p.projectId);
+      const userFontPathsById: Record<string, string> = {};
+      for (const uf of userFonts) {
+        if (uf.storedPath) userFontPathsById[uf.id] = uf.storedPath;
+      }
+      const unityRes = await unityAdapter.build({
+        projectId: p.projectId,
+        gameDir: project.gameDir,
+        outputDir,
+        entries: validEntries,
+        fonts: db.getFonts(p.projectId),
+        userFontPathsById,
+        targetLanguage: project.targetLanguage || 'ka',
+      });
+      const sizeBytes = unityRes.manifest.files.reduce((acc, f) => acc + f.newSizeBytes, 0);
+      const build: BuildHistoryEntry = {
+        id: buildId,
+        projectId: p.projectId,
+        version: project.engineVersion || 'Unity',
+        builtAt: unityRes.manifest.builtAt,
+        outputPath: path.join(outputDir, 'unity-build-manifest.json'),
+        outputDir,
+        sizeBytes,
+        dryRun: false,
+        textCoveragePct:
+          validEntries.length > 0
+            ? Math.round((unityRes.manifest.totalTranslationsApplied / validEntries.length) * 100)
+            : 0,
+        fontCoveragePct: null,
+        audioCoveragePct: null,
+        status: unityRes.validationPassed ? (unityRes.warnings.length > 0 ? 'warning' : 'success') : 'blocked',
+        filesCreated: unityRes.filesCreated,
+        warnings: unityRes.warnings,
+        outputFormat: 'unity',
+        validationPassed: unityRes.validationPassed,
+        validationFailureReasons: unityRes.errors,
+        unityBuildManifest: unityRes.manifest,
+        validationLayers: unityRes.manifest.validationLayers,
+      };
+
+      let installed = false;
+      let restorePoint = undefined;
+      let backupCreated: ProjectBackupRecord | null = null;
+      let error: string | undefined;
+
+      if (!unityRes.validationPassed) {
+        error = `Unity build validation failed: ${unityRes.errors.join(' | ') || 'no valid translated resources produced'}`;
+      } else {
+        const bkp = createProjectBackup({
+          db,
+          projectBackupsRoot,
+          projectId: project.id,
+          trigger: 'pre_patch_install',
+          notes: 'Auto backup before deploying validated Unity localization build',
+        });
+        backupCreated = bkp.backup;
+        const inst = unityAdapter.install({
+          gameDir: project.gameDir,
+          buildResult: unityRes,
+          backupsRoot: backupsDir,
+          projectId: project.id,
+          antiCheatDetected: project.antiCheatDetected,
+          antiCheatName: project.antiCheatName,
+        });
+        installed = inst.installed;
+        error = inst.error;
+        if (inst.installed) {
+          build.installedToGame = true;
+          build.installedModsDir = project.gameDir;
+          build.installedFiles = inst.installedFiles;
+          restorePoint = {
+            id: `rp_unity_${Date.now()}`,
+            projectId: project.id,
+            buildId: build.id,
+            createdAt: new Date().toISOString(),
+            gameVersion: project.engineVersion || 'Unity',
+            originalHashesRecorded: inst.installedFiles.length,
+            replacedFiles: inst.installedFiles.map((f) => path.join(project.gameDir, f)),
+            addedFiles: [],
+            active: true,
+            backupDir: inst.backupDir,
+            restoreManifestPath: inst.restoreManifestPath,
+          };
+          db.saveRestorePoint(restorePoint);
+        }
+      }
+      db.saveBuild(build);
+      return { build, installed, restorePoint, backupCreated, error };
+    }
+
     let build: BuildHistoryEntry;
     try {
       build = await executeMainBuild({
@@ -1205,6 +1301,104 @@ function registerIpcHandlers() {
       counts: { totalEntries: entries.length },
       meta: { deployToGame: p.config.deployToGame, explicitModsDir },
     });
+
+    if (project?.engine === 'Unity') {
+      const unityAdapter = getUnityEngineAdapter();
+      const buildId = `unity_test_${Date.now()}`;
+      const outputDir = path.join(testBuildsDir, p.projectId, buildId);
+      const userFonts = db.getUserFonts(p.projectId);
+      const userFontPathsById: Record<string, string> = {};
+      for (const uf of userFonts) {
+        if (uf.storedPath) userFontPathsById[uf.id] = uf.storedPath;
+      }
+      const unityRes = await unityAdapter.build({
+        projectId: p.projectId,
+        gameDir: project.gameDir,
+        outputDir,
+        entries,
+        fonts: projectFonts,
+        userFontPathsById,
+        targetLanguage: project.targetLanguage ?? 'ka',
+        includeAiDrafts: p.config.includeAiDrafts,
+        includeNeedsReview: p.config.includeNeedsReview,
+      });
+      const sizeBytes = unityRes.manifest.files.reduce((acc, f) => acc + f.newSizeBytes, 0);
+      const build: BuildHistoryEntry = {
+        id: buildId,
+        projectId: p.projectId,
+        version: `Test #${existingTestBuilds + 1}`,
+        builtAt: unityRes.manifest.builtAt,
+        outputPath: path.join(outputDir, 'unity-build-manifest.json'),
+        outputDir,
+        sizeBytes,
+        dryRun: false,
+        textCoveragePct:
+          entries.length > 0
+            ? Math.round((unityRes.manifest.totalTranslationsApplied / entries.length) * 100)
+            : 0,
+        fontCoveragePct: null,
+        audioCoveragePct: null,
+        status: unityRes.validationPassed ? (unityRes.warnings.length > 0 ? 'warning' : 'success') : 'blocked',
+        filesCreated: unityRes.filesCreated,
+        warnings: unityRes.warnings,
+        outputFormat: 'unity',
+        isTestBuild: true,
+        testBuildNumber: existingTestBuilds + 1,
+        workflowStage: p.config.workflowStage,
+        validationPassed: unityRes.validationPassed,
+        validationFailureReasons: unityRes.errors,
+        unityBuildManifest: unityRes.manifest,
+        validationLayers: unityRes.manifest.validationLayers,
+      };
+      let installed = false;
+      let restorePoint = undefined;
+      let backupCreated: ProjectBackupRecord | null = null;
+      let error: string | undefined;
+      if (!unityRes.validationPassed) {
+        error = `Unity test build validation failed: ${unityRes.errors.join(' | ') || 'no valid translated resources produced'}`;
+      } else if (p.config.deployToGame) {
+        const bkp = createProjectBackup({
+          db,
+          projectBackupsRoot,
+          projectId: project.id,
+          trigger: 'pre_patch_install',
+          notes: `Auto backup before deploying Unity Test Build #${build.testBuildNumber}`,
+        });
+        backupCreated = bkp.backup;
+        const inst = unityAdapter.install({
+          gameDir: project.gameDir,
+          buildResult: unityRes,
+          backupsRoot: backupsDir,
+          projectId: project.id,
+          antiCheatDetected: project.antiCheatDetected,
+          antiCheatName: project.antiCheatName,
+        });
+        installed = inst.installed;
+        error = inst.error;
+        if (inst.installed) {
+          build.installedToGame = true;
+          build.installedModsDir = project.gameDir;
+          build.installedFiles = inst.installedFiles;
+          restorePoint = {
+            id: `rp_unity_test_${Date.now()}`,
+            projectId: project.id,
+            buildId: build.id,
+            createdAt: new Date().toISOString(),
+            gameVersion: project.engineVersion || 'Unity',
+            originalHashesRecorded: inst.installedFiles.length,
+            replacedFiles: inst.installedFiles.map((f) => path.join(project.gameDir, f)),
+            addedFiles: [],
+            active: true,
+            backupDir: inst.backupDir,
+            restoreManifestPath: inst.restoreManifestPath,
+          };
+          db.saveRestorePoint(restorePoint);
+        }
+      }
+      db.saveBuild(build);
+      db.saveProject({ ...project, lastTestBuildId: build.id });
+      return { build, installed, restorePoint, backupCreated, error };
+    }
 
     let build: BuildHistoryEntry;
     try {
@@ -1454,6 +1648,15 @@ function registerIpcHandlers() {
       return { restored: false, filesRemoved: 0, filesRestored: 0, error: 'Project or restore point not found.' };
     }
     try {
+      if (rp.restoreManifestPath && fs.existsSync(rp.restoreManifestPath)) {
+        const unityRestore = getUnityEngineAdapter().restore(rp.restoreManifestPath);
+        db.saveRestorePoint({ ...rp, active: false });
+        return {
+          restored: true,
+          filesRemoved: unityRestore.removedNewFiles.length,
+          filesRestored: unityRestore.restoredFiles.length,
+        };
+      }
       const linkedBuild = db.getBuildById(rp.buildId);
       const effectiveGameDir =
         resolveEffectiveUnrealGameRoot(project.gameDir, linkedBuild?.installedModsDir || project.patchInstallPath) ||

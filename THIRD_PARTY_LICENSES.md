@@ -19,3 +19,10 @@
 - **Noto Sans Georgian / Noto Serif Georgian** — SIL Open Font License 1.1
 - **FiraGO** — SIL Open Font License 1.1 (download separately)
 - **DejaVu Sans** — Bitstream Vera / DejaVu License (download separately)
+
+## Built-In Unity Engine Support
+- **QartuGame Unity Adapter (`src/shared/parsers/unity/*`, `electron/services/unity*.ts`)** — First-party pure TypeScript (LZ4 block codec, SerializedFile v14–v22 parser/rebuilder with TypeTree preservation, I2 Localization binary/CSV engine, generic MonoBehaviour/TypeTree patcher, read-only Mono ECMA-335 & IL2CPP metadata inspectors, UnityFS AssetBundle parser/rebuilder, Addressables catalog inspector/updater, multi-framework adapters for Unity Localization / Smart / Lean / Polyglot / Yarn / Dialogue System / Fungus / XML / RESX / flat JSON, and Euclidean TMP SDF atlas rasterizer). No external proprietary or GPL Unity binaries are bundled.
+- **`opentype.js`** (`^2.0.2`, `https://github.com/opentypejs/opentype.js`) — MIT License (pure-JS TrueType/OpenType glyph outline & kerning reader used for Georgian TMP SDF atlas generation).
+- **`@types/opentype.js`** (`^1.3.10`) — MIT License.
+- **`better-sqlite3`** (`^13.2.0`, `https://github.com/WiseLibs/better-sqlite3`) — MIT License (already bundled in QartuGame; also reused for safe copy-based Unity SQLite localization DB inspection/rebuilding).
+
