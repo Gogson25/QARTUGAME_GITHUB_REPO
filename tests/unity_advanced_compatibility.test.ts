@@ -773,12 +773,16 @@ test('End-to-end Raft-like (I2 binary + TMP), Forest-like (TypeTree MonoBehaviou
 
     // 4. Confirm new KB entries seed cleanly into QartuDatabase without wiping existing data
     const db = new QartuDatabase(path.join(tmpRoot, 'kb_test_dir'));
-    await db.init();
-    const kbIds = db.getKnowledgeBase().map((k) => k.id);
-    assert.ok(kbIds.includes('kb_unity_i2_localization'));
-    assert.ok(kbIds.includes('kb_unity_monobehaviour_typetree'));
-    assert.ok(kbIds.includes('kb_unity_tmp_sdf_generator'));
-    assert.ok(kbIds.includes('kb_unity_extra_frameworks'));
+    try {
+      await db.init();
+      const kbIds = db.getKnowledgeBase().map((k) => k.id);
+      assert.ok(kbIds.includes('kb_unity_i2_localization'));
+      assert.ok(kbIds.includes('kb_unity_monobehaviour_typetree'));
+      assert.ok(kbIds.includes('kb_unity_tmp_sdf_generator'));
+      assert.ok(kbIds.includes('kb_unity_extra_frameworks'));
+    } finally {
+      db.close();
+    }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

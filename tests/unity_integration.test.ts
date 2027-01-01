@@ -652,7 +652,8 @@ test('End-to-end Unity pipeline runs via unified autoAnalyzeAndExtractGame, rebu
 
     // 7. Database backward compatibility: stores Unity project + Unreal project together
     const db = new QartuDatabase(path.join(root, 'db'));
-    await db.init();
+    try {
+      await db.init();
     const unityProject: GameProject = {
       id: 'proj_unity_e2e',
       name: 'MyUnityGame',
@@ -710,6 +711,8 @@ test('End-to-end Unity pipeline runs via unified autoAnalyzeAndExtractGame, rebu
     db.saveEntries('proj_unity_e2e', translatedEntries);
     assert.equal(db.getProjects().find((p) => p.id === 'proj_unity_e2e')?.engine, 'Unity');
     assert.ok(db.getKnowledgeBase().some((k) => k.id === 'kb_unity_bundles_addressables'));
-    db.close();
+    } finally {
+      db.close();
+    }
   });
 });
