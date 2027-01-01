@@ -2052,14 +2052,15 @@ internal static class Program
             var extractedFiles = new List<string>();
             string normalizedRoot = Path.GetFullPath(outputDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-            foreach (var kv in provider.Files)
+            foreach (var file in provider.Files.Values)
             {
-                if (!IsLocalizationRelevantVirtualPath(kv.Key)) continue;
-                string rel = kv.Key.TrimStart('/', '\\').Replace('/', Path.DirectorySeparatorChar);
+                string fileKey = file.Path;
+                if (!IsLocalizationRelevantVirtualPath(fileKey)) continue;
+                string rel = fileKey.TrimStart('/', '\\').Replace('/', Path.DirectorySeparatorChar);
                 string target = Path.GetFullPath(Path.Combine(outputDir, rel));
                 if (!target.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase)) continue;
 
-                byte[]? bytes = kv.Value.SafeRead();
+                byte[]? bytes = file.SafeRead();
                 if (bytes is null || bytes.Length == 0) continue;
 
                 string? parent = Path.GetDirectoryName(target);
@@ -2794,21 +2795,22 @@ internal static class Program
                 var pairedUfontToParent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var ufontBasePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                foreach (var kv in provider.Files)
+                foreach (var file in provider.Files.Values)
                 {
-                    string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
-                    string lower = vPath.ToLowerInvariant();
-                    if (lower.EndsWith(".ufont"))
-                    {
-                        ufontBasePaths.Add(lower[..^6]);
-                    }
+                    if (!file.Name.EndsWith(".ufont", StringComparison.OrdinalIgnoreCase)) continue;
+                    string vPath = file.Path.TrimStart('/', '\\').Replace('\\', '/');
+                    ufontBasePaths.Add(vPath.ToLowerInvariant()[..^6]);
                 }
 
-                foreach (var kv in provider.Files)
+                foreach (var file in provider.Files.Values)
                 {
-                    string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
+                    string fileNameLower = file.Name.ToLowerInvariant();
+                    bool isDirectName = fileNameLower.EndsWith(".ttf") || fileNameLower.EndsWith(".otf") || fileNameLower.EndsWith(".ufont");
+                    if (!isDirectName && !fileNameLower.EndsWith(".uasset")) continue;
+                    string rawKey = file.Path;
+                    string vPath = rawKey.TrimStart('/', '\\').Replace('\\', '/');
                     string lower = vPath.ToLowerInvariant();
-                    bool isDirectFontFile = lower.EndsWith(".ttf") || lower.EndsWith(".otf") || lower.EndsWith(".ufont");
+                    bool isDirectFontFile = isDirectName;
                     string noUassetExtLower = lower.EndsWith(".uasset") ? lower[..^7] : lower;
                     string fileNoExt = Path.GetFileNameWithoutExtension(lower);
                     bool isExplicitFontHint = ufontBasePaths.Contains(noUassetExtLower)
@@ -2827,7 +2829,7 @@ internal static class Program
 
                     if (!isDirectFontFile && !isFontUassetHint) continue;
 
-                    byte[]? bytes = kv.Value.SafeRead();
+                    byte[]? bytes = file.SafeRead();
                     if (bytes is null || bytes.Length == 0) continue;
 
                     if (lower.EndsWith(".ttf") || lower.EndsWith(".otf"))
@@ -2909,7 +2911,7 @@ internal static class Program
                         File.WriteAllBytes(tempUasset, bytes);
 
                         string noExtVirtual = vPath[..^7];
-                        string rawNoExtKey = kv.Key.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? kv.Key[..^7] : kv.Key;
+                        string rawNoExtKey = rawKey.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? rawKey[..^7] : rawKey;
                         bool hasCompanionUfont = false;
                         foreach (string compExt in new[] { ".uexp", ".ubulk", ".ufont" })
                         {
@@ -2984,18 +2986,18 @@ internal static class Program
                 if (fontCandidates.Count > 0)
                 {
                     int uiScanned = 0;
-                    foreach (var kv in provider.Files)
+                    foreach (var file in provider.Files.Values)
                     {
                         if (uiScanned >= 500) break;
-                        string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
+                        if (!file.Name.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)) continue;
+                        string vPath = file.Path.TrimStart('/', '\\').Replace('\\', '/');
                         string lower = vPath.ToLowerInvariant();
-                        if (!lower.EndsWith(".uasset")) continue;
                         // Skip Engine UI widgets to avoid reading hundreds of engine assets unnecessarily
                         if (lower.StartsWith("engine/") || lower.Contains("/engine/content/")) continue;
                         if (!IsUiWidgetCandidatePath(lower)) continue;
                         uiScanned++;
 
-                        byte[]? bytes = kv.Value.SafeRead();
+                        byte[]? bytes = file.SafeRead();
                         if (bytes is null || bytes.Length == 0 || bytes.Length > 1536 * 1024) continue;
                         string ascii = Encoding.Latin1.GetString(bytes);
 
@@ -3462,16 +3464,16 @@ internal static class Program
         Directory.CreateDirectory(outputDir);
         using (provider)
         {
-            foreach (var kv in provider.Files)
+            foreach (var file in provider.Files.Values)
             {
-                string vPath = kv.Key.TrimStart('/', '\\').Replace('\\', '/');
-                string ext = Path.GetExtension(vPath);
+                string ext = Path.GetExtension(file.Name);
                 if (!allowedExts.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase))) continue;
 
+                string vPath = file.Path.TrimStart('/', '\\').Replace('\\', '/');
                 string norm = NormalizeVirtualPackagePath(vPath);
                 if (!targetSet.Contains(norm)) continue;
 
-                byte[]? bytes = kv.Value.SafeRead();
+                byte[]? bytes = file.SafeRead();
                 if (bytes is null || bytes.Length == 0) continue;
 
                 string dest = Path.Combine(outputDir, vPath.Replace('/', Path.DirectorySeparatorChar));

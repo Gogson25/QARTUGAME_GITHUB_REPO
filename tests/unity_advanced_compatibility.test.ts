@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 
 import {
@@ -60,6 +62,12 @@ import {
 } from '../electron/services/unitySqliteLocalization.js';
 import { UnityEngineAdapter } from '../electron/services/unityAdapter.js';
 import { QartuDatabase } from '../electron/services/database.js';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const NOTO_GEORGIAN_FIXTURE_REL = path.join('fixtures', 'fonts', 'NotoSerifGeorgian-Regular.ttf');
+const NOTO_GEORGIAN_FIXTURE_PATH = path.resolve(TEST_DIR, NOTO_GEORGIAN_FIXTURE_REL);
+const NOTO_GEORGIAN_OFL_PATH = path.resolve(TEST_DIR, 'fixtures', 'fonts', 'OFL.txt');
+const NOTO_GEORGIAN_EXPECTED_SHA256 = '4489ca2f28b4a79b16bc8ba6a857a8cd14857e04a14b8fa1031b7b84a00fe537';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -572,9 +580,14 @@ test('SQLite localization database extracts read-only and rebuilds safely via co
 });
 
 test('Real TMP Georgian SDF Font Asset generator rasterizes genuine NotoSerifGeorgian outlines with PNG and fallback validation', () => {
-  const notoPath = '/usr/share/fonts/truetype/noto/NotoSerifGeorgian-Regular.ttf';
-  assert.ok(fs.existsSync(notoPath), 'NotoSerifGeorgian-Regular.ttf should be available in test environment');
+  const notoPath = NOTO_GEORGIAN_FIXTURE_PATH;
+  assert.ok(fs.existsSync(notoPath), `Portable fixture missing: ${notoPath}`);
+  assert.ok(fs.existsSync(NOTO_GEORGIAN_OFL_PATH), `SIL OFL 1.1 notice missing: ${NOTO_GEORGIAN_OFL_PATH}`);
+  const winStylePath = path.win32.join('D:\\repo', 'tests', 'fixtures', 'fonts', 'NotoSerifGeorgian-Regular.ttf');
+  assert.equal(winStylePath, 'D:\\repo\\tests\\fixtures\\fonts\\NotoSerifGeorgian-Regular.ttf');
   const fontBytes = fs.readFileSync(notoPath);
+  const actualSha256 = crypto.createHash('sha256').update(fontBytes).digest('hex');
+  assert.equal(actualSha256, NOTO_GEORGIAN_EXPECTED_SHA256, 'Bundled NotoSerifGeorgian-Regular.ttf SHA-256 mismatch');
 
   const sdf = generateTmpSdfFontAsset(fontBytes, {
     assetName: 'NotoSerifGeorgian-Regular SDF',
@@ -613,7 +626,7 @@ test('Real TMP Georgian SDF Font Asset generator rasterizes genuine NotoSerifGeo
 test('End-to-end Raft-like (I2 binary + TMP), Forest-like (TypeTree MonoBehaviour), and Firewatch-like (I2 + external JSON) fixtures rebuild and verify', async () => {
   const adapter = new UnityEngineAdapter();
   const tmpRoot = makeTempDir('qartu-unity-games-');
-  const notoPath = '/usr/share/fonts/truetype/noto/NotoSerifGeorgian-Regular.ttf';
+  const notoPath = NOTO_GEORGIAN_FIXTURE_PATH;
 
   try {
     // 1. Raft-like: I2 binary LanguageSource in Raft_Data/resources.assets + TMP descriptor + Georgian SDF generation
@@ -657,6 +670,9 @@ test('End-to-end Raft-like (I2 binary + TMP), Forest-like (TypeTree MonoBehaviou
     assert.equal(raftBuild.validationPassed, true, `Raft build errors: ${raftBuild.errors.join('; ')}`);
     assert.ok(raftBuild.filesCreated.some((f) => f.includes('TMP_Georgian_Fonts/') && f.endsWith('.json')));
     assert.ok(raftBuild.filesCreated.some((f) => f.includes('TMP_Georgian_Fonts/') && f.endsWith('.png')));
+    assert.ok(raftBuild.filesCreated.some((f) => f.includes('TMP_Georgian_Fonts/') && f.endsWith('.alpha8')));
+    assert.ok(raftBuild.manifest.totalFontChanges >= 1);
+    assert.ok(raftBuild.warnings.some((w) => w.includes('awaits integration into binary Unity TMP_FontAsset')));
 
     // 2. The Forest-like: TypeTree custom MonoBehaviour dictionary inside sharedassets0.assets
     const forestDir = path.join(tmpRoot, 'TheForest');
@@ -763,6 +779,72 @@ test('End-to-end Raft-like (I2 binary + TMP), Forest-like (TypeTree MonoBehaviou
     assert.ok(kbIds.includes('kb_unity_monobehaviour_typetree'));
     assert.ok(kbIds.includes('kb_unity_tmp_sdf_generator'));
     assert.ok(kbIds.includes('kb_unity_extra_frameworks'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Unity adapter distinguishes optional no-font build, missing explicit font path, and invalid font bytes', async () => {
+  const adapter = new UnityEngineAdapter();
+  const tmpRoot = makeTempDir('qartu-unity-font-diag-');
+
+  try {
+    const gameDir = path.join(tmpRoot, 'FontDiagGame');
+    const dataDir = path.join(gameDir, 'FontDiagGame_Data');
+    const locDir = path.join(dataDir, 'StreamingAssets', 'Localization');
+    fs.mkdirSync(locDir, { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'UnityPlayer.dll'), Buffer.alloc(64));
+    fs.writeFileSync(path.join(locDir, 'en.json'), JSON.stringify({ Start: 'Start Game' }), 'utf-8');
+
+    const ext = await adapter.extract({ projectId: 'font_diag', gameDir });
+    const entry = ext.entries.find((e) => e.sourceText === 'Start Game');
+    assert.ok(entry);
+    entry.translatedText = 'თამაშის დაწყება';
+    entry.status = 'verified';
+
+    // 1. Optional no-font build: no missing/invalid font warning, no TMP outputs
+    const noFontBuild = await adapter.build({
+      projectId: 'font_diag',
+      gameDir,
+      outputDir: path.join(tmpRoot, 'out_no_font'),
+      entries: [entry],
+    });
+    assert.equal(noFontBuild.validationPassed, true);
+    assert.equal(noFontBuild.manifest.totalFontChanges, 0);
+    assert.equal(noFontBuild.warnings.some((w) => /missing|invalid|TMP SDF/i.test(w)), false);
+
+    // 2. Explicit missing font path: reported clearly while preserving translation build
+    const missingFontPath = path.join(tmpRoot, 'nonexistent', 'MissingGeorgian.ttf');
+    const missingBuild = await adapter.build({
+      projectId: 'font_diag',
+      gameDir,
+      outputDir: path.join(tmpRoot, 'out_missing_font'),
+      entries: [entry],
+      userFontPathsById: { missing_id: missingFontPath },
+    });
+    assert.equal(missingBuild.validationPassed, true);
+    assert.equal(missingBuild.manifest.totalFontChanges, 0);
+    assert.ok(
+      missingBuild.warnings.some((w) => w.includes('missing') && w.includes('missing_id') && w.includes('MissingGeorgian.ttf')),
+      `Expected missing font warning, got: ${missingBuild.warnings.join(' | ')}`,
+    );
+
+    // 3. Invalid font bytes: reported clearly without fabricating TMP output
+    const badFontPath = path.join(tmpRoot, 'corrupt.ttf');
+    fs.writeFileSync(badFontPath, Buffer.from('not a real font file!'));
+    const badBuild = await adapter.build({
+      projectId: 'font_diag',
+      gameDir,
+      outputDir: path.join(tmpRoot, 'out_bad_font'),
+      entries: [entry],
+      userFontPathsById: { corrupt_id: badFontPath },
+    });
+    assert.equal(badBuild.validationPassed, true);
+    assert.equal(badBuild.manifest.totalFontChanges, 0);
+    assert.ok(
+      badBuild.warnings.some((w) => w.includes('corrupt.ttf') && w.includes('corrupt_id')),
+      `Expected invalid font warning, got: ${badBuild.warnings.join(' | ')}`,
+    );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

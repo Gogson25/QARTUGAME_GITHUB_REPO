@@ -16,7 +16,8 @@
 - **FFmpeg** (`https://github.com/FFmpeg/FFmpeg`) — LGPL-2.1+
 
 ## Georgian Fonts
-- **Noto Sans Georgian / Noto Serif Georgian** — SIL Open Font License 1.1
+- **Noto Sans Georgian / Noto Serif Georgian** — SIL Open Font License 1.1 (Copyright 2010, 2012–2020 Google Inc.; 2015–2020 Google LLC; source: `https://github.com/googlei18n/noto-fonts`)
+  - Test fixture only (excluded from production installer): `tests/fixtures/fonts/NotoSerifGeorgian-Regular.ttf` (`61452` bytes, SHA-256: `4489ca2f28b4a79b16bc8ba6a857a8cd14857e04a14b8fa1031b7b84a00fe537`, license notice: `tests/fixtures/fonts/OFL.txt`).
 - **FiraGO** — SIL Open Font License 1.1 (download separately)
 - **DejaVu Sans** — Bitstream Vera / DejaVu License (download separately)
 

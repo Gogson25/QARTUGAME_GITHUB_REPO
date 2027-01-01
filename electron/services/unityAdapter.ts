@@ -2317,19 +2317,31 @@ export class UnityEngineAdapter implements EngineAdapter {
     }
 
     // Generate real TextMeshPro Georgian SDF Font Assets when a Georgian TTF/OTF font is provided
-    const userFontPaths = Object.values(params.userFontPathsById ?? {}).filter((p) => p && fs.existsSync(p));
-    if (userFontPaths.length > 0) {
+    const requestedUserFonts = Object.entries(params.userFontPathsById ?? {})
+      .map(([fontId, fontPath]) => ({ fontId, fontPath: typeof fontPath === 'string' ? fontPath.trim() : '' }))
+      .filter((item) => item.fontPath.length > 0);
+    if (requestedUserFonts.length > 0) {
       const kaTexts = validEntries.map((e) => e.translatedText).filter(Boolean);
       const srcTexts = validEntries.map((e) => e.sourceText).filter(Boolean);
       const sdfOutDir = path.join(outputDir, 'TMP_Georgian_Fonts');
-      fs.mkdirSync(sdfOutDir, { recursive: true });
       const seenFonts = new Set<string>();
-      for (const fontPath of userFontPaths) {
-        if (seenFonts.has(fontPath)) continue;
-        seenFonts.add(fontPath);
+      for (const { fontId, fontPath } of requestedUserFonts) {
+        if (!fs.existsSync(fontPath)) {
+          warnings.push(`Explicitly selected user font file is missing (id=${fontId}): ${fontPath}`);
+          continue;
+        }
+        const resolvedFontKey = path.resolve(fontPath).toLowerCase();
+        if (seenFonts.has(resolvedFontKey)) continue;
+        seenFonts.add(resolvedFontKey);
+        const baseName = path.basename(fontPath, path.extname(fontPath));
         try {
+          const stat = fs.statSync(fontPath);
+          if (!stat.isFile() || stat.size < 12) {
+            warnings.push(`Selected user font data is invalid (id=${fontId}, file=${path.basename(fontPath)}): file is empty or too small.`);
+            continue;
+          }
           const fontBytes = fs.readFileSync(fontPath);
-          const baseName = path.basename(fontPath, path.extname(fontPath));
+          fs.mkdirSync(sdfOutDir, { recursive: true });
           const sdf = generateTmpSdfFontAsset(fontBytes, {
             assetName: `${baseName} SDF`,
             pointSize: 32,
@@ -2354,8 +2366,11 @@ export class UnityEngineAdapter implements EngineAdapter {
           if (!sdf.validation.valid) {
             warnings.push(`TMP SDF validation warnings for ${baseName}: ${sdf.validation.errors.join('; ')}`);
           }
+          warnings.push(
+            `TMP SDF font asset generated for ${baseName} (${jsonRel}) and awaits integration into binary Unity TMP_FontAsset/AssetBundle resources.`,
+          );
         } catch (err) {
-          warnings.push(`TMP SDF generation failed for ${path.basename(fontPath)}: ${err instanceof Error ? err.message : String(err)}`);
+          warnings.push(`TMP SDF generation failed for ${path.basename(fontPath)} (id=${fontId}): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }
