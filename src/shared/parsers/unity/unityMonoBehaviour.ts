@@ -16,6 +16,7 @@ import {
   type UnityValue,
   writeObjectByTypeTree,
 } from './unityTypeTree.js';
+import { inspectUnityTextQuality } from './unityLocalization.js';
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -33,6 +34,7 @@ export interface MonoAssemblyMetadataSummary {
   runtimeVersion?: string;
   typeCount: number;
   localizationClasses: MonoAssemblyClassInfo[];
+  compilerGeneratedSkipped?: number;
   warnings: string[];
 }
 
@@ -58,6 +60,8 @@ export interface MonoBehaviourTextEntry {
   fieldPath: string;
   /** Logical key when found inside a key/value pair or dictionary entry */
   logicalKey?: string;
+  /** Optional speaker/character context linked from sibling fields in dialogue structs */
+  speaker?: string;
   text: string;
   classification: UnityTextCandidateClassification;
   classificationReason: string;
@@ -224,6 +228,7 @@ export function inspectMonoAssemblyMetadata(
 
     const safeTypeCount = Math.min(typeDefCount, 100_000);
     const localizationClasses: MonoAssemblyClassInfo[] = [];
+    let compilerGeneratedSkipped = 0;
 
     for (let i = 0; i < safeTypeCount; i += 1) {
       const rOff = typeDefStart + i * typeDefRowSize;
@@ -240,12 +245,17 @@ export function inspectMonoAssemblyMetadata(
       const namespace = readCStringHeap(bytes, stringsOff, stringsSize, nsIdx);
       const fullName = namespace ? `${namespace}.${name}` : name;
 
+      const isCompilerGenerated = isCompilerGeneratedClrTypeName(name);
       const looksLikeLocalization =
         /(i2\.loc|languagesource|localiz|translation|languagedb|languagemanager|languagedata|stringtable|dialogue|subtitle|caption|smartlocalization|lean\.localization|polyglot|fungus|pixelcrushers|yarn)/i.test(
           fullName,
         );
 
       if (looksLikeLocalization) {
+        if (isCompilerGenerated) {
+          compilerGeneratedSkipped += 1;
+          continue;
+        }
         const fields: string[] = [];
         const fStart = Math.max(1, fieldList);
         const fEnd = Math.min(fieldCount + 1, nextFieldList);
@@ -266,12 +276,24 @@ export function inspectMonoAssemblyMetadata(
       runtimeVersion,
       typeCount: typeDefCount,
       localizationClasses,
+      compilerGeneratedSkipped,
       warnings,
     };
   } catch (err) {
     warnings.push(`Failed parsing Mono assembly metadata: ${err instanceof Error ? err.message : String(err)}`);
     return { assemblyName, valid: false, typeCount: 0, localizationClasses: [], warnings };
   }
+}
+
+function isCompilerGeneratedClrTypeName(name: string): boolean {
+  if (!name) return true;
+  if (name.startsWith('<')) return true;
+  if (name.includes('<>')) return true;
+  if (name.includes('__DisplayClass')) return true;
+  if (name.includes('__AnonymousType')) return true;
+  if (/\bd__\d+$/.test(name)) return true;
+  if (name.startsWith('__StaticArrayInitTypeSize')) return true;
+  return false;
 }
 
 // ============================================================================
@@ -347,19 +369,33 @@ export function inspectIl2CppGlobalMetadata(bytes: Uint8Array): Il2CppMetadataSu
   }
 
   // Approximate entry counts cleanly using version-standard header slots
-  const stringLiteralCount = Math.max(0, Math.floor(stringLiteralCountBytes / 8));
+  // In v24–v31+, header starts with magic(4), version(4), stringLiteralOffset(4), stringLiteralSize(4),
+  // stringLiteralDataOffset(4), stringLiteralDataSize(4), stringOffset(4), stringSize(4), ...
+  const stringLiteralCount =
+    stringLiteralOffset >= 0 && stringLiteralCountBytes > 0 && stringLiteralOffset + stringLiteralCountBytes <= bytes.length
+      ? Math.floor(stringLiteralCountBytes / 8)
+      : 0;
   let typeDefinitionCount = 0;
   let fieldCount = 0;
   if (bytes.length >= 176) {
-    // Field definitions size sits near offset 0x80..0x8c, typeDefinitions near 0xa0..0xac in v24–v31
-    const fieldSize = view.getInt32(version >= 27 ? 0x84 : 0x84, true);
-    const typeSize = view.getInt32(version >= 27 ? 0xa4 : 0xa4, true);
-    if (fieldSize > 0 && fieldSize < bytes.length) fieldCount = Math.floor(fieldSize / 12);
-    if (typeSize > 0 && typeSize < bytes.length) typeDefinitionCount = Math.floor(typeSize / (version >= 27 ? 88 : 92));
+    // Field definitions size sits at 0x84, typeDefinitions size at 0xa4 across v24–v31.
+    // Struct sizes: field=12 bytes, typeDefinition=88 bytes (v27+) / 92 bytes (v24–v26).
+    const fieldOff = view.getInt32(0x80, true);
+    const fieldSize = view.getInt32(0x84, true);
+    const typeOff = view.getInt32(0xa0, true);
+    const typeSize = view.getInt32(0xa4, true);
+    if (fieldOff >= 0 && fieldSize > 0 && fieldOff + fieldSize <= bytes.length) {
+      fieldCount = Math.floor(fieldSize / 12);
+    }
+    if (typeOff >= 0 && typeSize > 0 && typeOff + typeSize <= bytes.length) {
+      const structSize = version >= 27 ? 88 : 92;
+      typeDefinitionCount = Math.floor(typeSize / structSize);
+    }
   }
 
-  void stringLiteralOffset;
-  warnings.push('IL2CPP metadata inspected read-only; compiled GameAssembly.dll code literals are never modified.');
+  warnings.push(
+    'IL2CPP metadata inspected read-only (structural discovery only — not extracted player-facing text; GameAssembly.dll is never modified).',
+  );
 
   return {
     valid: true,
@@ -390,6 +426,17 @@ export function classifyMonoBehaviourTextCandidate(
   const lastSegment = fieldPath.split(/[.[\]]+/).filter(Boolean).pop() ?? '';
   if (TECHNICAL_FIELD_NAMES.test(lastSegment)) {
     return { classification: 'technical', reason: `Field "${lastSegment}" is a technical identifier.` };
+  }
+  const quality = inspectUnityTextQuality(trimmed);
+  if (!quality.usable) {
+    return { classification: 'technical', reason: quality.reason ?? 'Rejected by text-quality check.' };
+  }
+  // Reject raw embedded JSON/XML document blobs stored in a generic string field
+  if (
+    trimmed.length >= 120 &&
+    ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))
+  ) {
+    return { classification: 'technical', reason: 'Looks like a raw serialized JSON blob rather than plain dialogue.' };
   }
   // File paths, URLs, GUIDs, hex hashes, Unity asset paths
   if (/^(https?:\/\/|Assets\/|Packages\/|Resources\/|StreamingAssets\/)/i.test(trimmed)) {
@@ -454,7 +501,7 @@ export function extractMonoBehaviourTextEntries(params: {
   const scriptClassName = params.scriptClassName || objectName;
   const entries: MonoBehaviourTextEntry[] = [];
 
-  const visit = (val: UnityValue, fieldPath: string, logicalKey?: string): void => {
+  const visit = (val: UnityValue, fieldPath: string, logicalKey?: string, speaker?: string): void => {
     if (typeof val === 'string') {
       const cls = classifyMonoBehaviourTextCandidate(fieldPath, val, scriptClassName);
       if (cls.classification === 'technical') return;
@@ -467,6 +514,7 @@ export function extractMonoBehaviourTextEntries(params: {
         scriptClassName,
         fieldPath,
         logicalKey,
+        speaker,
         text: val,
         classification: cls.classification,
         classificationReason: cls.reason,
@@ -476,7 +524,7 @@ export function extractMonoBehaviourTextEntries(params: {
 
     if (Array.isArray(val)) {
       for (let i = 0; i < val.length; i += 1) {
-        visit(val[i], `${fieldPath}[${i}]`, logicalKey ? `${logicalKey}[${i}]` : undefined);
+        visit(val[i], `${fieldPath}[${i}]`, logicalKey ? `${logicalKey}[${i}]` : undefined, speaker);
       }
       return;
     }
@@ -494,7 +542,7 @@ export function extractMonoBehaviourTextEntries(params: {
         skipKeys.add(valsFieldName);
         for (let i = 0; i < valsArr.length; i += 1) {
           const k = typeof keysArr[i] === 'string' ? (keysArr[i] as string) : String(keysArr[i] ?? i);
-          visit(valsArr[i], `${fieldPath ? `${fieldPath}.` : ''}${valsFieldName}[${i}]`, k);
+          visit(valsArr[i], `${fieldPath ? `${fieldPath}.` : ''}${valsFieldName}[${i}]`, k, speaker);
         }
       }
 
@@ -507,14 +555,37 @@ export function extractMonoBehaviourTextEntries(params: {
         : typeof obj.Term === 'string' ? obj.Term
         : logicalKey;
 
+      // Capture dialogue speaker / character / actor context for sibling narrative lines
+      const speakerRaw =
+        typeof obj.speaker === 'string' && obj.speaker.trim() ? obj.speaker.trim()
+        : typeof obj.Speaker === 'string' && obj.Speaker.trim() ? obj.Speaker.trim()
+        : typeof obj.character === 'string' && obj.character.trim() ? obj.character.trim()
+        : typeof obj.actor === 'string' && obj.actor.trim() ? obj.actor.trim()
+        : typeof obj.npc === 'string' && obj.npc.trim() ? obj.npc.trim()
+        : undefined;
+      const localSpeaker = speakerRaw ?? speaker;
+      const hasSiblingDialogueText =
+        typeof obj.text === 'string' ||
+        typeof obj.Text === 'string' ||
+        typeof obj.line === 'string' ||
+        typeof obj.Line === 'string' ||
+        typeof obj.dialogue === 'string' ||
+        typeof obj.subtitle === 'string' ||
+        typeof obj.caption === 'string' ||
+        typeof obj.value === 'string' ||
+        typeof obj.Value === 'string';
+
       for (const [k, v] of Object.entries(obj)) {
         if (skipKeys.has(k)) continue;
         if (k === 'm_GameObject' || k === 'm_Script' || k === 'm_Enabled' || k === 'm_ObjectHideFlags') continue;
-        if ((k === 'key' || k === 'Key' || k === 'term' || k === 'Term') && (typeof obj.value === 'string' || typeof obj.Value === 'string' || typeof obj.text === 'string' || typeof obj.Text === 'string')) {
+        if ((k === 'key' || k === 'Key' || k === 'term' || k === 'Term') && hasSiblingDialogueText) {
           continue; // Keep key untouched; extract only value/text!
         }
+        if ((k === 'speaker' || k === 'Speaker' || k === 'character' || k === 'actor' || k === 'npc') && hasSiblingDialogueText) {
+          continue; // Preserve speaker as context metadata instead of emitting an isolated identifier row
+        }
         const nextPath = fieldPath ? `${fieldPath}.${k}` : k;
-        visit(v, nextPath, localKey);
+        visit(v, nextPath, localKey, localSpeaker);
       }
     }
   };

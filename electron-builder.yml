@@ -31,6 +31,8 @@ extraResources:
     to: icon.svg
   - from: tools-bundle/uehelper
     to: tools/uehelper
+  - from: tools-bundle/unityhelper
+    to: tools/unityhelper
 win:
   target:
     - target: nsis

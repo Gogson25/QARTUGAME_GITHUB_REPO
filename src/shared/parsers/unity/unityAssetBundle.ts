@@ -3,6 +3,10 @@ import {
   decompressLz4Block,
   MAX_UNITY_DECOMPRESSED_BYTES,
 } from './unityCompression.js';
+import {
+  compressUnityLzma,
+  decompressUnityLzma,
+} from './unityLzma.js';
 import type {
   UnityBundleBlockInfo,
   UnityBundleNode,
@@ -202,9 +206,59 @@ export function detectUnityAssetBundleSignature(
   return null;
 }
 
+export interface UnityAssetBundleHeaderInfo {
+  signature: 'UnityFS' | 'UnityRaw' | 'UnityWeb';
+  formatVersion?: number;
+  playerVersion?: string;
+  engineVersion?: string;
+  totalFileSize?: number;
+  compressedBlocksInfoSize?: number;
+  uncompressedBlocksInfoSize?: number;
+  flags?: number;
+  blocksInfoCompression?: UnityCompressionType;
+  blocksInfoAtEnd?: boolean;
+  needsPaddingAtStart?: boolean;
+}
+
 /**
- * Parses a UnityFS AssetBundle archive (v6, v7, v8), supporting None and LZ4/LZ4HC compression.
- * LZMA/LZHAM blocks are accurately detected and reported with a structured error.
+ * Inspects a Unity AssetBundle header without decompressing its storage blocks.
+ * Useful for diagnostics, compression reporting (distinguishing LZMA vs LZHAM),
+ * and safe handling of legacy UnityRaw/UnityWeb archives.
+ */
+export function inspectUnityAssetBundleHeader(bytes: Uint8Array): UnityAssetBundleHeaderInfo | null {
+  const sig = detectUnityAssetBundleSignature(bytes);
+  if (!sig) return null;
+  if (sig !== 'UnityFS') {
+    return { signature: sig };
+  }
+  const reader = new BeReader(bytes);
+  reader.readCString(16);
+  const formatVersion = reader.readU32();
+  const playerVersion = reader.readCString(64);
+  const engineVersion = reader.readCString(64);
+  const totalFileSize = Number(reader.readU64());
+  const compressedBlocksInfoSize = reader.readU32();
+  const uncompressedBlocksInfoSize = reader.readU32();
+  const flags = reader.readU32();
+  return {
+    signature: 'UnityFS',
+    formatVersion,
+    playerVersion,
+    engineVersion,
+    totalFileSize,
+    compressedBlocksInfoSize,
+    uncompressedBlocksInfoSize,
+    flags,
+    blocksInfoCompression: mapCompressionType(flags),
+    blocksInfoAtEnd: (flags & ARCHIVE_FLAGS_BLOCKS_INFO_AT_END) !== 0,
+    needsPaddingAtStart: (flags & ARCHIVE_FLAGS_BLOCK_INFO_NEED_PADDING_AT_START) !== 0,
+  };
+}
+
+/**
+ * Parses a UnityFS AssetBundle archive (v6, v7, v8), supporting None, LZ4, LZ4HC,
+ * and Unity-compatible LZMA1 compression. LZHAM blocks are explicitly identified
+ * and rejected with a distinct error (never misclassified as LZMA).
  */
 export function parseUnityAssetBundle(
   bytes: Uint8Array,
@@ -279,6 +333,12 @@ export function parseUnityAssetBundle(
     blocksInfoRaw = compressedBlocksInfo;
   } else if (blocksInfoCompression === 'lz4' || blocksInfoCompression === 'lz4hc') {
     blocksInfoRaw = decompressLz4Block(compressedBlocksInfo, uncompressedBlocksInfoSize, maxBytes);
+  } else if (blocksInfoCompression === 'lzma') {
+    blocksInfoRaw = decompressUnityLzma(compressedBlocksInfo, uncompressedBlocksInfoSize, maxBytes);
+  } else if (blocksInfoCompression === 'lzham') {
+    throw new UnityAssetBundleError(
+      `Unsupported UnityFS blocksInfo compression: LZHAM (flags=0x${flags.toString(16)}). LZHAM is distinct from LZMA and is not supported by the built-in pure-TS codec; native LZHAM tooling is required.`,
+    );
   } else {
     throw new UnityAssetBundleError(
       `Unsupported UnityFS blocksInfo compression: ${blocksInfoCompression} (flags=0x${flags.toString(16)}).`,
@@ -290,6 +350,12 @@ export function parseUnityAssetBundle(
   const blockCount = infoReader.readI32();
   if (blockCount < 0 || blockCount > MAX_BUNDLE_BLOCKS) {
     throw new UnityAssetBundleError(`Invalid UnityFS block count: ${blockCount}`);
+  }
+  const remainingForBlocks = blocksInfoRaw.length - infoReader.pos;
+  if (blockCount * 10 > remainingForBlocks) {
+    throw new UnityAssetBundleError(
+      `UnityFS block count ${blockCount} exceeds blocksInfo bounds (${remainingForBlocks} bytes remaining).`,
+    );
   }
 
   const blocks: UnityBundleBlockInfo[] = [];
@@ -315,6 +381,12 @@ export function parseUnityAssetBundle(
   const nodeCount = infoReader.readI32();
   if (nodeCount < 0 || nodeCount > MAX_BUNDLE_NODES) {
     throw new UnityAssetBundleError(`Invalid UnityFS directory node count: ${nodeCount}`);
+  }
+  const remainingForNodes = blocksInfoRaw.length - infoReader.pos;
+  if (nodeCount * 21 > remainingForNodes) {
+    throw new UnityAssetBundleError(
+      `UnityFS directory node count ${nodeCount} exceeds blocksInfo bounds (${remainingForNodes} bytes remaining).`,
+    );
   }
 
   const nodes: UnityBundleNode[] = [];
@@ -357,9 +429,16 @@ export function parseUnityAssetBundle(
     } else if (blk.compression === 'lz4' || blk.compression === 'lz4hc') {
       const dec = decompressLz4Block(compChunk, blk.uncompressedSize, maxBytes);
       decompressedData.set(dec, writeCursor);
+    } else if (blk.compression === 'lzma') {
+      const dec = decompressUnityLzma(compChunk, blk.uncompressedSize, maxBytes);
+      decompressedData.set(dec, writeCursor);
+    } else if (blk.compression === 'lzham') {
+      throw new UnityAssetBundleError(
+        `Unsupported UnityFS storage block compression: LZHAM (flags=0x${blk.flags.toString(16)}). LZHAM is distinct from LZMA and requires native LZHAM tooling.`,
+      );
     } else {
       throw new UnityAssetBundleError(
-        `Unsupported UnityFS storage block compression: ${blk.compression}.`,
+        `Unsupported UnityFS storage block compression: ${blk.compression} (flags=0x${blk.flags.toString(16)}).`,
       );
     }
     writeCursor += blk.uncompressedSize;
@@ -396,24 +475,34 @@ export function extractUnityBundleNodeBytes(
 }
 
 /**
- * Builds a valid UnityFS archive from explicit directory nodes, supporting LZ4 or uncompressed
- * block storage. Preserves exact engine/player version and UnityFS v7+ 16-byte header alignment.
+ * Builds a valid UnityFS archive from explicit directory nodes, supporting None, LZ4,
+ * LZ4HC, and Unity-compatible LZMA1 storage. Preserves engine/player version,
+ * blocksInfoAtEnd (0x80), start padding (0x200), and UnityFS v7+ 16-byte header alignment.
  */
 export function buildUnityAssetBundle(params: {
   nodes: Array<{ path: string; data: Uint8Array; flags?: number }>;
   engineVersion?: string;
   playerVersion?: string;
   formatVersion?: number;
-  compression?: 'none' | 'lz4';
+  compression?: 'none' | 'lz4' | 'lz4hc' | 'lzma';
   blocksInfoAtEnd?: boolean;
+  needsPaddingAtStart?: boolean;
 }): Uint8Array {
   const formatVersion = params.formatVersion ?? 7;
   const playerVersion = params.playerVersion ?? '5.x.x';
   const engineVersion = params.engineVersion ?? '2022.3.18f1';
   const compression = params.compression ?? 'lz4';
   const blocksInfoAtEnd = params.blocksInfoAtEnd ?? false;
-  const compFlag = compression === 'lz4' ? 2 : 0; // LZ4 = 2, None = 0
-  const archiveFlags = compFlag | (blocksInfoAtEnd ? ARCHIVE_FLAGS_BLOCKS_INFO_AT_END : 0);
+  const needsPaddingAtStart = params.needsPaddingAtStart ?? false;
+  const compFlag =
+    compression === 'lzma' ? 1
+    : compression === 'lz4' ? 2
+    : compression === 'lz4hc' ? 3
+    : 0;
+  const archiveFlags =
+    compFlag |
+    (blocksInfoAtEnd ? ARCHIVE_FLAGS_BLOCKS_INFO_AT_END : 0) |
+    (needsPaddingAtStart ? ARCHIVE_FLAGS_BLOCK_INFO_NEED_PADDING_AT_START : 0);
 
   // Concatenate nodes sequentially
   let totalUncompressed = 0;
@@ -438,7 +527,7 @@ export function buildUnityAssetBundle(params: {
     pos += n.data.length;
   }
 
-  // Split into 128 KiB storage blocks (standard UnityFS chunk size)
+  // Split into 128 KiB storage blocks (standard UnityFS chunk size; single block for LZMA when <= 2 MiB)
   const CHUNK_SIZE = 128 * 1024;
   const blockInfos: Array<{ uncompressedSize: number; compressedSize: number; flags: number }> = [];
   const blockPayloads: Uint8Array[] = [];
@@ -447,10 +536,19 @@ export function buildUnityAssetBundle(params: {
     const end = Math.min(off + CHUNK_SIZE, rawData.length);
     const slice = rawData.subarray(off, end);
     if (slice.length === 0 && off > 0) break;
-    if (compression === 'lz4') {
+    if (compression === 'lz4' || compression === 'lz4hc') {
       const comp = compressLz4Block(slice);
       if (comp.length < slice.length) {
-        blockInfos.push({ uncompressedSize: slice.length, compressedSize: comp.length, flags: 2 });
+        blockInfos.push({ uncompressedSize: slice.length, compressedSize: comp.length, flags: compFlag });
+        blockPayloads.push(comp);
+      } else {
+        blockInfos.push({ uncompressedSize: slice.length, compressedSize: slice.length, flags: 0 });
+        blockPayloads.push(slice);
+      }
+    } else if (compression === 'lzma' && slice.length > 0) {
+      const comp = compressUnityLzma(slice);
+      if (comp.length < slice.length) {
+        blockInfos.push({ uncompressedSize: slice.length, compressedSize: comp.length, flags: 1 });
         blockPayloads.push(comp);
       } else {
         blockInfos.push({ uncompressedSize: slice.length, compressedSize: slice.length, flags: 0 });
@@ -481,11 +579,15 @@ export function buildUnityAssetBundle(params: {
   }
   const blocksInfoRaw = info.toUint8Array();
   const blocksInfoEncoded =
-    compression === 'lz4' ? compressLz4Block(blocksInfoRaw) : blocksInfoRaw;
+    compression === 'lz4' || compression === 'lz4hc'
+      ? compressLz4Block(blocksInfoRaw)
+      : compression === 'lzma'
+        ? compressUnityLzma(blocksInfoRaw)
+        : blocksInfoRaw;
 
   const dataTotalLen = blockPayloads.reduce((acc, p) => acc + p.length, 0);
 
-  // Measure header size with alignment
+  // Measure header size with alignment & optional start padding after blocksInfo
   const headerProbe = new BeWriter();
   headerProbe.writeCString('UnityFS');
   headerProbe.writeU32(formatVersion);
@@ -498,8 +600,12 @@ export function buildUnityAssetBundle(params: {
   if (formatVersion >= 7) {
     headerProbe.align(16);
   }
-  const headerAlignedLen = headerProbe.length;
-  const totalFileSize = headerAlignedLen + blocksInfoEncoded.length + dataTotalLen;
+  let postInfoPad = 0;
+  if (!blocksInfoAtEnd && needsPaddingAtStart) {
+    const rem = (headerProbe.length + blocksInfoEncoded.length) % 16;
+    if (rem !== 0) postInfoPad = 16 - rem;
+  }
+  const totalFileSize = headerProbe.length + blocksInfoEncoded.length + postInfoPad + dataTotalLen;
 
   const out = new BeWriter();
   out.writeCString('UnityFS');
@@ -518,6 +624,9 @@ export function buildUnityAssetBundle(params: {
     out.writeBytes(blocksInfoEncoded);
   } else {
     out.writeBytes(blocksInfoEncoded);
+    if (needsPaddingAtStart) {
+      out.align(16);
+    }
     for (const p of blockPayloads) out.writeBytes(p);
   }
   return out.toUint8Array();
@@ -525,7 +634,8 @@ export function buildUnityAssetBundle(params: {
 
 /**
  * Surgically rebuilds a UnityFS bundle replacing only the specified node(s), keeping
- * every untouched node byte-for-byte identical, and verifies the rebuilt bundle by reparsing.
+ * every untouched node byte-for-byte identical, preserving original compression format
+ * (None, LZ4, LZ4HC, LZMA) and header flags, and verifying the rebuilt bundle by reparsing.
  */
 export function rebuildUnityAssetBundle(
   originalBytes: Uint8Array,
@@ -534,6 +644,7 @@ export function rebuildUnityAssetBundle(
   bytes: Uint8Array;
   replacedNodes: string[];
   untouchedNodesVerified: boolean;
+  compressionUsed: 'none' | 'lz4' | 'lz4hc' | 'lzma';
 } {
   const parsed = parseUnityAssetBundle(originalBytes);
   const replacedNodes: string[] = [];
@@ -550,10 +661,16 @@ export function rebuildUnityAssetBundle(
     };
   });
 
-  const rebuiltCompression: 'none' | 'lz4' =
-    parsed.blocksInfoCompression === 'lz4' || parsed.blocksInfoCompression === 'lz4hc'
-      ? 'lz4'
-      : 'none';
+  const rebuiltCompression: 'none' | 'lz4' | 'lz4hc' | 'lzma' =
+    parsed.blocksInfoCompression === 'lzma'
+      ? 'lzma'
+      : parsed.blocksInfoCompression === 'lz4hc'
+        ? 'lz4hc'
+        : parsed.blocksInfoCompression === 'lz4'
+          ? 'lz4'
+          : 'none';
+
+  const needsPaddingAtStart = (parsed.flags & ARCHIVE_FLAGS_BLOCK_INFO_NEED_PADDING_AT_START) !== 0;
 
   const bytes = buildUnityAssetBundle({
     nodes: nextNodes,
@@ -562,6 +679,7 @@ export function rebuildUnityAssetBundle(
     formatVersion: parsed.formatVersion,
     compression: rebuiltCompression,
     blocksInfoAtEnd: parsed.blocksInfoAtEnd,
+    needsPaddingAtStart,
   });
 
   // Round-trip verify untouched nodes byte-for-byte
@@ -586,5 +704,5 @@ export function rebuildUnityAssetBundle(
     if (!untouchedNodesVerified) break;
   }
 
-  return { bytes, replacedNodes, untouchedNodesVerified };
+  return { bytes, replacedNodes, untouchedNodesVerified, compressionUsed: rebuiltCompression };
 }

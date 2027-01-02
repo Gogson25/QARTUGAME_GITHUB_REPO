@@ -5,6 +5,7 @@ import type {
   UnityParsedSerializedFile,
   UnitySerializedFileExternal,
   UnitySerializedFileHeader,
+  UnitySerializedFileStats,
   UnitySerializedObjectInfo,
   UnitySerializedScriptRef,
   UnitySerializedTypeInfo,
@@ -29,14 +30,24 @@ export const UNITY_CLASS_IDS: Record<number, string> = {
   224: 'RectTransform',
 };
 
-const MAX_OBJECT_COUNT = 250_000;
+const HARD_SAFETY_OBJECT_COUNT = 5_000_000;
+const MAX_TYPE_COUNT = 500_000;
+const MAX_SCRIPT_TYPE_COUNT = 500_000;
 const MAX_STRING_BYTES = 16 * 1024 * 1024;
-const MAX_SERIALIZED_FILE_BYTES = 512 * 1024 * 1024;
+const MAX_SERIALIZED_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 const SUPPORTED_WRITE_MIN_VERSION = 14;
 const SUPPORTED_WRITE_MAX_VERSION = 22;
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const strictUtf16LeDecoder = new TextDecoder('utf-16le', { fatal: true });
+const strictUtf16BeDecoder = new TextDecoder('utf-16be', { fatal: true });
 const textEncoder = new TextEncoder();
+
+export interface SerializedFileParseOptions {
+  /** Override safety ceiling on object count (still strictly bounded by file/metadata size). */
+  maxObjectCount?: number;
+}
 
 export class UnitySerializedFileError extends Error {
   constructor(message: string) {
@@ -268,18 +279,156 @@ class BinaryWriter {
   }
 }
 
-function isMostlyUtf8Text(raw: Uint8Array): boolean {
-  if (raw.length === 0) return true;
-  let suspiciousControl = 0;
-  const checkLen = Math.min(raw.length, 4096);
+interface DecodedTextAssetResult {
+  text: string;
+  isText: boolean;
+  encoding: 'utf-8' | 'utf-16le' | 'utf-16be' | 'binary';
+  hadBom: boolean;
+}
+
+function hasAcceptableControlRatio(str: string): boolean {
+  if (str.length === 0) return true;
+  const checkLen = Math.min(str.length, 8192);
+  let suspicious = 0;
   for (let i = 0; i < checkLen; i += 1) {
-    const b = raw[i];
-    if (b === 0) return false;
+    const code = str.charCodeAt(i);
+    if (code === 0x00 || code === 0xfffd) return false;
+    if (code < 0x09 || (code > 0x0d && code < 0x20)) {
+      suspicious += 1;
+    }
+  }
+  return suspicious / checkLen < 0.01;
+}
+
+/**
+ * Strictly decodes a Unity TextAsset payload, supporting UTF-8 (with or without BOM),
+ * UTF-16LE BOM, and UTF-16BE BOM. Invalid UTF-8 or binary blobs are rejected as `'binary'`
+ * instead of silently producing U+FFFD replacement characters or question-mark garbage.
+ */
+export function decodeUnityTextAssetPayload(raw: Uint8Array): DecodedTextAssetResult {
+  if (raw.length === 0) {
+    return { text: '', isText: true, encoding: 'utf-8', hadBom: false };
+  }
+
+  // UTF-16LE BOM (FF FE)
+  if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
+    const body = raw.subarray(2);
+    if (body.length % 2 !== 0) {
+      return { text: '', isText: false, encoding: 'binary', hadBom: true };
+    }
+    try {
+      const text = strictUtf16LeDecoder.decode(body);
+      if (!hasAcceptableControlRatio(text)) {
+        return { text: '', isText: false, encoding: 'binary', hadBom: true };
+      }
+      return { text, isText: true, encoding: 'utf-16le', hadBom: true };
+    } catch {
+      return { text: '', isText: false, encoding: 'binary', hadBom: true };
+    }
+  }
+
+  // UTF-16BE BOM (FE FF)
+  if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
+    const body = raw.subarray(2);
+    if (body.length % 2 !== 0) {
+      return { text: '', isText: false, encoding: 'binary', hadBom: true };
+    }
+    try {
+      const text = strictUtf16BeDecoder.decode(body);
+      if (!hasAcceptableControlRatio(text)) {
+        return { text: '', isText: false, encoding: 'binary', hadBom: true };
+      }
+      return { text, isText: true, encoding: 'utf-16be', hadBom: true };
+    } catch {
+      return { text: '', isText: false, encoding: 'binary', hadBom: true };
+    }
+  }
+
+  // UTF-8 BOM (EF BB BF)
+  let hadBom = false;
+  let body = raw;
+  if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+    hadBom = true;
+    body = raw.subarray(3);
+  }
+
+  // Fast reject binary buffers with NUL or excessive control bytes
+  let suspiciousControl = 0;
+  const checkLen = Math.min(body.length, 8192);
+  for (let i = 0; i < checkLen; i += 1) {
+    const b = body[i];
+    if (b === 0) return { text: '', isText: false, encoding: 'binary', hadBom };
     if (b < 0x09 || (b > 0x0d && b < 0x20)) {
       suspiciousControl += 1;
     }
   }
-  return suspiciousControl / checkLen < 0.02;
+  if (checkLen > 0 && suspiciousControl / checkLen >= 0.01) {
+    return { text: '', isText: false, encoding: 'binary', hadBom };
+  }
+
+  try {
+    const text = strictUtf8Decoder.decode(body);
+    if (!hasAcceptableControlRatio(text)) {
+      return { text: '', isText: false, encoding: 'binary', hadBom };
+    }
+    return { text, isText: true, encoding: 'utf-8', hadBom };
+  } catch {
+    return { text: '', isText: false, encoding: 'binary', hadBom };
+  }
+}
+
+function encodeUnityTextAssetPayload(
+  text: string,
+  encoding: 'utf-8' | 'utf-16le' | 'utf-16be' | 'binary' = 'utf-8',
+  hadBom = false,
+): Uint8Array {
+  if (encoding === 'utf-16le') {
+    const out = new Uint8Array((hadBom ? 2 : 0) + text.length * 2);
+    let pos = 0;
+    if (hadBom) {
+      out[pos++] = 0xff;
+      out[pos++] = 0xfe;
+    }
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      out[pos++] = code & 0xff;
+      out[pos++] = (code >>> 8) & 0xff;
+    }
+    return out;
+  }
+  if (encoding === 'utf-16be') {
+    const out = new Uint8Array((hadBom ? 2 : 0) + text.length * 2);
+    let pos = 0;
+    if (hadBom) {
+      out[pos++] = 0xfe;
+      out[pos++] = 0xff;
+    }
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      out[pos++] = (code >>> 8) & 0xff;
+      out[pos++] = code & 0xff;
+    }
+    return out;
+  }
+  const encoded = textEncoder.encode(text);
+  if (hadBom) {
+    const out = new Uint8Array(3 + encoded.length);
+    out[0] = 0xef;
+    out[1] = 0xbb;
+    out[2] = 0xbf;
+    out.set(encoded, 3);
+    return out;
+  }
+  return encoded;
+}
+
+function minObjectRecordByteSize(formatVersion: number): number {
+  if (formatVersion >= 22) return 24; // pathId(8) + byteStart(8) + byteSize(4) + typeId(4)
+  if (formatVersion >= 17) return 20; // pathId(8) + byteStart(4) + byteSize(4) + typeId(4)
+  if (formatVersion === 16) return 21; // + stripped(1)
+  if (formatVersion === 15) return 25; // + classId(2) + isDestroyed(2) + stripped(1)
+  if (formatVersion === 14) return 24; // + classId(2) + isDestroyed(2)
+  return 20; // pathId(4) + byteStart(4) + byteSize(4) + typeId(4) + classId(2) + isDestroyed(2)
 }
 
 function readSerializedTypeTree(reader: BinaryReader, formatVersion: number): void {
@@ -350,27 +499,88 @@ export function extractUnityVersionFromSerializedHeader(bytes: Uint8Array): stri
   return match ? match[1] : null;
 }
 
-export function isLikelyUnitySerializedFile(bytes: Uint8Array): boolean {
-  if (bytes.length < 24) return false;
+export function diagnoseUnitySerializedFileHeader(bytes: Uint8Array): {
+  valid: boolean;
+  reason?: string;
+  formatVersion?: number;
+  declaredFileSize?: number;
+  dataOffset?: number;
+  metadataSize?: number;
+} {
+  if (bytes.length < 24) {
+    return { valid: false, reason: `File too small (${bytes.length} bytes < 24).` };
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const version = view.getUint32(8, false);
-  if (version < 9 || version > 30) return false;
-  if (version >= 22) {
-    if (bytes.length < 48) return false;
-    const fileSize = Number(view.getBigUint64(24, false));
-    const dataOffset = Number(view.getBigUint64(32, false));
-    return fileSize === bytes.length && dataOffset >= 48 && dataOffset <= fileSize;
+  if (version < 9 || version > 30) {
+    return { valid: false, reason: `Unrecognized SerializedFile header version (${version}).`, formatVersion: version };
   }
+  if (version >= 22) {
+    if (bytes.length < 48) {
+      return { valid: false, reason: `v${version} header truncated (${bytes.length} bytes < 48).`, formatVersion: version };
+    }
+    const metadataSize = view.getUint32(20, false);
+    const fileSize64 = view.getBigUint64(24, false);
+    const dataOffset64 = view.getBigUint64(32, false);
+    if (fileSize64 !== BigInt(bytes.length)) {
+      return {
+        valid: false,
+        reason: `v${version} declared fileSize (${fileSize64.toString()}) does not match actual size (${bytes.length}).`,
+        formatVersion: version,
+        declaredFileSize: Number(fileSize64),
+        metadataSize,
+      };
+    }
+    const dataOffset = Number(dataOffset64);
+    if (dataOffset < 48 || dataOffset > bytes.length) {
+      return {
+        valid: false,
+        reason: `v${version} dataOffset (${dataOffset}) out of valid bounds [48, ${bytes.length}].`,
+        formatVersion: version,
+        declaredFileSize: bytes.length,
+        dataOffset,
+        metadataSize,
+      };
+    }
+    return { valid: true, formatVersion: version, declaredFileSize: bytes.length, dataOffset, metadataSize };
+  }
+  const metadataSize = view.getUint32(0, false);
   const fileSize = view.getUint32(4, false);
   const dataOffset = view.getUint32(12, false);
-  return fileSize === bytes.length && dataOffset >= 20 && dataOffset <= fileSize;
+  if (fileSize !== bytes.length) {
+    return {
+      valid: false,
+      reason: `v${version} declared fileSize (${fileSize}) does not match actual size (${bytes.length}).`,
+      formatVersion: version,
+      declaredFileSize: fileSize,
+      metadataSize,
+    };
+  }
+  if (dataOffset < 20 || dataOffset > fileSize) {
+    return {
+      valid: false,
+      reason: `v${version} dataOffset (${dataOffset}) out of valid bounds [20, ${fileSize}].`,
+      formatVersion: version,
+      declaredFileSize: fileSize,
+      dataOffset,
+      metadataSize,
+    };
+  }
+  return { valid: true, formatVersion: version, declaredFileSize: fileSize, dataOffset, metadataSize };
+}
+
+export function isLikelyUnitySerializedFile(bytes: Uint8Array): boolean {
+  return diagnoseUnitySerializedFileHeader(bytes).valid;
 }
 
 /**
  * Parses a Unity binary SerializedFile (format v9–v22+, both BE/LE metadata).
  * Extracts headers, object directory, external references, TextAssets, and Font assets.
  */
-export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializedFile {
+export function parseUnitySerializedFile(
+  bytes: Uint8Array,
+  options?: SerializedFileParseOptions,
+): UnityParsedSerializedFile {
   if (bytes.length < 24) {
     throw new UnitySerializedFileError('File is too small to be a Unity SerializedFile.');
   }
@@ -380,6 +590,7 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     );
   }
 
+  const maxObjectCount = options?.maxObjectCount ?? HARD_SAFETY_OBJECT_COUNT;
   const headerReader = new BinaryReader(bytes, false);
   let metadataSize = headerReader.readU32();
   let fileSize = headerReader.readU32();
@@ -391,6 +602,7 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     throw new UnitySerializedFileError(`Unsupported or unrecognized SerializedFile format version: ${formatVersion}`);
   }
 
+  const headerSize = formatVersion >= 22 ? 48 : 20;
   if (formatVersion >= 22) {
     bigEndian = headerReader.readBool();
     headerReader.readBytes(3); // reserved
@@ -399,7 +611,9 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     const dataOffset64 = headerReader.readU64();
     headerReader.readU64(); // unknown (0)
     if (fileSize64 > BigInt(MAX_SERIALIZED_FILE_BYTES) || dataOffset64 > fileSize64) {
-      throw new UnitySerializedFileError('Invalid v22+ SerializedFile header offsets.');
+      throw new UnitySerializedFileError(
+        `Invalid v${formatVersion} SerializedFile header offsets (fileSize=${fileSize64.toString()}, dataOffset=${dataOffset64.toString()}).`,
+      );
     }
     fileSize = Number(fileSize64);
     dataOffset = Number(dataOffset64);
@@ -410,13 +624,22 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
 
   if (fileSize > bytes.length) {
     throw new UnitySerializedFileError(
-      `Truncated SerializedFile: header declares ${fileSize} bytes, actual length is ${bytes.length}.`,
+      `Truncated SerializedFile (v${formatVersion}): header declares ${fileSize} bytes, actual length is ${bytes.length}.`,
     );
   }
-  if (dataOffset > fileSize) {
-    throw new UnitySerializedFileError(`Invalid dataOffset (${dataOffset}) exceeding fileSize (${fileSize}).`);
+  if (dataOffset > fileSize || dataOffset < headerSize) {
+    throw new UnitySerializedFileError(
+      `Invalid dataOffset (${dataOffset}) for v${formatVersion} SerializedFile (headerSize=${headerSize}, fileSize=${fileSize}).`,
+    );
+  }
+  if (metadataSize > 0 && headerSize + metadataSize > fileSize) {
+    throw new UnitySerializedFileError(
+      `Invalid metadataSize (${metadataSize}) exceeding fileSize (${fileSize}) in v${formatVersion} SerializedFile.`,
+    );
   }
 
+  // Metadata cannot extend past dataOffset (if non-zero) or fileSize.
+  const effectiveMetadataEnd = dataOffset > 0 ? Math.min(fileSize, dataOffset) : fileSize;
   const warnings: string[] = [];
   const metaReader = headerReader;
   metaReader.littleEndian = !bigEndian;
@@ -426,8 +649,16 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
   const enableTypeTree = formatVersion >= 13 ? metaReader.readBool() : true;
 
   const typeCount = metaReader.readI32();
-  if (typeCount < 0 || typeCount > MAX_OBJECT_COUNT) {
-    throw new UnitySerializedFileError(`Invalid type count: ${typeCount}`);
+  if (typeCount < 0 || typeCount > MAX_TYPE_COUNT) {
+    throw new UnitySerializedFileError(
+      `Invalid type count: ${typeCount} at offset ${metaReader.pos - 4} (v${formatVersion}, fileSize=${fileSize}, metadataEnd=${effectiveMetadataEnd}).`,
+    );
+  }
+  const minTypeEntrySize = formatVersion >= 17 ? 23 : formatVersion >= 16 ? 21 : formatVersion >= 13 ? 20 : 4;
+  if (typeCount * minTypeEntrySize > effectiveMetadataEnd - metaReader.pos) {
+    throw new UnitySerializedFileError(
+      `Type count ${typeCount} exceeds remaining metadata bounds (${effectiveMetadataEnd - metaReader.pos} bytes left at offset ${metaReader.pos}, v${formatVersion}, fileSize=${fileSize}).`,
+    );
   }
 
   const types: UnitySerializedTypeInfo[] = [];
@@ -441,7 +672,10 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     let rawTypeTreeBytes: Uint8Array | undefined;
 
     if (formatVersion >= 13) {
-      if ((formatVersion < 16 && classId < 0) || (formatVersion >= 16 && classId === 114)) {
+      if (
+        (formatVersion < 16 && classId < 0) ||
+        (formatVersion >= 16 && (classId === 114 || (formatVersion >= 17 && scriptTypeIndex >= 0)))
+      ) {
         scriptIdHex = metaReader.readHex(16);
       }
       oldTypeHashHex = metaReader.readHex(16);
@@ -473,9 +707,24 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     metaReader.readI32(); // bigIDEnabled
   }
 
+  const objectCountOffset = metaReader.pos;
   const objectCount = metaReader.readI32();
-  if (objectCount < 0 || objectCount > MAX_OBJECT_COUNT) {
-    throw new UnitySerializedFileError(`Invalid object count: ${objectCount}`);
+  const minObjSize = minObjectRecordByteSize(formatVersion);
+  const remainingMetaForObjects = effectiveMetadataEnd - metaReader.pos;
+  if (objectCount < 0) {
+    throw new UnitySerializedFileError(
+      `Invalid negative object count: ${objectCount} at offset ${objectCountOffset} (v${formatVersion}, fileSize=${fileSize}).`,
+    );
+  }
+  if (objectCount > maxObjectCount) {
+    throw new UnitySerializedFileError(
+      `Object count ${objectCount} exceeds safety limit ${maxObjectCount} at offset ${objectCountOffset} (v${formatVersion}, fileSize=${fileSize}, metadataEnd=${effectiveMetadataEnd}).`,
+    );
+  }
+  if (objectCount * minObjSize > remainingMetaForObjects) {
+    throw new UnitySerializedFileError(
+      `Object count ${objectCount} exceeds remaining metadata bounds at offset ${objectCountOffset} (v${formatVersion}, remaining=${remainingMetaForObjects} bytes, minRecordSize=${minObjSize}, metadataSize=${metadataSize}, fileSize=${fileSize}). Metadata is likely misaligned or corrupted.`,
+    );
   }
 
   const objects: UnitySerializedObjectInfo[] = [];
@@ -487,10 +736,10 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
       formatVersion >= 14
         ? metaReader.readI64().toString()
         : BigInt(metaReader.readI32()).toString();
-    const byteStartRel =
+    const byteStartRelBig =
       formatVersion >= 22
-        ? Number(metaReader.readU64())
-        : metaReader.readU32();
+        ? metaReader.readU64()
+        : BigInt(metaReader.readU32());
     const byteSize = metaReader.readU32();
     const typeId = metaReader.readI32();
     let classId = typeId;
@@ -505,6 +754,12 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
       metaReader.readU8(); // stripped
     }
 
+    if (byteStartRelBig > BigInt(fileSize)) {
+      throw new UnitySerializedFileError(
+        `Object pathID=${pathId} relative offset ${byteStartRelBig.toString()} exceeds fileSize (${fileSize}).`,
+      );
+    }
+    const byteStartRel = Number(byteStartRelBig);
     const absStart = dataOffset + byteStartRel;
     if (absStart < dataOffset || absStart + byteSize > fileSize) {
       throw new UnitySerializedFileError(
@@ -526,8 +781,16 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
   const scriptTypes: UnitySerializedScriptRef[] = [];
   if (formatVersion >= 11) {
     const scriptCount = metaReader.readI32();
-    if (scriptCount < 0 || scriptCount > MAX_OBJECT_COUNT) {
-      throw new UnitySerializedFileError(`Invalid script type count: ${scriptCount}`);
+    const minScriptSize = formatVersion >= 14 ? 12 : 8;
+    if (scriptCount < 0 || scriptCount > MAX_SCRIPT_TYPE_COUNT) {
+      throw new UnitySerializedFileError(
+        `Invalid script type count: ${scriptCount} at offset ${metaReader.pos - 4} (v${formatVersion}).`,
+      );
+    }
+    if (scriptCount * minScriptSize > effectiveMetadataEnd - metaReader.pos) {
+      throw new UnitySerializedFileError(
+        `Script type count ${scriptCount} exceeds remaining metadata bounds (${effectiveMetadataEnd - metaReader.pos} bytes left).`,
+      );
     }
     for (let i = 0; i < scriptCount; i += 1) {
       const localSerializedFileIndex = metaReader.readI32();
@@ -555,6 +818,7 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     const pathName = metaReader.readCString(1024);
     externals.push({ tempEmpty, guidHex, type, pathName });
   }
+  const metadataEndOffset = metaReader.pos;
 
   const textAssets: UnityTextAssetRecord[] = [];
   const fontAssets: UnityFontAssetRecord[] = [];
@@ -562,12 +826,20 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
   const monoScriptByPathId = new Map<string, UnityMonoScriptRecord>();
   const monoBehaviours: UnityMonoBehaviourRecord[] = [];
 
+  let textAssetsTotal = 0;
+  let textAssetsDecoded = 0;
+  let textAssetsBinarySkipped = 0;
+  let monoBehavioursTotal = 0;
+  let monoBehavioursWithTypeTree = 0;
+  let monoBehavioursWithoutTypeTree = 0;
+
   // Pass 1: parse TextAssets, Fonts, and MonoScripts (ClassID 115) so MonoBehaviours can link scripts
   for (const obj of objects) {
     const absStart = dataOffset + obj.byteStart;
     const objBytes = bytes.subarray(absStart, absStart + obj.byteSize);
 
     if (obj.classId === 49) {
+      textAssetsTotal += 1;
       try {
         const objReader = new BinaryReader(objBytes, !bigEndian);
         const nameRes = objReader.readAlignedString();
@@ -575,22 +847,28 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
         if (scriptLen >= 0 && objReader.pos + scriptLen <= objBytes.length) {
           const scriptBytesOffset = objReader.pos;
           const scriptRaw = objReader.readBytes(scriptLen);
-          const isUtf8Text = isMostlyUtf8Text(scriptRaw);
+          const decodedTa = decodeUnityTextAssetPayload(scriptRaw);
+          if (decodedTa.isText) textAssetsDecoded += 1;
+          else textAssetsBinarySkipped += 1;
           textAssets.push({
             pathId: obj.pathId,
             name: nameRes.text,
             scriptBytesOffset,
             scriptByteLength: scriptLen,
-            text: isUtf8Text ? textDecoder.decode(scriptRaw) : '',
-            isUtf8Text,
+            text: decodedTa.isText ? decodedTa.text : '',
+            isUtf8Text: decodedTa.isText,
+            textEncoding: decodedTa.encoding,
+            hadBom: decodedTa.hadBom,
             dataOffsetInFile: absStart + scriptBytesOffset,
             rawObjectByteStart: obj.byteStart,
             rawObjectByteSize: obj.byteSize,
           });
         } else {
+          textAssetsBinarySkipped += 1;
           warnings.push(`TextAsset pathID=${obj.pathId} has unexpected m_Script length (${scriptLen}).`);
         }
       } catch (err) {
+        textAssetsBinarySkipped += 1;
         warnings.push(`Failed to parse TextAsset pathID=${obj.pathId}: ${err instanceof Error ? err.message : String(err)}`);
       }
     } else if (obj.classId === 128) {
@@ -615,13 +893,17 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     }
   }
 
-  // Pass 2: parse MonoBehaviour headers (ClassID 114) linked to local MonoScript definitions
+  // Pass 2: parse MonoBehaviour headers (ClassID 114) linked to local MonoScript definitions or external files
   for (const obj of objects) {
     if (obj.classId !== 114) continue;
+    monoBehavioursTotal += 1;
+    const hasTree = Boolean(typeTreesByTypeIndex[obj.typeId]);
+    if (hasTree) monoBehavioursWithTypeTree += 1;
+    else monoBehavioursWithoutTypeTree += 1;
     const absStart = dataOffset + obj.byteStart;
     const objBytes = bytes.subarray(absStart, absStart + obj.byteSize);
     try {
-      const mb = extractMonoBehaviourHeader(obj, objBytes, !bigEndian, monoScriptByPathId, Boolean(typeTreesByTypeIndex[obj.typeId]));
+      const mb = extractMonoBehaviourHeader(obj, objBytes, !bigEndian, monoScriptByPathId, externals, hasTree);
       if (mb) monoBehaviours.push(mb);
     } catch {
       // Skip malformed/custom header safely
@@ -639,6 +921,21 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     enableTypeTree,
   };
 
+  const stats: UnitySerializedFileStats = {
+    totalObjects: objects.length,
+    textAssetsTotal,
+    textAssetsDecoded,
+    textAssetsBinarySkipped,
+    monoBehavioursTotal,
+    monoBehavioursWithTypeTree,
+    monoBehavioursWithoutTypeTree,
+    monoScriptsTotal: monoScripts.length,
+    fontAssetsTotal: fontAssets.length,
+    externalFileCount: externals.length,
+    metadataSizeBytes: metadataSize,
+    metadataEndOffset,
+  };
+
   return {
     header,
     types,
@@ -650,6 +947,7 @@ export function parseUnitySerializedFile(bytes: Uint8Array): UnityParsedSerializ
     monoScripts,
     monoBehaviours,
     typeTreesByTypeIndex: enableTypeTree ? typeTreesByTypeIndex : undefined,
+    stats,
     warnings,
   };
 }
@@ -682,6 +980,7 @@ function extractMonoBehaviourHeader(
   objBytes: Uint8Array,
   littleEndian: boolean,
   monoScripts: Map<string, UnityMonoScriptRecord>,
+  externals: UnitySerializedFileExternal[],
   hasTypeTree: boolean,
 ): UnityMonoBehaviourRecord | null {
   if (objBytes.length < 32) return null;
@@ -694,6 +993,10 @@ function extractMonoBehaviourHeader(
   const scriptPathId = r.readI64().toString();
   const name = r.readAlignedString().text;
   const linked = scriptFileId === 0 ? monoScripts.get(scriptPathId) : undefined;
+  const externalScriptFile =
+    scriptFileId > 0 && scriptFileId <= externals.length
+      ? externals[scriptFileId - 1].pathName
+      : undefined;
   return {
     pathId: obj.pathId,
     typeId: obj.typeId,
@@ -706,6 +1009,7 @@ function extractMonoBehaviourHeader(
     scriptClassName: linked?.className,
     scriptNamespace: linked?.namespace,
     scriptAssemblyName: linked?.assemblyName,
+    externalScriptFile,
     hasTypeTree,
     rawObjectByteStart: obj.byteStart,
     rawObjectByteSize: obj.byteSize,
@@ -830,6 +1134,7 @@ export function rebuildUnitySerializedFile(
   // Build new object payloads & align each object to 8 bytes (Unity standard since v14)
   const rebuiltPayloads: Uint8Array[] = [];
   const newOffsets: number[] = [];
+  const payloadLengths: number[] = [];
   let cursor = 0;
 
   for (const obj of objects) {
@@ -843,7 +1148,10 @@ export function rebuildUnitySerializedFile(
         throw new UnitySerializedFileError(`Target pathID=${obj.pathId} is not a valid TextAsset.`);
       }
       const repVal = textReps[obj.pathId];
-      const newScriptBytes = typeof repVal === 'string' ? textEncoder.encode(repVal) : repVal;
+      const newScriptBytes =
+        typeof repVal === 'string'
+          ? encodeUnityTextAssetPayload(repVal, ta.textEncoding ?? 'utf-8', Boolean(ta.hadBom))
+          : repVal;
       const writer = new BinaryWriter(!header.bigEndian);
       writer.writeAlignedString(ta.name);
       writer.writeAlignedBytes(newScriptBytes);
@@ -885,6 +1193,7 @@ export function rebuildUnitySerializedFile(
       cursor += pad;
     }
     newOffsets.push(cursor);
+    payloadLengths.push(nextPayload.length);
     rebuiltPayloads.push(nextPayload);
     cursor += nextPayload.length;
   }
@@ -904,7 +1213,10 @@ export function rebuildUnitySerializedFile(
     if (header.formatVersion >= 17) {
       meta.writeI16(t.scriptTypeIndex);
     }
-    if ((header.formatVersion < 16 && t.classId < 0) || (header.formatVersion >= 16 && t.classId === 114)) {
+    if (
+      (header.formatVersion < 16 && t.classId < 0) ||
+      (header.formatVersion >= 16 && (t.classId === 114 || (header.formatVersion >= 17 && t.scriptTypeIndex >= 0)))
+    ) {
       meta.writeBytes(hexToBytes(t.scriptIdHex ?? '0'.repeat(32)));
     }
     meta.writeBytes(hexToBytes(t.oldTypeHashHex ?? '0'.repeat(32)));
@@ -923,8 +1235,7 @@ export function rebuildUnitySerializedFile(
     } else {
       meta.writeU32(newOffsets[i]);
     }
-    const payloadLen = getPayloadByteLengthForObject(rebuiltPayloads, i, newOffsets);
-    meta.writeU32(payloadLen);
+    meta.writeU32(payloadLengths[i]);
     meta.writeI32(obj.typeId);
     if (header.formatVersion < 16) {
       meta.writeU16(obj.classId);
@@ -990,15 +1301,19 @@ export function rebuildUnitySerializedFile(
 
   const finalBytes = out.toUint8Array();
 
-  // Self-verify untouched objects are byte-for-byte identical
+  // Self-verify untouched objects are byte-for-byte identical in O(N) time
   const reparsed = parseUnitySerializedFile(finalBytes);
+  const reparsedByPathId = new Map<string, UnitySerializedObjectInfo>();
+  for (const ro of reparsed.objects) {
+    reparsedByPathId.set(ro.pathId, ro);
+  }
   const modSet = new Set(modifiedPathIds);
   let untouchedCount = 0;
   let allUntouchedIdentical = true;
   for (const origObj of objects) {
     if (modSet.has(origObj.pathId)) continue;
     untouchedCount += 1;
-    const nextObj = reparsed.objects.find((o) => o.pathId === origObj.pathId);
+    const nextObj = reparsedByPathId.get(origObj.pathId);
     if (!nextObj || nextObj.byteSize !== origObj.byteSize) {
       allUntouchedIdentical = false;
       break;
@@ -1026,22 +1341,6 @@ export function rebuildUnitySerializedFile(
     untouchedObjectCount: untouchedCount,
     untouchedObjectsByteIdentical: allUntouchedIdentical,
   };
-}
-
-function getPayloadByteLengthForObject(
-  chunks: Uint8Array[],
-  objectIndex: number,
-  offsets: number[],
-): number {
-  const targetOffset = offsets[objectIndex];
-  let pos = 0;
-  for (const chunk of chunks) {
-    if (pos === targetOffset) {
-      return chunk.length;
-    }
-    pos += chunk.length;
-  }
-  return 0;
 }
 
 function hexToBytes(hex: string): Uint8Array {

@@ -184,6 +184,7 @@ export interface UnityMonoBehaviourRecord {
   scriptClassName?: string;
   scriptNamespace?: string;
   scriptAssemblyName?: string;
+  externalScriptFile?: string;
   hasTypeTree: boolean;
   rawObjectByteStart: number;
   rawObjectByteSize: number;
@@ -207,6 +208,8 @@ export interface UnityTextAssetRecord {
   scriptByteLength: number;
   text: string;
   isUtf8Text: boolean;
+  textEncoding?: 'utf-8' | 'utf-16le' | 'utf-16be' | 'binary';
+  hadBom?: boolean;
   dataOffsetInFile: number;
   rawObjectByteStart: number;
   rawObjectByteSize: number;
@@ -240,6 +243,21 @@ export interface UnityFontAssetRecord {
   rawObjectByteSize: number;
 }
 
+export interface UnitySerializedFileStats {
+  totalObjects: number;
+  textAssetsTotal: number;
+  textAssetsDecoded: number;
+  textAssetsBinarySkipped: number;
+  monoBehavioursTotal: number;
+  monoBehavioursWithTypeTree: number;
+  monoBehavioursWithoutTypeTree: number;
+  monoScriptsTotal: number;
+  fontAssetsTotal: number;
+  externalFileCount: number;
+  metadataSizeBytes: number;
+  metadataEndOffset: number;
+}
+
 export interface UnityParsedSerializedFile {
   header: UnitySerializedFileHeader;
   types: UnitySerializedTypeInfo[];
@@ -252,6 +270,7 @@ export interface UnityParsedSerializedFile {
   monoBehaviours: UnityMonoBehaviourRecord[];
   /** TypeTree ASTs keyed by type index when enableTypeTree === true */
   typeTreesByTypeIndex?: Record<number, unknown>;
+  stats?: UnitySerializedFileStats;
   warnings: string[];
 }
 

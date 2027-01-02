@@ -184,6 +184,9 @@ jobs:
       - name: Build QartuUeHelper (CUE4Parse + UAssetAPI)
         run: dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
 
+      - name: Build QartuUnityHelper (AssetsTools.NET + Mono.Cecil + Cpp2IL)
+        run: dotnet publish tools/QartuUnityHelper/QartuUnityHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/unityhelper
+
       - name: Run type checks, lint & automated tests
         shell: pwsh
         run: |

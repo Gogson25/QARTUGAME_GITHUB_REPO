@@ -27,6 +27,7 @@ import {
 import {
   detectUnityAssetBundleSignature,
   extractUnityBundleNodeBytes,
+  inspectUnityAssetBundleHeader,
   parseUnityAssetBundle,
   rebuildUnityAssetBundle,
 } from '../../src/shared/parsers/unity/unityAssetBundle.js';
@@ -55,11 +56,20 @@ import {
   type UnitySharedTableData,
 } from '../../src/shared/parsers/unity/unityLocalization.js';
 import {
+  diagnoseUnitySerializedFileHeader,
   isLikelyUnitySerializedFile,
   parseUnitySerializedFile,
   rebuildUnitySerializedFile,
 } from '../../src/shared/parsers/unity/unitySerializedFile.js';
 import type { UnityTypeTree } from '../../src/shared/parsers/unity/unityTypeTree.js';
+import {
+  UnityTypeTreeRegistry,
+  type UnityTypeTreeSourceLayer,
+} from '../../src/shared/parsers/unity/unityTypeTreeRegistry.js';
+import {
+  dumpTypeTreesWithUnityHelper,
+  locateUnityHelperExecutable,
+} from './unityToolchainService.js';
 import {
   applyI2Translations,
   extractI2Entries,
@@ -227,6 +237,12 @@ export interface UnityBuildParams {
   detection?: UnityDetectionResult;
   includeAiDrafts?: boolean;
   includeNeedsReview?: boolean;
+  /** Optional directories containing QartuUnityHelper.exe or cached typetrees*.json files */
+  unityToolSearchDirs?: string[];
+  /** Optional external TypeTree JSON dump file paths */
+  externalTypeTreeDumpPaths?: string[];
+  /** Optional classdata.tpk file path for QartuUnityHelper */
+  classDataPath?: string;
 }
 
 export interface UnityBuildResult {
@@ -654,6 +670,102 @@ export class UnityEngineAdapter implements EngineAdapter {
   }
 
   /**
+   * Builds the layered TypeTree recovery registry for a Unity game folder:
+   *  - External/cached TypeTree JSON dumps (from QartuUnityHelper, classdata.tpk, or UnityPy)
+   *  - Pure-TS Mono ECMA-335 field layout reconstruction from Managed/*.dll
+   *  - Optional live QartuUnityHelper dump (Mono.Cecil or IL2CPP Cpp2IL) when executable exists
+   */
+  private async buildTypeTreeRegistry(
+    safeGameDir: string,
+    dataDirRelative: string | undefined,
+    options?: {
+      unityToolSearchDirs?: string[];
+      externalTypeTreeDumpPaths?: string[];
+      classDataPath?: string;
+      warnings?: string[];
+    },
+  ): Promise<UnityTypeTreeRegistry> {
+    const registry = new UnityTypeTreeRegistry();
+    const warnings = options?.warnings ?? [];
+
+    // Load explicit external dump files if provided
+    const dumpCandidates: string[] = [...(options?.externalTypeTreeDumpPaths ?? [])];
+    const projectDumpDir = path.join(safeGameDir, '.qartugame');
+    if (fs.existsSync(projectDumpDir)) {
+      try {
+        for (const f of fs.readdirSync(projectDumpDir)) {
+          if (/^typetrees.*\.json$/i.test(f)) {
+            dumpCandidates.push(path.join(projectDumpDir, f));
+          }
+        }
+      } catch {
+        // ignore unreadable cache dir
+      }
+    }
+
+    for (const dumpPath of dumpCandidates) {
+      if (!dumpPath || !fs.existsSync(dumpPath)) continue;
+      try {
+        const raw = fs.readFileSync(dumpPath, 'utf-8');
+        const loaded = registry.loadExternalDumpJson(raw);
+        warnings.push(...loaded.warnings);
+      } catch (err) {
+        warnings.push(`Failed loading TypeTree dump ${path.basename(dumpPath)}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (dataDirRelative) {
+      const dataAbs = path.join(safeGameDir, dataDirRelative);
+
+      // Pure-TS Mono ECMA-335 reconstruction (safe, zero-dependency, read-only)
+      const managedDir = path.join(dataAbs, 'Managed');
+      if (fs.existsSync(managedDir)) {
+        for (const dllName of ['Assembly-CSharp.dll', 'Assembly-CSharp-firstpass.dll']) {
+          const dllPath = path.join(managedDir, dllName);
+          if (!fs.existsSync(dllPath)) continue;
+          try {
+            const stat = fs.statSync(dllPath);
+            if (stat.size <= 64 * 1024 * 1024) {
+              const res = registry.loadMonoAssembly(fs.readFileSync(dllPath), dllName);
+              if (res.completeCount > 0) {
+                warnings.push(
+                  `[TypeTree Recovery] Reconstructed ${res.completeCount} Mono layout(s) from ${dllName} (${res.incompleteCount} incomplete kept read-only).`,
+                );
+              }
+            }
+          } catch {
+            // ignore unreadable DLL
+          }
+        }
+      }
+
+      // Optional QartuUnityHelper invocation when bundled/installed on Windows
+      const helperExe = options?.unityToolSearchDirs?.length
+        ? locateUnityHelperExecutable(options.unityToolSearchDirs)
+        : null;
+      if (helperExe) {
+        const dumped = await dumpTypeTreesWithUnityHelper(helperExe, dataAbs, {
+          classDataPath: options?.classDataPath,
+          timeoutMs: 90_000,
+        });
+        if (dumped.result.ok && dumped.dumpJsonText) {
+          const loaded = registry.loadExternalDumpJson(dumped.dumpJsonText);
+          warnings.push(...loaded.warnings);
+          if (loaded.loaded > 0) {
+            warnings.push(
+              `[TypeTree Recovery] QartuUnityHelper (${dumped.result.generatorUsed ?? 'helper'}) supplied ${loaded.loaded} TypeTree schema(s).`,
+            );
+          }
+        } else if (dumped.result.error) {
+          warnings.push(`[TypeTree Recovery] QartuUnityHelper skipped: ${dumped.result.error}`);
+        }
+      }
+    }
+
+    return registry;
+  }
+
+  /**
    * Full extraction pipeline across loose localization files, Unity Localization tables,
    * SerializedFiles, UnityFS AssetBundles, Addressables catalogs, and Fonts.
    */
@@ -662,6 +774,9 @@ export class UnityEngineAdapter implements EngineAdapter {
     gameDir: string;
     targetLanguage?: string;
     onProgress?: (event: ScanProgressEvent) => void;
+    unityToolSearchDirs?: string[];
+    externalTypeTreeDumpPaths?: string[];
+    classDataPath?: string;
   }): Promise<UnityExtractionResult> {
     const safeGameDir = assertExistingDirectory(params.gameDir);
     const targetLang = params.targetLanguage || 'ka';
@@ -690,6 +805,26 @@ export class UnityEngineAdapter implements EngineAdapter {
         message: `Unity detection confidence is ${det.confidenceScore}%. Verify game folder structure.`,
       });
     }
+    let totalObjectsInspected = 0;
+    let totalTextAssetsBinarySkipped = 0;
+    let totalTextAssetsQualityRejected = 0;
+    let totalMonoBehavioursWithoutTypeTree = 0;
+    let totalMonoBehavioursI2Matched = 0;
+    let totalMonoBehavioursTypeTreeExtracted = 0;
+    let totalSerializedFilesFailed = 0;
+    const typeTreeLayerCounts: Record<UnityTypeTreeSourceLayer, number> = {
+      embedded_typetree: 0,
+      external_classdb: 0,
+      mono_ecmaref: 0,
+      il2cpp_helper: 0,
+      read_only_fallback: 0,
+    };
+    const typeTreeRegistry = await this.buildTypeTreeRegistry(safeGameDir, det.dataDirRelative, {
+      unityToolSearchDirs: params.unityToolSearchDirs,
+      externalTypeTreeDumpPaths: params.externalTypeTreeDumpPaths,
+      classDataPath: params.classDataPath,
+      warnings,
+    });
     if (det.runtime === 'il2cpp') {
       diagnostics.push({
         code: 'UNITY_IL2CPP_CODE_STRINGS_LIMITATION',
@@ -909,16 +1044,21 @@ export class UnityEngineAdapter implements EngineAdapter {
             });
             continue;
           }
+          const hdrInfo = inspectUnityAssetBundleHeader(raw);
+          if (hdrInfo?.blocksInfoCompression) {
+            bundleCompressions.add(hdrInfo.blocksInfoCompression);
+          }
           const bundle = parseUnityAssetBundle(raw);
           bundleCompressions.add(bundle.blocksInfoCompression);
           let bundleStrings = 0;
+          const bundleWarnings = [...bundle.warnings];
 
           for (const node of bundle.nodes) {
             const nodeBytes = extractUnityBundleNodeBytes(bundle, node.path);
             if (isLikelyUnitySerializedFile(nodeBytes)) {
               const parsedSf = parseUnitySerializedFile(nodeBytes);
               serializedVersions.add(parsedSf.header.formatVersion);
-              bundleStrings += this.ingestSerializedFile(parsedSf, {
+              const detail = this.ingestSerializedFileDetailed(parsedSf, {
                 relPath: `${asset.relativePath}::${node.path}`,
                 archivePath: asset.relativePath,
                 locale: inferLocaleFromPath(node.path),
@@ -927,7 +1067,21 @@ export class UnityEngineAdapter implements EngineAdapter {
                 projectId: params.projectId,
                 diagnostics,
                 sourceBytes: nodeBytes,
+                typeTreeRegistry,
+                layerCounts: typeTreeLayerCounts,
               });
+              bundleStrings += detail.added;
+              totalObjectsInspected += detail.objectsInspected;
+              totalTextAssetsBinarySkipped += detail.textAssetsBinarySkipped;
+              totalTextAssetsQualityRejected += detail.textAssetsQualityRejected;
+              totalMonoBehavioursWithoutTypeTree += detail.monoBehavioursWithoutTypeTree;
+              totalMonoBehavioursI2Matched += detail.monoBehavioursI2Matched;
+              totalMonoBehavioursTypeTreeExtracted += detail.monoBehavioursTypeTreeExtracted;
+              if (detail.monoBehavioursWithoutTypeTree > 0) {
+                bundleWarnings.push(
+                  `${node.path}: ${detail.monoBehavioursWithoutTypeTree} MonoBehaviour(s) lack embedded TypeTrees (read-only/stripped metadata).`,
+                );
+              }
             }
           }
 
@@ -947,13 +1101,14 @@ export class UnityEngineAdapter implements EngineAdapter {
             sha256: sha256Hex(raw),
             status: 'parsed',
             includedInMainTable: bundleStrings > 0,
-            warnings: bundle.warnings,
+            warnings: bundleWarnings,
             errors: [],
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const isComp = /compression|lzma|lzham/i.test(msg);
-          if (isComp) bundleCompressions.add('lzma');
+          if (/lzham/i.test(msg)) bundleCompressions.add('lzham');
+          else if (/lzma/i.test(msg)) bundleCompressions.add('lzma');
           diagnostics.push({
             code: isComp ? 'UNITY_UNSUPPORTED_COMPRESSION' : 'UNITY_BUNDLE_PARSE_FAILED',
             severity: 'error',
@@ -986,12 +1141,39 @@ export class UnityEngineAdapter implements EngineAdapter {
       if (asset.resourceType === 'UNITY_SERIALIZED_ASSET') {
         try {
           const raw = fs.readFileSync(abs);
-          if (!isLikelyUnitySerializedFile(raw)) {
+          const headerDiag = diagnoseUnitySerializedFileHeader(raw);
+          if (!headerDiag.valid) {
+            totalSerializedFilesFailed += 1;
+            const reason = headerDiag.reason ?? 'Header does not match a supported Unity SerializedFile layout.';
+            diagnostics.push({
+              code: 'UNITY_UNKNOWN_SERIALIZED_FORMAT',
+              severity: 'warning',
+              message: `Skipped ${asset.relativePath}: ${reason}`,
+              filePath: asset.relativePath,
+            });
+            resourceReports.push({
+              id: `ures_${resourceReports.length + 1}`,
+              archivePath: 'Loose File',
+              internalPath: asset.relativePath,
+              detectedLanguage: inferLocaleFromPath(asset.relativePath),
+              isEngineResource: asset.isEngineBuiltIn,
+              resourceType: 'UNITY_SERIALIZED_ASSET',
+              parserUsed: 'UnitySerializedFile',
+              rawEntriesFound: 0,
+              validEntriesCount: 0,
+              duplicateCount: 0,
+              invalidCount: 0,
+              fileSizeBytes: asset.sizeBytes,
+              status: 'skipped',
+              includedInMainTable: false,
+              warnings: [reason],
+              errors: [],
+            });
             continue;
           }
           const parsedSf = parseUnitySerializedFile(raw);
           serializedVersions.add(parsedSf.header.formatVersion);
-          const extractedCount = this.ingestSerializedFile(parsedSf, {
+          const detail = this.ingestSerializedFileDetailed(parsedSf, {
             relPath: asset.relativePath,
             archivePath: asset.relativePath,
             locale: inferLocaleFromPath(asset.relativePath),
@@ -1000,6 +1182,54 @@ export class UnityEngineAdapter implements EngineAdapter {
             projectId: params.projectId,
             diagnostics,
             sourceBytes: raw,
+            typeTreeRegistry,
+            layerCounts: typeTreeLayerCounts,
+          });
+          totalObjectsInspected += detail.objectsInspected;
+          totalTextAssetsBinarySkipped += detail.textAssetsBinarySkipped;
+          totalTextAssetsQualityRejected += detail.textAssetsQualityRejected;
+          totalMonoBehavioursWithoutTypeTree += detail.monoBehavioursWithoutTypeTree;
+          totalMonoBehavioursI2Matched += detail.monoBehavioursI2Matched;
+          totalMonoBehavioursTypeTreeExtracted += detail.monoBehavioursTypeTreeExtracted;
+
+          const sfWarnings = [...parsedSf.warnings];
+          if (detail.textAssetsBinarySkipped > 0 || detail.textAssetsQualityRejected > 0) {
+            sfWarnings.push(
+              `TextAssets: ${detail.textAssetsDecoded} decoded, ${detail.textAssetsBinarySkipped} binary skipped, ${detail.textAssetsQualityRejected} rejected by text-quality filter.`,
+            );
+          }
+          if (detail.monoBehavioursWithoutTypeTree > 0) {
+            sfWarnings.push(
+              `MonoBehaviours: ${detail.monoBehavioursTotal} total (${detail.monoBehavioursI2Matched} I2, ${detail.monoBehavioursTypeTreeExtracted} TypeTree-extracted, ${detail.monoBehavioursWithoutTypeTree} without embedded TypeTrees).`,
+            );
+          }
+          resourceReports.push({
+            id: `ures_${resourceReports.length + 1}`,
+            archivePath: 'Loose File',
+            internalPath: asset.relativePath,
+            detectedLanguage: inferLocaleFromPath(asset.relativePath),
+            isEngineResource: asset.isEngineBuiltIn,
+            resourceType: 'UNITY_SERIALIZED_ASSET',
+            parserUsed: 'UnitySerializedFile',
+            rawEntriesFound: detail.added,
+            validEntriesCount: detail.added,
+            duplicateCount: 0,
+            invalidCount: detail.textAssetsQualityRejected,
+            fileSizeBytes: asset.sizeBytes,
+            sha256: sha256Hex(raw),
+            status: 'parsed',
+            includedInMainTable: detail.added > 0,
+            warnings: sfWarnings,
+            errors: [],
+          });
+        } catch (err) {
+          totalSerializedFilesFailed += 1;
+          const msg = err instanceof Error ? err.message : String(err);
+          diagnostics.push({
+            code: 'UNITY_UNKNOWN_SERIALIZED_FORMAT',
+            severity: 'error',
+            message: `Failed to parse ${asset.relativePath}: ${msg}`,
+            filePath: asset.relativePath,
           });
           resourceReports.push({
             id: `ures_${resourceReports.length + 1}`,
@@ -1009,24 +1239,15 @@ export class UnityEngineAdapter implements EngineAdapter {
             isEngineResource: asset.isEngineBuiltIn,
             resourceType: 'UNITY_SERIALIZED_ASSET',
             parserUsed: 'UnitySerializedFile',
-            rawEntriesFound: extractedCount,
-            validEntriesCount: extractedCount,
+            rawEntriesFound: 0,
+            validEntriesCount: 0,
             duplicateCount: 0,
             invalidCount: 0,
             fileSizeBytes: asset.sizeBytes,
-            sha256: sha256Hex(raw),
-            status: 'parsed',
-            includedInMainTable: extractedCount > 0,
-            warnings: parsedSf.warnings,
-            errors: [],
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          diagnostics.push({
-            code: 'UNITY_UNKNOWN_SERIALIZED_FORMAT',
-            severity: 'warning',
-            message: msg,
-            filePath: asset.relativePath,
+            status: 'error',
+            includedInMainTable: false,
+            warnings: [],
+            errors: [msg],
           });
         }
         continue;
@@ -1543,8 +1764,9 @@ export class UnityEngineAdapter implements EngineAdapter {
     }
 
     const hasRemoteAddressables = catalogs.some((c) => c.hasRemoteContent);
+    // LZMA is now natively supported by our pure-TS codec; only LZHAM/unknown remain unsupported.
     const hasUnsupportedCompression = Array.from(bundleCompressions).some(
-      (c) => c === 'lzma' || c === 'lzham',
+      (c) => c === 'lzham' || c === 'unknown',
     );
     const capabilities = buildUnityCapabilityReport({
       engineVersion: det.engineVersion,
@@ -1584,7 +1806,7 @@ export class UnityEngineAdapter implements EngineAdapter {
       lastInspectedAt: now,
     };
 
-    // Read-only Mono/IL2CPP metadata inspection (never modifies executable code)
+    // Read-only Mono/IL2CPP metadata inspection (structural discovery only; never modifies executable code)
     if (det.dataDirRelative) {
       const dataAbs = path.join(safeGameDir, det.dataDirRelative);
       const asmPath = path.join(dataAbs, 'Managed', 'Assembly-CSharp.dll');
@@ -1595,7 +1817,13 @@ export class UnityEngineAdapter implements EngineAdapter {
             const monoSummary = inspectMonoAssemblyMetadata(fs.readFileSync(asmPath), 'Assembly-CSharp.dll');
             if (monoSummary.localizationClasses.length > 0) {
               const names = monoSummary.localizationClasses.slice(0, 8).map((c) => c.fullName);
-              warnings.push(`Mono metadata discovered ${monoSummary.localizationClasses.length} localization class(es): ${names.join(', ')}`);
+              const skipNote =
+                monoSummary.compilerGeneratedSkipped && monoSummary.compilerGeneratedSkipped > 0
+                  ? ` (${monoSummary.compilerGeneratedSkipped} compiler-generated type(s) filtered)`
+                  : '';
+              warnings.push(
+                `[Metadata Inspection — Read-Only] Mono Assembly-CSharp.dll listed ${monoSummary.localizationClasses.length} localization class(es)${skipNote}: ${names.join(', ')}`,
+              );
               for (const cls of monoSummary.localizationClasses) {
                 if (/i2\.loc|languagesource/i.test(cls.fullName) && !profile.discoveredLocalizationSystems.includes('I2 Localization')) {
                   profile.discoveredLocalizationSystems.push('I2 Localization');
@@ -1615,18 +1843,71 @@ export class UnityEngineAdapter implements EngineAdapter {
             const il2Summary = inspectIl2CppGlobalMetadata(fs.readFileSync(metaPath));
             if (il2Summary.valid) {
               warnings.push(
-                `IL2CPP global-metadata.dat v${il2Summary.version} inspected read-only (${il2Summary.typeDefinitionCount} types, ${il2Summary.stringLiteralCount} string literals).`,
+                `[Metadata Inspection — Read-Only] IL2CPP global-metadata.dat v${il2Summary.version} inspected (${il2Summary.typeDefinitionCount} types, ${il2Summary.stringLiteralCount} code string literals; not extracted as player-facing text).`,
               );
               for (const t of il2Summary.sampleLocalizationTypes) {
                 if (!profile.discoveredLocalizationSystems.includes(t)) {
                   profile.discoveredLocalizationSystems.push(t);
                 }
               }
+            } else if (il2Summary.warnings.length > 0) {
+              diagnostics.push({
+                code: 'UNITY_IL2CPP_CODE_STRINGS_LIMITATION',
+                severity: 'warning',
+                message: il2Summary.warnings[0],
+                filePath: path.relative(safeGameDir, metaPath).replace(/\\/g, '/'),
+              });
             }
           }
         } catch {
           // ignore unreadable IL2CPP metadata
         }
+      }
+    }
+
+    const totalLayeredResolved =
+      typeTreeLayerCounts.embedded_typetree +
+      typeTreeLayerCounts.external_classdb +
+      typeTreeLayerCounts.mono_ecmaref +
+      typeTreeLayerCounts.il2cpp_helper +
+      typeTreeLayerCounts.read_only_fallback;
+    if (totalLayeredResolved > 0) {
+      warnings.push(
+        `[TypeTree Layers] embedded=${typeTreeLayerCounts.embedded_typetree}, external_classdb=${typeTreeLayerCounts.external_classdb}, mono_ecmaref=${typeTreeLayerCounts.mono_ecmaref}, il2cpp_helper=${typeTreeLayerCounts.il2cpp_helper}, read_only_fallback=${typeTreeLayerCounts.read_only_fallback}.`,
+      );
+    }
+
+    // Explicit low-yield diagnostic so users are never misled by near-empty extraction results
+    if (entries.length < 10) {
+      const reasons: string[] = [];
+      if (totalMonoBehavioursWithoutTypeTree > 0) {
+        reasons.push(`${totalMonoBehavioursWithoutTypeTree} MonoBehaviour(s) lack embedded TypeTrees (stripped release build)`);
+      }
+      if (totalSerializedFilesFailed > 0) {
+        reasons.push(`${totalSerializedFilesFailed} SerializedFile(s) failed header or bounds parsing`);
+      }
+      if (totalTextAssetsBinarySkipped > 0) {
+        reasons.push(`${totalTextAssetsBinarySkipped} binary TextAsset(s) skipped`);
+      }
+      if (totalTextAssetsQualityRejected > 0) {
+        reasons.push(`${totalTextAssetsQualityRejected} garbled/non-text TextAsset(s) rejected`);
+      }
+      if (hasUnsupportedCompression) {
+        reasons.push(`unsupported bundle compression detected (${Array.from(bundleCompressions).filter((c) => c === 'lzham' || c === 'unknown').join(', ')})`);
+      }
+      if (hasRemoteAddressables) {
+        reasons.push('remote Addressables content detected (not present locally)');
+      }
+      if (det.hasGlobalMetadataDat) {
+        reasons.push('IL2CPP build detected (GameAssembly.dll code literals are read-only)');
+      }
+      if (reasons.length > 0 || entries.length === 0) {
+        const detailMsg = reasons.length > 0 ? reasons.join('; ') : 'no supported localization tables or readable text assets discovered';
+        diagnostics.push({
+          code: 'UNITY_RUNTIME_LOCALIZATION_UNCERTAIN',
+          severity: 'warning',
+          message: `Low extraction yield: only ${entries.length} player-facing string(s) extracted after inspecting ${totalObjectsInspected} object(s). Likely causes: ${detailMsg}.`,
+        });
       }
     }
 
@@ -1655,7 +1936,7 @@ export class UnityEngineAdapter implements EngineAdapter {
     };
   }
 
-  private ingestSerializedFile(
+  private ingestSerializedFileDetailed(
     parsedSf: ReturnType<typeof parseUnitySerializedFile>,
     ctx: {
       relPath: string;
@@ -1679,12 +1960,35 @@ export class UnityEngineAdapter implements EngineAdapter {
       projectId: string;
       diagnostics: UnityDiagnosticIssue[];
       sourceBytes: Uint8Array;
+      typeTreeRegistry?: UnityTypeTreeRegistry;
+      layerCounts?: Record<UnityTypeTreeSourceLayer, number>;
     },
-  ): number {
+  ): {
+    added: number;
+    objectsInspected: number;
+    textAssetsDecoded: number;
+    textAssetsBinarySkipped: number;
+    textAssetsQualityRejected: number;
+    monoBehavioursTotal: number;
+    monoBehavioursI2Matched: number;
+    monoBehavioursTypeTreeExtracted: number;
+    monoBehavioursWithoutTypeTree: number;
+  } {
     let added = 0;
+    let textAssetsDecoded = 0;
+    let textAssetsBinarySkipped = 0;
+    let textAssetsQualityRejected = 0;
+    let monoBehavioursI2Matched = 0;
+    let monoBehavioursTypeTreeExtracted = 0;
+    let monoBehavioursWithoutTypeTree = 0;
 
     for (const ta of parsedSf.textAssets) {
-      if (!ta.isUtf8Text || !ta.text.trim()) continue;
+      if (!ta.isUtf8Text || ta.textEncoding === 'binary') {
+        textAssetsBinarySkipped += 1;
+        continue;
+      }
+      if (!ta.text.trim()) continue;
+      textAssetsDecoded += 1;
       const trimmed = ta.text.trim();
       const objRef = `${UNITY_SOURCE_REF_PREFIX}pathId=${ta.pathId}`;
       if (trimmed.startsWith('{')) {
@@ -1704,7 +2008,7 @@ export class UnityEngineAdapter implements EngineAdapter {
                 parserUsed: 'UnitySerializedFile',
                 archivePath: ctx.archivePath,
                 objectPath: `${objRef};jsonKey=${row.key}`,
-                contextNote: `Unity TextAsset "${ta.name}" (pathID=${ta.pathId})`,
+                contextNote: `Unity TextAsset "${ta.name}" (pathID=${ta.pathId}, ${ta.textEncoding ?? 'utf-8'})`,
               });
               added += 1;
             }
@@ -1726,9 +2030,11 @@ export class UnityEngineAdapter implements EngineAdapter {
           parserUsed: 'UnitySerializedFile',
           archivePath: ctx.archivePath,
           objectPath: objRef,
-          contextNote: `Unity TextAsset "${ta.name}" (pathID=${ta.pathId})`,
+          contextNote: `Unity TextAsset "${ta.name}" (pathID=${ta.pathId}, ${ta.textEncoding ?? 'utf-8'})`,
         });
         added += 1;
+      } else {
+        textAssetsQualityRejected += 1;
       }
     }
 
@@ -1738,7 +2044,25 @@ export class UnityEngineAdapter implements EngineAdapter {
       const absStart = parsedSf.header.dataOffset + mb.rawObjectByteStart;
       if (absStart < 0 || absStart + mb.rawObjectByteSize > ctx.sourceBytes.length) continue;
       const mbBytes = ctx.sourceBytes.subarray(absStart, absStart + mb.rawObjectByteSize);
-      const tree = treesByType?.[mb.typeId];
+      const embeddedTree = treesByType?.[mb.typeId] ?? null;
+      const resolution = ctx.typeTreeRegistry
+        ? ctx.typeTreeRegistry.resolve({
+            typeId: mb.typeId,
+            classId: 114,
+            scriptClassName: mb.scriptClassName,
+            scriptNamespace: mb.scriptNamespace,
+            scriptAssemblyName: mb.scriptAssemblyName,
+            embeddedTypeTree: embeddedTree,
+          })
+        : {
+            typeTree: embeddedTree,
+            layer: (embeddedTree ? 'embedded_typetree' : 'read_only_fallback') as UnityTypeTreeSourceLayer,
+            reason: embeddedTree ? 'Embedded TypeTree' : 'No embedded TypeTree available.',
+          };
+      const tree = resolution.typeTree;
+      if (ctx.layerCounts) {
+        ctx.layerCounts[resolution.layer] = (ctx.layerCounts[resolution.layer] ?? 0) + 1;
+      }
       const scriptMatch = isLikelyI2MonoScript({
         className: mb.scriptClassName,
         namespace: mb.scriptNamespace,
@@ -1770,6 +2094,7 @@ export class UnityEngineAdapter implements EngineAdapter {
         });
       }
       if (i2Source && i2Source.terms.length > 0) {
+        monoBehavioursI2Matched += 1;
         const i2Entries = extractI2Entries(i2Source);
         for (const ie of i2Entries) {
           ctx.pushEntry({
@@ -1805,7 +2130,10 @@ export class UnityEngineAdapter implements EngineAdapter {
             littleEndian: !parsedSf.header.bigEndian,
             includeUncertain: true,
           });
+          if (mbRes.entries.length > 0) monoBehavioursTypeTreeExtracted += 1;
           for (const me of mbRes.entries) {
+            const speakerPrefix = me.speaker ? `Speaker: ${me.speaker} | ` : '';
+            const layerSuffix = resolution.layer !== 'embedded_typetree' ? ` [${resolution.layer}]` : '';
             ctx.pushEntry({
               relPath: ctx.relPath,
               namespace: me.scriptClassName || me.objectName,
@@ -1814,19 +2142,24 @@ export class UnityEngineAdapter implements EngineAdapter {
               locale: ctx.locale,
               assetType: 'unity_custom' as TranslationEntry['assetType'],
               sourceKind: 'unity_custom',
-              parserUsed: 'UnityMonoBehaviour',
+              parserUsed:
+                resolution.layer === 'embedded_typetree'
+                  ? 'UnityMonoBehaviour'
+                  : `UnityMonoBehaviour:${resolution.layer}`,
               archivePath: ctx.archivePath,
               objectPath: `${UNITY_SOURCE_REF_PREFIX}mb;pathId=${mb.pathId};fieldPath=${me.fieldPath}`,
               contextNote:
                 me.classification === 'uncertain'
-                  ? `[Review] ${me.classificationReason}`
-                  : me.classificationReason,
+                  ? `${speakerPrefix}[Review] ${me.classificationReason}${layerSuffix}`
+                  : `${speakerPrefix}${me.classificationReason}${layerSuffix}`,
             });
             added += 1;
           }
         } catch {
           // Ignore incompatible custom MonoBehaviour safely
         }
+      } else {
+        monoBehavioursWithoutTypeTree += 1;
       }
     }
 
@@ -1863,7 +2196,122 @@ export class UnityEngineAdapter implements EngineAdapter {
       });
     }
 
-    return added;
+    return {
+      added,
+      objectsInspected: parsedSf.objects.length,
+      textAssetsDecoded,
+      textAssetsBinarySkipped,
+      textAssetsQualityRejected,
+      monoBehavioursTotal: parsedSf.monoBehaviours.length,
+      monoBehavioursI2Matched,
+      monoBehavioursTypeTreeExtracted,
+      monoBehavioursWithoutTypeTree,
+    };
+  }
+
+  private verifySerializedFileRoundTripEntries(
+    reparsed: ReturnType<typeof parseUnitySerializedFile>,
+    reparsedBuf: Uint8Array,
+    fileEntries: TranslationEntry[],
+    sourceLabel: string,
+    typeTreeRegistry?: UnityTypeTreeRegistry,
+  ): string[] {
+    const valErrors: string[] = [];
+    const reparsedTrees = reparsed.typeTreesByTypeIndex as Record<number, UnityTypeTree> | undefined;
+    const textAssetByPathId = new Map(reparsed.textAssets.map((t) => [t.pathId, t]));
+    const mbByPathId = new Map(reparsed.monoBehaviours.map((m) => [m.pathId, m]));
+
+    for (const e of fileEntries) {
+      const pathId = e.objectPath?.match(/pathId=(-?\d+)/)?.[1];
+      if (!pathId) {
+        valErrors.push(`Round-trip missing object pathID reference for "${e.sourceKey}" in ${sourceLabel}.`);
+        continue;
+      }
+      if (e.objectPath?.includes('i2;')) {
+        const mb = mbByPathId.get(pathId);
+        if (!mb) {
+          valErrors.push(`Round-trip missing I2 MonoBehaviour pathID=${pathId} in ${sourceLabel}.`);
+          continue;
+        }
+        const mbRaw = reparsedBuf.subarray(
+          reparsed.header.dataOffset + mb.rawObjectByteStart,
+          reparsed.header.dataOffset + mb.rawObjectByteStart + mb.rawObjectByteSize,
+        );
+        const tree = typeTreeRegistry
+          ? typeTreeRegistry.resolve({
+              typeId: mb.typeId,
+              classId: 114,
+              scriptClassName: mb.scriptClassName,
+              scriptNamespace: mb.scriptNamespace,
+              scriptAssemblyName: mb.scriptAssemblyName,
+              embeddedTypeTree: reparsedTrees?.[mb.typeId] ?? null,
+            }).typeTree
+          : (reparsedTrees?.[mb.typeId] ?? null);
+        const i2Verify =
+          (tree
+            ? parseI2FromTypeTree({
+                objBytes: mbRaw,
+                typeTree: tree,
+                pathId: mb.pathId,
+                sourceFile: sourceLabel,
+                littleEndian: !reparsed.header.bigEndian,
+              })
+            : null) ??
+          parseI2FromCanonicalBinary({
+            objBytes: mbRaw,
+            pathId: mb.pathId,
+            sourceFile: sourceLabel,
+            littleEndian: !reparsed.header.bigEndian,
+            scriptMatch: true,
+          });
+        const kaIdx = i2Verify ? findI2GeorgianLanguageIndex(i2Verify) : -1;
+        const term = i2Verify?.terms.find((t) => t.term === e.sourceKey);
+        if (!i2Verify || kaIdx < 0 || !term || term.languages[kaIdx] !== e.translatedText) {
+          valErrors.push(`Round-trip I2 verification failed for term "${e.sourceKey}" (pathID=${pathId}) in ${sourceLabel}.`);
+        }
+      } else if (e.objectPath?.includes('mb;')) {
+        const mb = mbByPathId.get(pathId);
+        const tree = mb
+          ? (typeTreeRegistry
+              ? typeTreeRegistry.resolve({
+                  typeId: mb.typeId,
+                  classId: 114,
+                  scriptClassName: mb.scriptClassName,
+                  scriptNamespace: mb.scriptNamespace,
+                  scriptAssemblyName: mb.scriptAssemblyName,
+                  embeddedTypeTree: reparsedTrees?.[mb.typeId] ?? null,
+                }).typeTree
+              : (reparsedTrees?.[mb.typeId] ?? null))
+          : null;
+        const fp = e.objectPath.match(/;fieldPath=(.+)$/)?.[1];
+        if (!mb || !tree || !fp) {
+          valErrors.push(`Round-trip missing MonoBehaviour TypeTree for pathID=${pathId} in ${sourceLabel}.`);
+          continue;
+        }
+        const mbRaw = reparsedBuf.subarray(
+          reparsed.header.dataOffset + mb.rawObjectByteStart,
+          reparsed.header.dataOffset + mb.rawObjectByteStart + mb.rawObjectByteSize,
+        );
+        const verifyMb = extractMonoBehaviourTextEntries({
+          objBytes: mbRaw,
+          typeTree: tree,
+          sourceFile: sourceLabel,
+          pathId: mb.pathId,
+          littleEndian: !reparsed.header.bigEndian,
+          includeUncertain: true,
+        });
+        const matched = verifyMb.entries.find((me) => me.fieldPath === fp);
+        if (!matched || matched.text !== e.translatedText) {
+          valErrors.push(`Round-trip MonoBehaviour verification failed for "${fp}" (pathID=${pathId}) in ${sourceLabel}.`);
+        }
+      } else {
+        const ta = textAssetByPathId.get(pathId);
+        if (!ta || !ta.text.includes(e.translatedText)) {
+          valErrors.push(`Round-trip text check failed for ${e.sourceKey} (pathID=${pathId}) in ${sourceLabel}.`);
+        }
+      }
+    }
+    return valErrors;
   }
 
   /**
@@ -1907,6 +2355,12 @@ export class UnityEngineAdapter implements EngineAdapter {
     const manifestFiles: UnityBuildManifestFileRecord[] = [];
     const filesCreated: string[] = [];
     const catalogUpdates: UnityBuildManifest['catalogUpdates'] = [];
+    const typeTreeRegistry = await this.buildTypeTreeRegistry(safeGameDir, det.dataDirRelative, {
+      unityToolSearchDirs: params.unityToolSearchDirs,
+      externalTypeTreeDumpPaths: params.externalTypeTreeDumpPaths,
+      classDataPath: params.classDataPath,
+      warnings,
+    });
 
     const acceptedStatuses = new Set<TranslationEntry['status']>(['translated', 'verified']);
     if (params.includeAiDrafts) acceptedStatuses.add('ai_draft');
@@ -2007,7 +2461,7 @@ export class UnityEngineAdapter implements EngineAdapter {
           let untouchedOk = true;
           for (const [nodePath, nEntries] of nodeEntriesMap) {
             const origNodeBytes = extractUnityBundleNodeBytes(bundle, nodePath);
-            const sfPatch = this.buildSerializedFilePatch(origNodeBytes, nEntries, []);
+            const sfPatch = this.buildSerializedFilePatch(origNodeBytes, nEntries, [], typeTreeRegistry);
             const rebuiltSf = rebuildUnitySerializedFile(origNodeBytes, sfPatch.patch);
             nodeReplacements[nodePath] = rebuiltSf.bytes;
             appliedHere += sfPatch.appliedCount;
@@ -2028,13 +2482,16 @@ export class UnityEngineAdapter implements EngineAdapter {
           for (const [nodePath, nEntries] of nodeEntriesMap) {
             const verifyNode = extractUnityBundleNodeBytes(verifyBundle, nodePath);
             const verifySf = parseUnitySerializedFile(verifyNode);
-            for (const e of nEntries) {
-              const pathId = e.objectPath?.match(/pathId=(-?\d+)/)?.[1];
-              const ta = verifySf.textAssets.find((t) => t.pathId === pathId);
-              if (!ta || !ta.text.includes(e.translatedText)) {
-                roundTripPassed = false;
-                valErrors.push(`Round-trip missing translated text for ${e.sourceKey} in bundle node ${nodePath}.`);
-              }
+            const nodeValErrors = this.verifySerializedFileRoundTripEntries(
+              verifySf,
+              verifyNode,
+              nEntries,
+              `${relPhysical}::${nodePath}`,
+              typeTreeRegistry,
+            );
+            if (nodeValErrors.length > 0) {
+              roundTripPassed = false;
+              valErrors.push(...nodeValErrors);
             }
           }
           if (!roundTripPassed) allRoundTripsPassed = false;
@@ -2070,6 +2527,7 @@ export class UnityEngineAdapter implements EngineAdapter {
             originalBuf,
             fileEntries,
             fileFonts,
+            typeTreeRegistry,
           );
           const rebuilt = rebuildUnitySerializedFile(originalBuf, patch);
           fs.writeFileSync(dstAbs, rebuilt.bytes);
@@ -2081,73 +2539,15 @@ export class UnityEngineAdapter implements EngineAdapter {
             valErrors.push('Untouched objects in SerializedFile failed byte-identity check.');
           }
           const reparsedBuf = fs.readFileSync(dstAbs);
-          const reparsedTrees = reparsed.typeTreesByTypeIndex as Record<number, UnityTypeTree> | undefined;
-          for (const e of fileEntries) {
-            const pathId = e.objectPath?.match(/pathId=(-?\d+)/)?.[1];
-            if (e.objectPath?.includes('i2;')) {
-              const mb = reparsed.monoBehaviours.find((m) => m.pathId === pathId);
-              if (!mb) {
-                valErrors.push(`Round-trip missing I2 MonoBehaviour pathID=${pathId}.`);
-                continue;
-              }
-              const mbRaw = reparsedBuf.subarray(
-                reparsed.header.dataOffset + mb.rawObjectByteStart,
-                reparsed.header.dataOffset + mb.rawObjectByteStart + mb.rawObjectByteSize,
-              );
-              const tree = reparsedTrees?.[mb.typeId];
-              const i2Verify =
-                (tree
-                  ? parseI2FromTypeTree({
-                      objBytes: mbRaw,
-                      typeTree: tree,
-                      pathId: mb.pathId,
-                      sourceFile: relPhysical,
-                      littleEndian: !reparsed.header.bigEndian,
-                    })
-                  : null) ??
-                parseI2FromCanonicalBinary({
-                  objBytes: mbRaw,
-                  pathId: mb.pathId,
-                  sourceFile: relPhysical,
-                  littleEndian: !reparsed.header.bigEndian,
-                  scriptMatch: true,
-                });
-              const kaIdx = i2Verify ? findI2GeorgianLanguageIndex(i2Verify) : -1;
-              const term = i2Verify?.terms.find((t) => t.term === e.sourceKey);
-              if (!i2Verify || kaIdx < 0 || !term || term.languages[kaIdx] !== e.translatedText) {
-                valErrors.push(`Round-trip I2 verification failed for term "${e.sourceKey}" (pathID=${pathId}).`);
-              }
-            } else if (e.objectPath?.includes('mb;')) {
-              const mb = reparsed.monoBehaviours.find((m) => m.pathId === pathId);
-              const tree = mb ? reparsedTrees?.[mb.typeId] : undefined;
-              const fp = e.objectPath.match(/;fieldPath=(.+)$/)?.[1];
-              if (!mb || !tree || !fp) {
-                valErrors.push(`Round-trip missing MonoBehaviour TypeTree for pathID=${pathId}.`);
-                continue;
-              }
-              const mbRaw = reparsedBuf.subarray(
-                reparsed.header.dataOffset + mb.rawObjectByteStart,
-                reparsed.header.dataOffset + mb.rawObjectByteStart + mb.rawObjectByteSize,
-              );
-              const verifyMb = extractMonoBehaviourTextEntries({
-                objBytes: mbRaw,
-                typeTree: tree,
-                sourceFile: relPhysical,
-                pathId: mb.pathId,
-                littleEndian: !reparsed.header.bigEndian,
-                includeUncertain: true,
-              });
-              const matched = verifyMb.entries.find((me) => me.fieldPath === fp);
-              if (!matched || matched.text !== e.translatedText) {
-                valErrors.push(`Round-trip MonoBehaviour verification failed for "${fp}" (pathID=${pathId}).`);
-              }
-            } else {
-              const ta = reparsed.textAssets.find((t) => t.pathId === pathId);
-              if (!ta || !ta.text.includes(e.translatedText)) {
-                valErrors.push(`Round-trip text check failed for ${e.sourceKey} (pathID=${pathId}).`);
-              }
-            }
-          }
+          valErrors.push(
+            ...this.verifySerializedFileRoundTripEntries(
+              reparsed,
+              reparsedBuf,
+              fileEntries,
+              relPhysical,
+              typeTreeRegistry,
+            ),
+          );
           const roundTripPassed = valErrors.length === 0;
           if (!roundTripPassed) allRoundTripsPassed = false;
 
@@ -2417,6 +2817,7 @@ export class UnityEngineAdapter implements EngineAdapter {
     origBytes: Uint8Array,
     entries: TranslationEntry[],
     fonts: Array<{ pathId: string; fontName: string; sfntBytes: Uint8Array }>,
+    typeTreeRegistry?: UnityTypeTreeRegistry,
   ): {
     patch: {
       textAssetReplacements: Record<string, string>;
@@ -2451,7 +2852,16 @@ export class UnityEngineAdapter implements EngineAdapter {
         if (!mb) continue;
         const absStart = parsed.header.dataOffset + mb.rawObjectByteStart;
         const mbBytes = origBytes.subarray(absStart, absStart + mb.rawObjectByteSize);
-        const tree = treesByType?.[mb.typeId];
+        const tree = typeTreeRegistry
+          ? typeTreeRegistry.resolve({
+              typeId: mb.typeId,
+              classId: 114,
+              scriptClassName: mb.scriptClassName,
+              scriptNamespace: mb.scriptNamespace,
+              scriptAssemblyName: mb.scriptAssemblyName,
+              embeddedTypeTree: treesByType?.[mb.typeId] ?? null,
+            }).typeTree
+          : (treesByType?.[mb.typeId] ?? null);
         const i2Source =
           (tree
             ? parseI2FromTypeTree({
@@ -2487,7 +2897,18 @@ export class UnityEngineAdapter implements EngineAdapter {
 
       if (isMb) {
         const mb = parsed.monoBehaviours.find((m) => m.pathId === pathId);
-        const tree = mb ? treesByType?.[mb.typeId] : undefined;
+        const tree = mb
+          ? (typeTreeRegistry
+              ? typeTreeRegistry.resolve({
+                  typeId: mb.typeId,
+                  classId: 114,
+                  scriptClassName: mb.scriptClassName,
+                  scriptNamespace: mb.scriptNamespace,
+                  scriptAssemblyName: mb.scriptAssemblyName,
+                  embeddedTypeTree: treesByType?.[mb.typeId] ?? null,
+                }).typeTree
+              : (treesByType?.[mb.typeId] ?? null))
+          : null;
         if (!mb || !tree) continue;
         const absStart = parsed.header.dataOffset + mb.rawObjectByteStart;
         const mbBytes = origBytes.subarray(absStart, absStart + mb.rawObjectByteSize);

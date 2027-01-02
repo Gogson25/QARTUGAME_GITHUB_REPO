@@ -74,6 +74,95 @@ export function validateUnityTranslationTokens(
   };
 }
 
+export interface UnityTextQualityResult {
+  usable: boolean;
+  reason?: string;
+}
+
+const UNICODE_LETTER_RE = /\p{L}/gu;
+
+/**
+ * Checks whether a decoded Unity string is genuinely readable natural text rather than
+ * binary fragments, U+FFFD replacement garbage, excessive question marks (lossy decoding),
+ * control-character noise, or base64/hex blobs. Preserves genuine long multi-paragraph
+ * dialogue and Georgian (Mkhedruli/Mtavruli) text.
+ */
+export function inspectUnityTextQuality(text: string): UnityTextQualityResult {
+  const trimmed = text.trim();
+  if (!trimmed) return { usable: false, reason: 'Empty string.' };
+
+  if (trimmed.includes('\uFFFD')) {
+    return { usable: false, reason: 'Contains U+FFFD replacement characters (corrupt/binary text decoding).' };
+  }
+
+  let controlCount = 0;
+  let questionMarkCount = 0;
+  let nonAsciiCount = 0;
+  let symbolNoiseCount = 0;
+  const sampleLen = Math.min(trimmed.length, 8192);
+  for (let i = 0; i < sampleLen; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code === 0) {
+      return { usable: false, reason: 'Contains embedded NUL byte (binary data).' };
+    }
+    if (code < 0x09 || (code > 0x0d && code < 0x20) || code === 0x7f) {
+      controlCount += 1;
+    } else if (code === 0x3f) {
+      questionMarkCount += 1;
+    }
+    if (code > 0x7f) {
+      nonAsciiCount += 1;
+    } else if (
+      (code >= 0x21 && code <= 0x2f) ||
+      (code >= 0x3a && code <= 0x40) ||
+      (code >= 0x5b && code <= 0x60) ||
+      (code >= 0x7b && code <= 0x7e)
+    ) {
+      symbolNoiseCount += 1;
+    }
+  }
+
+  if (controlCount / sampleLen >= 0.01) {
+    return { usable: false, reason: 'Excessive control characters (likely binary payload).' };
+  }
+  if (sampleLen >= 6 && questionMarkCount / sampleLen >= 0.3) {
+    return { usable: false, reason: 'Dominated by "?" characters (lossy/corrupt decoding).' };
+  }
+
+  // Must contain at least one real letter when length >= 4
+  const letters = trimmed.slice(0, sampleLen).match(UNICODE_LETTER_RE);
+  const letterCount = letters ? letters.length : 0;
+  if (sampleLen >= 4 && letterCount === 0) {
+    return { usable: false, reason: 'Contains no alphabetic letters.' };
+  }
+
+  // Reject single-token long base64 / encoded binary blobs (no whitespace)
+  const hasWhitespace = /\s/.test(trimmed);
+  if (!hasWhitespace && trimmed.length >= 64) {
+    return { usable: false, reason: 'Long unbroken token without whitespace (likely encoded blob, hash, or serialized data).' };
+  }
+
+  // Reject symbol-heavy non-prose payloads (e.g., corrupted text or raw shader/code dumps)
+  if (sampleLen >= 40 && !hasWhitespace && letterCount / sampleLen < 0.3) {
+    return { usable: false, reason: 'Low letter ratio without whitespace (likely technical/binary blob).' };
+  }
+  if (sampleLen >= 80 && nonAsciiCount === 0 && symbolNoiseCount / sampleLen > 0.45 && letterCount / sampleLen < 0.4) {
+    return { usable: false, reason: 'Excessive punctuation/symbol density (likely raw code or serialized data).' };
+  }
+
+  // Reject suspicious high-replacement C1 control range chars (0x80..0x9F) from Latin-1 misreads
+  let c1Count = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code >= 0x80 && code <= 0x9f) c1Count += 1;
+  }
+  if (c1Count >= 2 || (sampleLen >= 8 && c1Count / sampleLen >= 0.05)) {
+    return { usable: false, reason: 'Contains C1 control characters (likely misdecoded binary data).' };
+  }
+
+  return { usable: true };
+}
+
 export function isLikelyPlayerFacingUnityText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
@@ -81,6 +170,7 @@ export function isLikelyPlayerFacingUnityText(text: string): boolean {
   if (/^\d+(?:[.,:/-]\d+)*$/.test(trimmed)) return false;
   if (TECHNICAL_IDENTIFIER_RE.test(trimmed)) return false;
   if (/^[a-z0-9_]+\/[a-z0-9_./-]+$/i.test(trimmed)) return false;
+  if (!inspectUnityTextQuality(trimmed).usable) return false;
   return true;
 }
 
