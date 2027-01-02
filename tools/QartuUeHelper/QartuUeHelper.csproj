@@ -20,4 +20,19 @@
     <PackageReference Include="CUE4Parse" Version="1.*" />
     <PackageReference Include="UAssetAPI" Version="1.*" />
   </ItemGroup>
+
+  <!-- CUE4Parse ships native PE CUE4Parse-Natives.dll inside lib/net10.0/. Move it from managed References
+       to ContentWithTargetPath before ResolveAssemblyReferences so MSBuild does not emit MSB3246 while
+       preserving runtime native extraction in PublishSingleFile. -->
+  <Target Name="SeparateCue4ParseNatives" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_Cue4NativesRef Include="@(Reference)" Condition="'%(Filename)' == 'CUE4Parse-Natives'" />
+      <Reference Remove="@(_Cue4NativesRef)" />
+      <ContentWithTargetPath Include="@(_Cue4NativesRef->'%(Identity)')" Condition="'@(_Cue4NativesRef)' != ''">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <TargetPath>%(Filename)%(Extension)</TargetPath>
+      </ContentWithTargetPath>
+    </ItemGroup>
+  </Target>
 </Project>

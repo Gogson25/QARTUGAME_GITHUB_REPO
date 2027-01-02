@@ -48,10 +48,44 @@ export interface UnityHelperInspectResult {
 export interface UnityHelperDumpResult {
   ok: boolean;
   generatorUsed?: string;
+  hasClassData?: boolean;
   unityVersion?: string;
   outputPath?: string;
+  filesTotalDiscovered?: number;
+  filesScanned?: number;
+  filesTruncatedByCap?: boolean;
+  typesTruncatedByCap?: boolean;
+  skippedCount?: number;
   typesDumped?: number;
   warnings?: string[];
+  error?: string;
+}
+
+export interface UnityHelperRepackResult {
+  ok: boolean;
+  verified?: boolean;
+  inputPath?: string;
+  outputPath?: string;
+  compression?: string;
+  directoryCount?: number;
+  replacedNodes?: string[];
+  objectsPatched?: number;
+  untouchedNodesVerified?: boolean;
+  replacedNodesVerified?: boolean;
+  outputBytes?: number;
+  error?: string;
+}
+
+export interface UnityHelperPatchAssetsResult {
+  ok: boolean;
+  verified?: boolean;
+  inputPath?: string;
+  outputPath?: string;
+  objectCount?: number;
+  objectsPatched?: number;
+  untouchedObjectsVerified?: boolean;
+  patchedObjectsVerified?: boolean;
+  outputBytes?: number;
   error?: string;
 }
 
@@ -241,7 +275,12 @@ export async function inspectAssetWithUnityHelper(
 export async function dumpTypeTreesWithUnityHelper(
   helperExePath: string,
   gameDataDir: string,
-  options?: RunUnityToolOptions & { classDataPath?: string; targetAssetPath?: string },
+  options?: RunUnityToolOptions & {
+    classDataPath?: string;
+    targetAssetPath?: string;
+    maxFiles?: number;
+    maxTypes?: number;
+  },
 ): Promise<{ result: UnityHelperDumpResult; dumpJsonText?: string }> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-unity-tt-'));
   const dumpPath = path.join(tmpDir, 'typetrees.json');
@@ -252,6 +291,12 @@ export async function dumpTypeTreesWithUnityHelper(
     }
     if (options?.targetAssetPath && fs.existsSync(options.targetAssetPath)) {
       args.push('--target', options.targetAssetPath);
+    }
+    if (options?.maxFiles !== undefined) {
+      args.push('--max-files', String(options.maxFiles));
+    }
+    if (options?.maxTypes !== undefined) {
+      args.push('--max-types', String(options.maxTypes));
     }
     const proc = await runUnityHelperProcess(helperExePath, args, options);
     if (proc.timedOut) {
@@ -275,6 +320,112 @@ export async function dumpTypeTreesWithUnityHelper(
         error: err instanceof Error ? err.message : String(err),
       },
     };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
+/**
+ * Runs `QartuUnityHelper repack-bundle` with node replacements and/or serialized
+ * object patches, verifying directory and untouched node integrity on output.
+ */
+export async function repackBundleWithUnityHelper(
+  helperExePath: string,
+  params: {
+    inputBundlePath: string;
+    outputBundlePath: string;
+    compression: 'none' | 'lz4' | 'lz4hc' | 'lzma' | 'lzham';
+    replaceNodes?: Record<string, Uint8Array>;
+    nodeObjectPatches?: Record<string, { objects: Record<string, { rawBase64?: string; textUtf8?: string; textAssetName?: string }> }>;
+  },
+  options?: RunUnityToolOptions,
+): Promise<UnityHelperRepackResult> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-unity-repack-'));
+  try {
+    const args = [
+      'repack-bundle',
+      params.inputBundlePath,
+      params.outputBundlePath,
+      '--compression',
+      params.compression,
+    ];
+    let idx = 0;
+    for (const [nodeName, bytes] of Object.entries(params.replaceNodes ?? {})) {
+      const nodeFile = path.join(tmpDir, `node_${idx++}.bin`);
+      fs.writeFileSync(nodeFile, bytes);
+      args.push('--replace', `${nodeName}=${nodeFile}`);
+    }
+    if (params.nodeObjectPatches && Object.keys(params.nodeObjectPatches).length > 0) {
+      const patchFile = path.join(tmpDir, 'patches.json');
+      fs.writeFileSync(
+        patchFile,
+        JSON.stringify({ nodePatches: params.nodeObjectPatches }),
+        'utf-8',
+      );
+      args.push('--patches', patchFile);
+    }
+
+    const proc = await runUnityHelperProcess(helperExePath, args, options);
+    if (proc.timedOut) return { ok: false, error: 'QartuUnityHelper repack-bundle timed out.' };
+    if (proc.cancelled) return { ok: false, error: 'QartuUnityHelper repack-bundle was cancelled.' };
+    if (proc.exitCode !== 0) {
+      return {
+        ok: false,
+        error: proc.stderr.trim() || `QartuUnityHelper repack-bundle exited with code ${proc.exitCode}.`,
+      };
+    }
+    return JSON.parse(proc.stdout.trim()) as UnityHelperRepackResult;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
+/**
+ * Runs `QartuUnityHelper patch-assets` to patch specific serialized objects in a `.assets`
+ * file and round-trip verify untouched + modified objects.
+ */
+export async function patchAssetsWithUnityHelper(
+  helperExePath: string,
+  params: {
+    inputAssetsPath: string;
+    outputAssetsPath: string;
+    objects: Record<string, { rawBase64?: string; textUtf8?: string; textAssetName?: string }>;
+  },
+  options?: RunUnityToolOptions,
+): Promise<UnityHelperPatchAssetsResult> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qartu-unity-patch-'));
+  try {
+    const patchFile = path.join(tmpDir, 'patches.json');
+    fs.writeFileSync(patchFile, JSON.stringify({ objects: params.objects }), 'utf-8');
+    const args = [
+      'patch-assets',
+      params.inputAssetsPath,
+      params.outputAssetsPath,
+      '--patches',
+      patchFile,
+    ];
+    const proc = await runUnityHelperProcess(helperExePath, args, options);
+    if (proc.timedOut) return { ok: false, error: 'QartuUnityHelper patch-assets timed out.' };
+    if (proc.cancelled) return { ok: false, error: 'QartuUnityHelper patch-assets was cancelled.' };
+    if (proc.exitCode !== 0) {
+      return {
+        ok: false,
+        error: proc.stderr.trim() || `QartuUnityHelper patch-assets exited with code ${proc.exitCode}.`,
+      };
+    }
+    return JSON.parse(proc.stdout.trim()) as UnityHelperPatchAssetsResult;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });

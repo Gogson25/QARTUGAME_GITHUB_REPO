@@ -70,6 +70,7 @@ import {
   dumpTypeTreesWithUnityHelper,
   locateUnityHelperExecutable,
 } from './unityToolchainService.js';
+import { resolveUnityHelperTooling } from './unityToolResolver.js';
 import {
   applyI2Translations,
   extractI2Entries,
@@ -102,7 +103,16 @@ import {
   updateResxXml,
   updateYarnScript,
 } from '../../src/shared/parsers/unity/unityFrameworks.js';
-import { generateTmpSdfFontAsset } from '../../src/shared/parsers/unity/unityTmpSdfGenerator.js';
+import {
+  generateTmpSdfFontAsset,
+  type TmpSdfGenerationResult,
+} from '../../src/shared/parsers/unity/unityTmpSdfGenerator.js';
+import {
+  extractBinaryTmpFontMetadata,
+  isTmpFontAssetMonoBehaviour,
+  patchBinaryTmpFontAssetAndAtlas,
+  updateUnityYamlTmpFontAsset,
+} from '../../src/shared/parsers/unity/unityTmpAssetWriter.js';
 import {
   extractSqliteLocalizationRows,
   rebuildSqliteLocalizationDb,
@@ -334,10 +344,12 @@ export class UnityEngineAdapter implements EngineAdapter {
     projectId: string,
     rawGameDir: string,
     onProgress?: (event: ScanProgressEvent) => void,
+    toolsDir?: string,
   ): Promise<{ assets: DiscoveredAsset[]; report: ExtractionReport }> {
     const safeGameDir = assertExistingDirectory(rawGameDir);
     const startMs = Date.now();
     const det = this.detect(safeGameDir);
+    const tooling = resolveUnityHelperTooling({ toolsDir, gameDir: safeGameDir });
     const { assets, skippedHeavyCount, skippedByCapCount, filesInspected } =
       this.discoverResources(projectId, safeGameDir, { onProgress });
 
@@ -365,6 +377,9 @@ export class UnityEngineAdapter implements EngineAdapter {
       notes: [
         `Unity ${det.engineVersion} (${det.runtime.toUpperCase()}, ${det.resourceLayout}) detected with ${det.confidenceScore}% confidence.`,
         `Scanned ${filesInspected} file(s); skipped ${skippedHeavyCount} heavy non-text asset(s)${skippedByCapCount > 0 ? ` and ${skippedByCapCount} file(s) due to safety scan cap` : ''}.`,
+        tooling.helperExePath
+          ? `QartuUnityHelper detected (${path.basename(tooling.helperExePath)}${tooling.classDataPath ? ' + classdata.tpk' : ''}) for Mono/IL2CPP TypeTree recovery & AssetBundle handling.`
+          : 'QartuUnityHelper binary not detected; using built-in pure-TypeScript Unity parsers and Mono ECMA-335 TypeTree reconstruction.',
         ...det.limitations,
       ],
     };
@@ -739,13 +754,19 @@ export class UnityEngineAdapter implements EngineAdapter {
         }
       }
 
-      // Optional QartuUnityHelper invocation when bundled/installed on Windows
-      const helperExe = options?.unityToolSearchDirs?.length
+      // QartuUnityHelper invocation when bundled/installed (explicit dirs first, otherwise centralized resolver)
+      const resolvedTooling = resolveUnityHelperTooling({
+        explicitSearchDirs: options?.unityToolSearchDirs,
+        classDataPath: options?.classDataPath,
+        gameDir: safeGameDir,
+      });
+      const helperExe = options?.unityToolSearchDirs
         ? locateUnityHelperExecutable(options.unityToolSearchDirs)
-        : null;
+        : resolvedTooling.helperExePath;
+      const effectiveClassData = options?.classDataPath ?? resolvedTooling.classDataPath ?? undefined;
       if (helperExe) {
         const dumped = await dumpTypeTreesWithUnityHelper(helperExe, dataAbs, {
-          classDataPath: options?.classDataPath,
+          classDataPath: effectiveClassData,
           timeoutMs: 90_000,
         });
         if (dumped.result.ok && dumped.dumpJsonText) {
@@ -1107,8 +1128,13 @@ export class UnityEngineAdapter implements EngineAdapter {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const isComp = /compression|lzma|lzham/i.test(msg);
-          if (/lzham/i.test(msg)) bundleCompressions.add('lzham');
-          else if (/lzma/i.test(msg)) bundleCompressions.add('lzma');
+          if (/lzham/i.test(msg)) {
+            bundleCompressions.add('lzham');
+            warnings.push(`Bundle ${asset.relativePath}: ${msg}`);
+          } else if (/lzma/i.test(msg)) {
+            bundleCompressions.add('lzma');
+            warnings.push(`Bundle ${asset.relativePath}: ${msg}`);
+          }
           diagnostics.push({
             code: isComp ? 'UNITY_UNSUPPORTED_COMPRESSION' : 'UNITY_BUNDLE_PARSE_FAILED',
             severity: 'error',
@@ -2069,6 +2095,57 @@ export class UnityEngineAdapter implements EngineAdapter {
         assemblyName: mb.scriptAssemblyName,
       });
 
+      // 0. Check if this MonoBehaviour is a binary TextMeshPro TMP_FontAsset
+      if (tree && isTmpFontAssetMonoBehaviour(mb, tree)) {
+        try {
+          const tmpExt = extractBinaryTmpFontMetadata(
+            mb,
+            mbBytes,
+            tree,
+            !parsedSf.header.bigEndian,
+          );
+          if (tmpExt) {
+            const tmpMeta = tmpExt.metadata;
+            const evalRes = evaluateUnityFontAsset(
+              {
+                pathId: mb.pathId,
+                name: tmpMeta.name,
+                kind: 'tmp_font_asset',
+                rawObjectByteStart: mb.rawObjectByteStart,
+                rawObjectByteSize: mb.rawObjectByteSize,
+              },
+              [],
+              tmpMeta,
+            );
+            ctx.fonts.push({
+              id: `ufont_tmp_${crypto.createHash('sha1').update(`${ctx.relPath}|${mb.pathId}`).digest('hex').slice(0, 12)}`,
+              projectId: ctx.projectId,
+              name: tmpMeta.name,
+              internalPath: `${ctx.relPath}::pathId=${mb.pathId}`,
+              format: 'composite',
+              sizeBytes: mb.rawObjectByteSize,
+              usedInGame: true,
+              hasGeorgianGlyphs: tmpMeta.hasFullGeorgian,
+              georgianCoveragePct: Math.min(tmpMeta.mkhedruliCoveragePct, tmpMeta.mtavruliCoveragePct),
+              missingCharsSample: [...tmpMeta.missingMkhedruli, ...tmpMeta.missingMtavruli].slice(0, 12),
+              status: tmpMeta.hasFullGeorgian ? 'validated' : 'needs_replacement',
+              adapterNote: tmpExt.atlasTexturePathId
+                ? `Binary TMP_FontAsset linked to Texture2D pathId=${tmpExt.atlasTexturePathId} — ready for Georgian SDF integration.`
+                : evalRes.missingGeorgianNote ?? evalRes.warnings[0],
+              familyName: tmpMeta.familyName || tmpMeta.name,
+              subfamilyName: tmpMeta.styleName,
+              isOfflineAtlas: tmpMeta.atlasPopulationMode === 'Static',
+              storageKind: tmpMeta.atlasPopulationMode === 'Static' ? 'offline_atlas' : 'unknown',
+              unrealClass: `TMP_FontAsset (${tmpMeta.atlasPopulationMode})`,
+              lastScannedAt: new Date().toISOString(),
+            });
+            continue;
+          }
+        } catch {
+          // fall through to generic MonoBehaviour handling if TMP decode fails
+        }
+      }
+
       // 1. Try I2 Localization first (highest fidelity)
       let i2Source = null;
       if (tree) {
@@ -2215,11 +2292,13 @@ export class UnityEngineAdapter implements EngineAdapter {
     fileEntries: TranslationEntry[],
     sourceLabel: string,
     typeTreeRegistry?: UnityTypeTreeRegistry,
+    patchedTmpTargets?: Array<{ pathId: string; fontName: string; texturePathId?: string }>,
   ): string[] {
     const valErrors: string[] = [];
     const reparsedTrees = reparsed.typeTreesByTypeIndex as Record<number, UnityTypeTree> | undefined;
     const textAssetByPathId = new Map(reparsed.textAssets.map((t) => [t.pathId, t]));
     const mbByPathId = new Map(reparsed.monoBehaviours.map((m) => [m.pathId, m]));
+    const objByPathId = new Map(reparsed.objects.map((o) => [o.pathId, o]));
 
     for (const e of fileEntries) {
       const pathId = e.objectPath?.match(/pathId=(-?\d+)/)?.[1];
@@ -2311,6 +2390,47 @@ export class UnityEngineAdapter implements EngineAdapter {
         }
       }
     }
+
+    for (const target of patchedTmpTargets ?? []) {
+      const mb = mbByPathId.get(target.pathId);
+      if (!mb) {
+        valErrors.push(`Round-trip missing patched TMP_FontAsset MonoBehaviour pathID=${target.pathId} (${target.fontName}) in ${sourceLabel}.`);
+        continue;
+      }
+      const tree = typeTreeRegistry
+        ? typeTreeRegistry.resolve({
+            typeId: mb.typeId,
+            classId: 114,
+            scriptClassName: mb.scriptClassName,
+            scriptNamespace: mb.scriptNamespace,
+            scriptAssemblyName: mb.scriptAssemblyName,
+            embeddedTypeTree: reparsedTrees?.[mb.typeId] ?? null,
+          }).typeTree
+        : (reparsedTrees?.[mb.typeId] ?? null);
+      if (!tree) {
+        valErrors.push(`Round-trip missing TypeTree for patched TMP_FontAsset pathID=${target.pathId} (${target.fontName}) in ${sourceLabel}.`);
+        continue;
+      }
+      const mbRaw = reparsedBuf.subarray(
+        reparsed.header.dataOffset + mb.rawObjectByteStart,
+        reparsed.header.dataOffset + mb.rawObjectByteStart + mb.rawObjectByteSize,
+      );
+      const tmpMeta = extractBinaryTmpFontMetadata(mb, mbRaw, tree, !reparsed.header.bigEndian);
+      if (!tmpMeta || !tmpMeta.metadata.hasFullGeorgian) {
+        valErrors.push(
+          `Round-trip TMP_FontAsset verification failed for "${target.fontName}" (pathID=${target.pathId}) in ${sourceLabel}: Georgian glyphs incomplete (${tmpMeta?.metadata.mkhedruliCoveragePct ?? 0}% Mkhedruli).`,
+        );
+      }
+      if (target.texturePathId) {
+        const texObj = objByPathId.get(target.texturePathId);
+        if (!texObj || texObj.byteSize <= 1024) {
+          valErrors.push(
+            `Round-trip Texture2D atlas verification failed for "${target.fontName}" (texPathID=${target.texturePathId}) in ${sourceLabel}.`,
+          );
+        }
+      }
+    }
+
     return valErrors;
   }
 
@@ -2392,15 +2512,75 @@ export class UnityEngineAdapter implements EngineAdapter {
       entriesByFile.set(physicalFile, list);
     }
 
-    // Group legacy Font replacements by physical file
+    // Group legacy Font replacements, binary TMP_FontAsset replacements, and YAML .asset TMP replacements
     const fontReplacementsByFile = new Map<string, Array<{ pathId: string; fontName: string; sfntBytes: Uint8Array }>>();
+    const tmpFontReplacementsByFile = new Map<
+      string,
+      Array<{ bundleNode?: string; pathId: string; fontName: string; sdf: TmpSdfGenerationResult }>
+    >();
+    const yamlTmpReplacementsByFile = new Map<string, { fontName: string; sdf: TmpSdfGenerationResult }>();
+    const sdfCacheByFontKey = new Map<string, TmpSdfGenerationResult>();
+    const integratedUserFontKeys = new Set<string>();
+    const kaTextsForSdf = validEntries.map((e) => e.translatedText).filter(Boolean);
+    const srcTextsForSdf = validEntries.map((e) => e.sourceText).filter(Boolean);
+
+    const getOrGenerateSdfForFont = (
+      userFontPath: string,
+      originalStyle?: string,
+    ): TmpSdfGenerationResult => {
+      const resolvedKey = path.resolve(userFontPath).toLowerCase();
+      const cacheKey = `${resolvedKey}::${originalStyle ?? ''}`;
+      const existing = sdfCacheByFontKey.get(cacheKey) ?? sdfCacheByFontKey.get(resolvedKey);
+      if (existing) return existing;
+      const fontBytes = fs.readFileSync(userFontPath);
+      const baseName = path.basename(userFontPath, path.extname(userFontPath));
+      const generated = generateTmpSdfFontAsset(fontBytes, {
+        assetName: `${baseName} SDF`,
+        pointSize: 32,
+        padding: 4,
+        initialAtlasSize: 512,
+        maxAtlasSize: 1024,
+        originalStyle,
+        translationTexts: kaTextsForSdf,
+        preserveTexts: srcTextsForSdf.slice(0, 200),
+      });
+      sdfCacheByFontKey.set(cacheKey, generated);
+      if (!sdfCacheByFontKey.has(resolvedKey)) {
+        sdfCacheByFontKey.set(resolvedKey, generated);
+      }
+      return generated;
+    };
+
     let totalFontChanges = 0;
     for (const f of params.fonts ?? []) {
       if (!f.replacementFontId || !params.userFontPathsById?.[f.replacementFontId]) continue;
-      if (!f.internalPath.includes('::pathId=')) continue;
-      const [filePart, idPart] = f.internalPath.split('::pathId=');
       const userFontPath = params.userFontPathsById[f.replacementFontId];
       if (!fs.existsSync(userFontPath)) continue;
+      const stat = fs.statSync(userFontPath);
+      if (!stat.isFile() || stat.size < 12) continue;
+
+      const isTmpTarget = Boolean(f.unrealClass?.startsWith('TMP_FontAsset'));
+      if (isTmpTarget) {
+        const sdf = getOrGenerateSdfForFont(userFontPath, f.subfamilyName);
+        const resolvedKey = path.resolve(userFontPath).toLowerCase();
+        if (f.internalPath.includes('::pathId=')) {
+          const [beforePathId, idPart] = f.internalPath.split('::pathId=');
+          const sepIdx = beforePathId.indexOf('::');
+          const physicalFile = sepIdx >= 0 ? beforePathId.slice(0, sepIdx) : beforePathId;
+          const bundleNode = sepIdx >= 0 ? beforePathId.slice(sepIdx + 2) : undefined;
+          const list = tmpFontReplacementsByFile.get(physicalFile) ?? [];
+          list.push({ bundleNode, pathId: idPart, fontName: f.name, sdf });
+          tmpFontReplacementsByFile.set(physicalFile, list);
+          integratedUserFontKeys.add(resolvedKey);
+        } else if (f.internalPath.toLowerCase().endsWith('.asset')) {
+          yamlTmpReplacementsByFile.set(f.internalPath, { fontName: f.name, sdf });
+          integratedUserFontKeys.add(resolvedKey);
+        }
+        continue;
+      }
+
+      if (!f.internalPath.includes('::pathId=')) continue;
+      const [filePart, idPart] = f.internalPath.split('::pathId=');
       const sfnt = fs.readFileSync(userFontPath);
       const list = fontReplacementsByFile.get(filePart) ?? [];
       list.push({ pathId: idPart, fontName: f.name, sfntBytes: sfnt });
@@ -2410,6 +2590,8 @@ export class UnityEngineAdapter implements EngineAdapter {
     const touchedFiles = new Set<string>([
       ...entriesByFile.keys(),
       ...fontReplacementsByFile.keys(),
+      ...tmpFontReplacementsByFile.keys(),
+      ...yamlTmpReplacementsByFile.keys(),
     ]);
 
     let allRoundTripsPassed = true;
@@ -2419,6 +2601,8 @@ export class UnityEngineAdapter implements EngineAdapter {
     for (const relPhysical of touchedFiles) {
       const fileEntries = entriesByFile.get(relPhysical) ?? [];
       const fileFonts = fontReplacementsByFile.get(relPhysical) ?? [];
+      const fileTmpFonts = tmpFontReplacementsByFile.get(relPhysical) ?? [];
+      const yamlTmpTarget = yamlTmpReplacementsByFile.get(relPhysical);
       let srcAbs: string;
       let dstAbs: string;
       try {
@@ -2443,7 +2627,41 @@ export class UnityEngineAdapter implements EngineAdapter {
       fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
 
       try {
-        if (BUNDLE_EXTS.has(ext)) {
+        if (yamlTmpTarget && ext === '.asset') {
+          const origYaml = originalBuf.toString('utf-8');
+          const { updatedYaml, verification } = updateUnityYamlTmpFontAsset(origYaml, yamlTmpTarget.sdf);
+          const outBuf = Buffer.from(updatedYaml, 'utf-8');
+          fs.writeFileSync(dstAbs, outBuf);
+          const newHash = sha256Hex(outBuf);
+          const valErrors: string[] = [];
+          if (!verification.hasFullGeorgian) {
+            valErrors.push(
+              `YAML TMP_FontAsset round-trip incomplete (${verification.mkhedruliCoveragePct}% Mkhedruli, ${verification.mtavruliCoveragePct}% Mtavruli).`,
+            );
+          }
+          const roundTripPassed = valErrors.length === 0;
+          if (!roundTripPassed) allRoundTripsPassed = false;
+          totalFontChanges += 1;
+          filesCreated.push(relPhysical);
+          manifestFiles.push({
+            sourceFile: relPhysical,
+            modifiedFile: relPhysical,
+            originalSha256: originalHash,
+            newSha256: newHash,
+            originalSizeBytes: originalBuf.length,
+            newSizeBytes: outBuf.length,
+            assetIdentity: relPhysical,
+            translationCount: 0,
+            fontChanges: [yamlTmpTarget.fontName],
+            dependencies: [],
+            packagingMethod: 'unity_font_asset',
+            validationPassed: roundTripPassed,
+            roundTripPassed,
+            untouchedObjectsVerified: true,
+            validationErrors: valErrors,
+            installDestination: path.join(safeGameDir, relPhysical),
+          });
+        } else if (BUNDLE_EXTS.has(ext)) {
           // Rebuild UnityFS AssetBundle
           const bundle = parseUnityAssetBundle(originalBuf);
           const nodeEntriesMap = new Map<string, TranslationEntry[]>();
@@ -2455,16 +2673,48 @@ export class UnityEngineAdapter implements EngineAdapter {
             list.push(e);
             nodeEntriesMap.set(nodeName, list);
           }
+          const nodeTmpFontsMap = new Map<
+            string,
+            Array<{ pathId: string; fontName: string; sdf: TmpSdfGenerationResult }>
+          >();
+          for (const tf of fileTmpFonts) {
+            if (!tf.bundleNode) continue;
+            const list = nodeTmpFontsMap.get(tf.bundleNode) ?? [];
+            list.push({ pathId: tf.pathId, fontName: tf.fontName, sdf: tf.sdf });
+            nodeTmpFontsMap.set(tf.bundleNode, list);
+          }
+
+          const allBundleNodes = new Set<string>([
+            ...nodeEntriesMap.keys(),
+            ...nodeTmpFontsMap.keys(),
+          ]);
 
           const nodeReplacements: Record<string, Uint8Array> = {};
+          const nodePatchedTmpMeta = new Map<
+            string,
+            Array<{ pathId: string; fontName: string; texturePathId?: string }>
+          >();
           let appliedHere = 0;
+          const fontNamesHere: string[] = [];
           let untouchedOk = true;
-          for (const [nodePath, nEntries] of nodeEntriesMap) {
+          for (const nodePath of allBundleNodes) {
+            const nEntries = nodeEntriesMap.get(nodePath) ?? [];
+            const nTmpFonts = nodeTmpFontsMap.get(nodePath) ?? [];
             const origNodeBytes = extractUnityBundleNodeBytes(bundle, nodePath);
-            const sfPatch = this.buildSerializedFilePatch(origNodeBytes, nEntries, [], typeTreeRegistry);
+            const sfPatch = this.buildSerializedFilePatch(
+              origNodeBytes,
+              nEntries,
+              [],
+              typeTreeRegistry,
+              nTmpFonts,
+            );
             const rebuiltSf = rebuildUnitySerializedFile(origNodeBytes, sfPatch.patch);
             nodeReplacements[nodePath] = rebuiltSf.bytes;
             appliedHere += sfPatch.appliedCount;
+            fontNamesHere.push(...sfPatch.fontNames);
+            if (sfPatch.patchedTmpTargets.length > 0) {
+              nodePatchedTmpMeta.set(nodePath, sfPatch.patchedTmpTargets);
+            }
             if (!rebuiltSf.untouchedObjectsByteIdentical) untouchedOk = false;
           }
 
@@ -2472,14 +2722,16 @@ export class UnityEngineAdapter implements EngineAdapter {
           fs.writeFileSync(dstAbs, rebuiltBundle.bytes);
           const newHash = sha256Hex(rebuiltBundle.bytes);
 
-          // Round-trip re-open rebuilt bundle & confirm translated strings exist
+          // Round-trip re-open rebuilt bundle & confirm translated strings and TMP fonts exist
           const verifyBundle = parseUnityAssetBundle(fs.readFileSync(dstAbs));
           const valErrors: string[] = [];
           if (!rebuiltBundle.untouchedNodesVerified || !untouchedOk) {
             valErrors.push('Untouched objects or bundle nodes failed byte-identity check.');
           }
           let roundTripPassed = valErrors.length === 0;
-          for (const [nodePath, nEntries] of nodeEntriesMap) {
+          for (const nodePath of allBundleNodes) {
+            const nEntries = nodeEntriesMap.get(nodePath) ?? [];
+            const nTmpTargets = nodePatchedTmpMeta.get(nodePath) ?? [];
             const verifyNode = extractUnityBundleNodeBytes(verifyBundle, nodePath);
             const verifySf = parseUnitySerializedFile(verifyNode);
             const nodeValErrors = this.verifySerializedFileRoundTripEntries(
@@ -2488,6 +2740,7 @@ export class UnityEngineAdapter implements EngineAdapter {
               nEntries,
               `${relPhysical}::${nodePath}`,
               typeTreeRegistry,
+              nTmpTargets,
             );
             if (nodeValErrors.length > 0) {
               roundTripPassed = false;
@@ -2497,6 +2750,7 @@ export class UnityEngineAdapter implements EngineAdapter {
           if (!roundTripPassed) allRoundTripsPassed = false;
 
           totalTranslationsApplied += appliedHere;
+          totalFontChanges += fontNamesHere.length;
           filesCreated.push(relPhysical);
           bundleHashUpdates.push({
             bundleFileName: path.basename(relPhysical),
@@ -2512,7 +2766,7 @@ export class UnityEngineAdapter implements EngineAdapter {
             newSizeBytes: rebuiltBundle.bytes.length,
             assetIdentity: relPhysical,
             translationCount: appliedHere,
-            fontChanges: [],
+            fontChanges: fontNamesHere,
             dependencies: [],
             packagingMethod: 'unity_fs_bundle',
             validationPassed: roundTripPassed,
@@ -2523,11 +2777,12 @@ export class UnityEngineAdapter implements EngineAdapter {
           });
         } else if (isLikelyUnitySerializedFile(originalBuf)) {
           // Rebuild binary SerializedFile (.assets / level*)
-          const { patch, appliedCount, fontNames } = this.buildSerializedFilePatch(
+          const { patch, appliedCount, fontNames, patchedTmpTargets } = this.buildSerializedFilePatch(
             originalBuf,
             fileEntries,
             fileFonts,
             typeTreeRegistry,
+            fileTmpFonts.filter((t) => !t.bundleNode),
           );
           const rebuilt = rebuildUnitySerializedFile(originalBuf, patch);
           fs.writeFileSync(dstAbs, rebuilt.bytes);
@@ -2546,6 +2801,7 @@ export class UnityEngineAdapter implements EngineAdapter {
               fileEntries,
               relPhysical,
               typeTreeRegistry,
+              patchedTmpTargets,
             ),
           );
           const roundTripPassed = valErrors.length === 0;
@@ -2721,9 +2977,8 @@ export class UnityEngineAdapter implements EngineAdapter {
       .map(([fontId, fontPath]) => ({ fontId, fontPath: typeof fontPath === 'string' ? fontPath.trim() : '' }))
       .filter((item) => item.fontPath.length > 0);
     if (requestedUserFonts.length > 0) {
-      const kaTexts = validEntries.map((e) => e.translatedText).filter(Boolean);
-      const srcTexts = validEntries.map((e) => e.sourceText).filter(Boolean);
       const sdfOutDir = path.join(outputDir, 'TMP_Georgian_Fonts');
+      fs.mkdirSync(sdfOutDir, { recursive: true });
       const seenFonts = new Set<string>();
       for (const { fontId, fontPath } of requestedUserFonts) {
         if (!fs.existsSync(fontPath)) {
@@ -2740,17 +2995,7 @@ export class UnityEngineAdapter implements EngineAdapter {
             warnings.push(`Selected user font data is invalid (id=${fontId}, file=${path.basename(fontPath)}): file is empty or too small.`);
             continue;
           }
-          const fontBytes = fs.readFileSync(fontPath);
-          fs.mkdirSync(sdfOutDir, { recursive: true });
-          const sdf = generateTmpSdfFontAsset(fontBytes, {
-            assetName: `${baseName} SDF`,
-            pointSize: 32,
-            padding: 4,
-            initialAtlasSize: 512,
-            maxAtlasSize: 1024,
-            translationTexts: kaTexts,
-            preserveTexts: srcTexts.slice(0, 200),
-          });
+          const sdf = getOrGenerateSdfForFont(fontPath);
           const jsonRel = path.join('TMP_Georgian_Fonts', `${baseName}_TMP_FontAsset.json`).replace(/\\/g, '/');
           fs.writeFileSync(path.join(outputDir, jsonRel), JSON.stringify(sdf.fontAssetJson, null, 2), 'utf-8');
           filesCreated.push(jsonRel);
@@ -2761,14 +3006,18 @@ export class UnityEngineAdapter implements EngineAdapter {
             fs.writeFileSync(path.join(outputDir, pngRel), pg.pngBytes);
             filesCreated.push(rawRel, pngRel);
           }
-          totalFontChanges += 1;
+          if (!integratedUserFontKeys.has(resolvedFontKey)) {
+            totalFontChanges += 1;
+          }
           warnings.push(...sdf.validation.warnings);
           if (!sdf.validation.valid) {
             warnings.push(`TMP SDF validation warnings for ${baseName}: ${sdf.validation.errors.join('; ')}`);
           }
-          warnings.push(
-            `TMP SDF font asset generated for ${baseName} (${jsonRel}) and awaits integration into binary Unity TMP_FontAsset/AssetBundle resources.`,
-          );
+          if (!integratedUserFontKeys.has(resolvedFontKey)) {
+            warnings.push(
+              `TMP SDF font asset generated for ${baseName} (${jsonRel}) and awaits integration into binary Unity TMP_FontAsset/AssetBundle resources.`,
+            );
+          }
         } catch (err) {
           warnings.push(`TMP SDF generation failed for ${path.basename(fontPath)} (id=${fontId}): ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -2818,20 +3067,25 @@ export class UnityEngineAdapter implements EngineAdapter {
     entries: TranslationEntry[],
     fonts: Array<{ pathId: string; fontName: string; sfntBytes: Uint8Array }>,
     typeTreeRegistry?: UnityTypeTreeRegistry,
+    tmpFonts?: Array<{ pathId: string; fontName: string; sdf: TmpSdfGenerationResult }>,
   ): {
     patch: {
       textAssetReplacements: Record<string, string>;
       fontDataReplacements: Record<string, Uint8Array>;
       monoBehaviourReplacements: Record<string, Uint8Array>;
+      rawObjectReplacements: Record<string, Uint8Array>;
     };
     appliedCount: number;
     fontNames: string[];
+    patchedTmpTargets: Array<{ pathId: string; fontName: string; texturePathId?: string }>;
   } {
     const parsed = parseUnitySerializedFile(origBytes);
     const treesByType = parsed.typeTreesByTypeIndex as Record<number, UnityTypeTree> | undefined;
     const textAssetReplacements: Record<string, string> = {};
     const fontDataReplacements: Record<string, Uint8Array> = {};
     const monoBehaviourReplacements: Record<string, Uint8Array> = {};
+    const rawObjectReplacements: Record<string, Uint8Array> = {};
+    const patchedTmpTargets: Array<{ pathId: string; fontName: string; texturePathId?: string }> = [];
     const byPathId = new Map<string, TranslationEntry[]>();
     let appliedCount = 0;
 
@@ -2952,10 +3206,70 @@ export class UnityEngineAdapter implements EngineAdapter {
       fontNames.push(f.fontName);
     }
 
+    for (const tf of tmpFonts ?? []) {
+      const mb = parsed.monoBehaviours.find((m) => m.pathId === tf.pathId);
+      if (!mb) continue;
+      const tree = typeTreeRegistry
+        ? typeTreeRegistry.resolve({
+            typeId: mb.typeId,
+            classId: 114,
+            scriptClassName: mb.scriptClassName,
+            scriptNamespace: mb.scriptNamespace,
+            scriptAssemblyName: mb.scriptAssemblyName,
+            embeddedTypeTree: treesByType?.[mb.typeId] ?? null,
+          }).typeTree
+        : (treesByType?.[mb.typeId] ?? null);
+      if (!tree) continue;
+
+      const absStart = parsed.header.dataOffset + mb.rawObjectByteStart;
+      const mbBytes = origBytes.subarray(absStart, absStart + mb.rawObjectByteSize);
+      const littleEndian = !parsed.header.bigEndian;
+      const extracted = extractBinaryTmpFontMetadata(mb, mbBytes, tree, littleEndian);
+
+      let textureObj: { pathId: string; objBytes: Uint8Array; typeTree: UnityTypeTree } | undefined;
+      if (extracted?.atlasTexturePathId) {
+        const texRecord = parsed.objects.find((o) => o.pathId === extracted.atlasTexturePathId && o.classId === 28);
+        if (texRecord) {
+          const texTree =
+            treesByType?.[texRecord.typeId] ??
+            (typeTreeRegistry ? typeTreeRegistry.resolve({ typeId: texRecord.typeId, classId: 28 }).typeTree : null);
+          if (texTree) {
+            const texAbsStart = parsed.header.dataOffset + texRecord.byteStart;
+            const texBytes = origBytes.subarray(texAbsStart, texAbsStart + texRecord.byteSize);
+            textureObj = { pathId: texRecord.pathId, objBytes: texBytes, typeTree: texTree };
+          }
+        }
+      }
+
+      const patched = patchBinaryTmpFontAssetAndAtlas({
+        mbObjBytes: mbBytes,
+        mbTypeTree: tree,
+        littleEndian,
+        sdf: tf.sdf,
+        textureObj,
+      });
+      monoBehaviourReplacements[tf.pathId] = patched.mbBytes;
+      if (patched.texturePathId && patched.textureBytes) {
+        rawObjectReplacements[patched.texturePathId] = patched.textureBytes;
+      }
+      patchedTmpTargets.push({
+        pathId: tf.pathId,
+        fontName: tf.fontName,
+        texturePathId: patched.texturePathId,
+      });
+      fontNames.push(tf.fontName);
+    }
+
     return {
-      patch: { textAssetReplacements, fontDataReplacements, monoBehaviourReplacements },
+      patch: {
+        textAssetReplacements,
+        fontDataReplacements,
+        monoBehaviourReplacements,
+        rawObjectReplacements,
+      },
       appliedCount,
       fontNames,
+      patchedTmpTargets,
     };
   }
 

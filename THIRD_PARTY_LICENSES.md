@@ -27,11 +27,12 @@
 - **`@types/opentype.js`** (`^1.3.10`) — MIT License.
 - **`better-sqlite3`** (`^13.2.0`, `https://github.com/WiseLibs/better-sqlite3`) — MIT License (already bundled in QartuGame; also reused for safe copy-based Unity SQLite localization DB inspection/rebuilding).
 
-## Bundled Unity Companion Helper (`tools/QartuUnityHelper`, built on Windows CI)
+## Bundled Unity Companion Helper (`tools/QartuUnityHelper` v1.1.0, built on Windows CI)
 - **AssetsTools.NET** (`3.0.6`, `https://github.com/nesrak1/AssetsTools.NET`) — MIT License.
 - **AssetsTools.NET.MonoCecil** (`3.0.6`, `https://github.com/nesrak1/AssetsTools.NET`) — MIT License.
 - **AssetsTools.NET.Cpp2IL** (`3.0.6`, `https://github.com/nesrak1/AssetsTools.NET`) — MIT License (integrates LibCpp2IL/Cpp2IL for IL2CPP TypeTree recovery).
 - **Mono.Cecil** (`0.11.6`, `https://github.com/jbevain/cecil`) — MIT License.
+- **LZHAM note**: UnityFS bundles compressed with LZHAM (flag `0x04`) are detected and diagnosed explicitly without bundling any third-party/non-MIT LZHAM native libraries.
 
 ## Optional User-Installed Unity Tools (Installed Separately via Tool Manager)
 - **Cpp2IL** (`2022.1.0-pre-release.16` fallback / latest release, `https://github.com/SamboyCoding/Cpp2IL`) — MIT License (optional read-only IL2CPP metadata analyzer).

@@ -187,6 +187,55 @@ jobs:
       - name: Build QartuUnityHelper (AssetsTools.NET + Mono.Cecil + Cpp2IL)
         run: dotnet publish tools/QartuUnityHelper/QartuUnityHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/unityhelper
 
+      - name: Smoke test bundled Windows helpers (QartuUeHelper.exe & QartuUnityHelper.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($exe in @("tools-bundle/uehelper/QartuUeHelper.exe", "tools-bundle/unityhelper/QartuUnityHelper.exe")) {
+            if (!(Test-Path -LiteralPath $exe)) { throw "Missing built helper binary: $exe" }
+            $item = Get-Item -LiteralPath $exe
+            if ($item.Length -lt 1048576) { throw "Helper $exe is suspiciously small ($($item.Length) bytes)." }
+            $fs = [System.IO.File]::OpenRead($item.FullName)
+            try {
+              $hdr = New-Object byte[] 2
+              if ($fs.Read($hdr, 0, 2) -lt 2 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {
+                throw "Helper $exe lacks valid Windows PE MZ header."
+              }
+            } finally {
+              $fs.Dispose()
+            }
+          }
+
+          $ueVerOut = & tools-bundle/uehelper/QartuUeHelper.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "QartuUeHelper.exe --version failed with exit code $LASTEXITCODE" }
+          Write-Host "QartuUeHelper.exe --version: $ueVerOut"
+
+          $unityVerOut = & tools-bundle/unityhelper/QartuUnityHelper.exe --version | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "QartuUnityHelper.exe --version failed with exit code $LASTEXITCODE" }
+          if (-not $unityVerOut.commands -or ($unityVerOut.commands -notcontains "dump-typetrees")) {
+            throw "QartuUnityHelper.exe --version JSON missing expected commands."
+          }
+
+          # Run real CLI inspect + dump-typetrees against a synthetic Unity game fixture
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("qartu_win_smoke_" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path (Join-Path $tmpDir "Game_Data") -Force | Out-Null
+          try {
+            & npx tsx -e "import fs from 'node:fs'; import path from 'node:path'; import { buildUnitySerializedFile } from './src/shared/parsers/unity/unitySerializedFile.ts'; const sf = buildUnitySerializedFile({ unityVersion: '2022.3.18f1', textAssets: [{ pathId: 101n, name: 'dialogue', content: JSON.stringify({ hello: 'world' }) }] }); fs.writeFileSync(path.join(process.argv[1], 'Game_Data', 'resources.assets'), sf);" $tmpDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed creating synthetic Unity smoke fixture." }
+
+            $inspectJson = & tools-bundle/unityhelper/QartuUnityHelper.exe inspect --input (Join-Path $tmpDir "Game_Data/resources.assets") | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $inspectJson.objectCount -lt 1) {
+              throw "QartuUnityHelper.exe inspect smoke test failed."
+            }
+            $dumpOut = Join-Path $tmpDir "typetrees.json"
+            $dumpJson = & tools-bundle/unityhelper/QartuUnityHelper.exe dump-typetrees --data-dir (Join-Path $tmpDir "Game_Data") --out $dumpOut | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dumpOut) -or $dumpJson.filesScanned -lt 1) {
+              throw "QartuUnityHelper.exe dump-typetrees smoke test failed."
+            }
+          } finally {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Run type checks, lint & automated tests
         shell: pwsh
         run: |

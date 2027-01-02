@@ -1262,6 +1262,10 @@ export function rebuildUnitySerializedFile(
     meta.writeI32(ext.type);
     meta.writeCString(ext.pathName);
   }
+  if (header.formatVersion >= 20) {
+    meta.writeI32(0); // refTypes count
+  }
+  meta.writeU8(0); // userInformation C-string
 
   const metaBytes = meta.toUint8Array();
   const headerSize = header.formatVersion >= 22 ? 48 : 20;
@@ -1453,6 +1457,8 @@ export function buildUnitySerializedFile(params: {
   }
   meta.writeI32(0); // script types
   meta.writeI32(0); // externals
+  if (formatVersion >= 20) meta.writeI32(0); // refTypes
+  meta.writeU8(0); // userInformation
   const metaBytes = meta.toUint8Array();
 
   const headerSize = formatVersion >= 22 ? 48 : 20;
@@ -1584,6 +1590,8 @@ export function buildUnitySerializedFileWithTypeTrees(params: {
   }
 
   meta.writeI32(0); // externals
+  if (formatVersion >= 20) meta.writeI32(0); // refTypes
+  meta.writeU8(0); // userInformation
   const metaBytes = meta.toUint8Array();
   const headerSize = formatVersion >= 22 ? 48 : 20;
   const alignedDataOffset = Math.ceil((headerSize + metaBytes.length) / 16) * 16;

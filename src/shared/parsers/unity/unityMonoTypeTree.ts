@@ -69,6 +69,8 @@ export interface TypeTreeSchemaNodeInput {
   metaFlag?: number;
   typeFlags?: number;
   version?: number;
+  index?: number;
+  refTypeHash?: string;
 }
 
 export interface ReconstructedMonoTypeTree {
@@ -209,18 +211,29 @@ export function buildUnityTypeTreeFromSchemaNodes(
     return off;
   };
 
-  const nodes: UnityTypeTreeNode[] = nodeInputs.map((n, index) => ({
-    version: n.version ?? 1,
-    level: n.level,
-    typeFlags: n.typeFlags ?? (n.type === 'Array' ? 1 : 0),
-    typeStrOffset: internString(n.type),
-    nameStrOffset: internString(n.name),
-    byteSize: n.byteSize ?? -1,
-    index,
-    metaFlag: n.metaFlag ?? 0,
-    type: n.type,
-    name: n.name,
-  }));
+  const nodes: UnityTypeTreeNode[] = nodeInputs.map((n, idx) => {
+    let refTypeHash: bigint | undefined;
+    if (n.refTypeHash) {
+      try {
+        refTypeHash = BigInt(n.refTypeHash);
+      } catch {
+        refTypeHash = undefined;
+      }
+    }
+    return {
+      version: n.version ?? 1,
+      level: n.level,
+      typeFlags: n.typeFlags ?? (n.type === 'Array' ? 1 : 0),
+      typeStrOffset: internString(n.type),
+      nameStrOffset: internString(n.name),
+      byteSize: n.byteSize ?? -1,
+      index: n.index ?? idx,
+      metaFlag: n.metaFlag ?? 0,
+      ...(refTypeHash !== undefined ? { refTypeHash } : {}),
+      type: n.type,
+      name: n.name,
+    };
+  });
 
   const stringBuffer = new Uint8Array(strLen);
   let pos = 0;

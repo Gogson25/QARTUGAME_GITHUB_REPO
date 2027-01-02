@@ -73,6 +73,7 @@ import {
 } from './services/geminiService.js';
 import { inspectFontBinary } from '../src/shared/parsers/fontInspector.js';
 import { inspectPakFooter, validateLocalAesKeyFormat } from './services/aesKeyService.js';
+import { resolveUnityHelperTooling } from './services/unityToolResolver.js';
 import {
   cancelAllArchiveJobs,
   cancelArchiveJob,
@@ -441,6 +442,7 @@ function registerIpcHandlers() {
       projectId: p.projectId,
       gameDir: p.gameDir,
       toolsDir,
+      resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
       workspaceRoot,
       aesKey: typeof p.aesKey === 'string' ? p.aesKey : undefined,
       sourceLanguage: typeof p.sourceLanguage === 'string' ? p.sourceLanguage : undefined,
@@ -1083,6 +1085,11 @@ function registerIpcHandlers() {
       for (const uf of userFonts) {
         if (uf.storedPath) userFontPathsById[uf.id] = uf.storedPath;
       }
+      const unityTooling = resolveUnityHelperTooling({
+        toolsDir,
+        resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
+        gameDir: project.gameDir,
+      });
       const unityRes = await unityAdapter.build({
         projectId: p.projectId,
         gameDir: project.gameDir,
@@ -1091,6 +1098,8 @@ function registerIpcHandlers() {
         fonts: db.getFonts(p.projectId),
         userFontPathsById,
         targetLanguage: project.targetLanguage || 'ka',
+        unityToolSearchDirs: unityTooling.searchDirs,
+        classDataPath: unityTooling.classDataPath ?? undefined,
       });
       const sizeBytes = unityRes.manifest.files.reduce((acc, f) => acc + f.newSizeBytes, 0);
       const build: BuildHistoryEntry = {
@@ -1311,6 +1320,11 @@ function registerIpcHandlers() {
       for (const uf of userFonts) {
         if (uf.storedPath) userFontPathsById[uf.id] = uf.storedPath;
       }
+      const unityTooling = resolveUnityHelperTooling({
+        toolsDir,
+        resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
+        gameDir: project.gameDir,
+      });
       const unityRes = await unityAdapter.build({
         projectId: p.projectId,
         gameDir: project.gameDir,
@@ -1321,6 +1335,8 @@ function registerIpcHandlers() {
         targetLanguage: project.targetLanguage ?? 'ka',
         includeAiDrafts: p.config.includeAiDrafts,
         includeNeedsReview: p.config.includeNeedsReview,
+        unityToolSearchDirs: unityTooling.searchDirs,
+        classDataPath: unityTooling.classDataPath ?? undefined,
       });
       const sizeBytes = unityRes.manifest.files.reduce((acc, f) => acc + f.newSizeBytes, 0);
       const build: BuildHistoryEntry = {

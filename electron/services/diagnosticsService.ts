@@ -148,6 +148,7 @@ export async function runFullSystemDiagnostics(params: {
       status = isCritical ? 'warning' : 'not_tested';
     }
 
+    const isUnityTool = tool.id === 'unityhelper' || tool.id === 'cpp2il';
     checks.push({
       id: `tool_${tool.id}`,
       category: 'tools',
@@ -162,20 +163,28 @@ export async function runFullSystemDiagnostics(params: {
         : `Not installed (${tool.purposeEn}).`,
       impactKa: tool.installed
         ? 'ინსტრუმენტი მზადაა გამოსაყენებლად.'
-        : isCritical
-          ? 'თუ თამაში იყენებს .pak არქივებს, RePak-ის გარეშე .pak შეფუთვა/ამოღება არ იმუშავებს (თავისუფალი .locres ბილდი მაინც მუშაობს).'
-          : 'სურვილისამებრ ინსტრუმენტი — საჭიროა მხოლოდ სპეციფიკური ფორმატებისთვის.',
+        : isUnityTool
+          ? 'Unity სტრიპტ-TypeTree MonoBehaviour-ების, IL2CPP სქემებისა და AssetBundle-ების ღრმა ანალიზი შეზღუდული იქნება.'
+          : isCritical
+            ? 'თუ თამაში იყენებს .pak არქივებს, RePak-ის გარეშე .pak შეფუთვა/ამოღება არ იმუშავებს (თავისუფალი .locres ბილდი მაინც მუშაობს).'
+            : 'სურვილისამებრ ინსტრუმენტი — საჭიროა მხოლოდ სპეციფიკური ფორმატებისთვის.',
       impactEn: tool.installed
         ? 'Executable found and ready.'
-        : isCritical
-          ? '.pak archive extraction/packing requires RePak; loose .locres builds still work cleanly.'
-          : 'Optional helper tool required only for specialized formats.',
+        : isUnityTool
+          ? 'Deep Unity TypeTree recovery for stripped Mono/IL2CPP MonoBehaviours and helper bundle inspection will be unavailable.'
+          : isCritical
+            ? '.pak archive extraction/packing requires RePak; loose .locres builds still work cleanly.'
+            : 'Optional helper tool required only for specialized formats.',
       remediationKa: tool.installed
         ? 'დააჭირეთ შემოწმებას საჭიროების შემთხვევაში.'
-        : 'გახსენით Dependencies ან დააჭირეთ დაყენებას/აღდგენას.',
+        : isUnityTool
+          ? 'გახსენით Dependencies და დააყენეთ ან შეამოწმეთ QartuUnityHelper.'
+          : 'გახსენით Dependencies ან დააჭირეთ დაყენებას/აღდგენას.',
       remediationEn: tool.installed
         ? 'Run health verification if you encounter archive errors.'
-        : 'Install from Dependencies view when working with Unreal archives.',
+        : isUnityTool
+          ? 'Verify QartuUnityHelper in Dependencies or rebuild tools/QartuUnityHelper in dev mode.'
+          : 'Install from Dependencies view when working with Unreal archives.',
       technicalDetail: tool.healthCheckOutput || tool.lastError || tool.compatibilityNote,
       repairActionId: tool.installed ? 'verify_dependencies' : `repair_dependency:${tool.id}`,
       repairLabelKa: tool.installed ? 'ხელახლა შემოწმება' : `${tool.name} შეკეთება/დაყენება`,

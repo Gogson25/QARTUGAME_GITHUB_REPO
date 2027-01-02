@@ -15,6 +15,8 @@
     "build": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/electron/preload.cjs",
     "generate:icon": "node scripts/generate-icon.mjs",
+    "build:ue-helper": "dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper",
+    "build:unity-helper": "dotnet publish tools/QartuUnityHelper/QartuUnityHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/unityhelper",
     "dist:win": "npm run generate:icon && npm run build && npm run build:electron && electron-builder --win nsis --publish never --config electron-builder.yml",
     "dist:portable": "npm run generate:icon && npm run build && npm run build:electron && electron-builder --win portable --publish never --config electron-builder.yml",
     "build:win": "npm run dist:win",

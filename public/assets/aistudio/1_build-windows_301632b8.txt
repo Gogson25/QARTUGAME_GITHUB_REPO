@@ -1,0 +1,345 @@
+﻿2027-01-02T06:13:17.9635373Z Current runner version: '2.338.2'
+2027-01-02T06:13:17.9652376Z ##[group]Runner Image Provisioner
+2027-01-02T06:13:17.9652857Z Hosted Compute Agent
+2027-01-02T06:13:17.9653173Z Version: 20261207.648
+2027-01-02T06:13:17.9653582Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2027-01-02T06:13:17.9654003Z Build Date: 2026-12-07T12:11:09Z
+2027-01-02T06:13:17.9654366Z Worker ID: {25b8f307-58bf-4d5b-9fef-3a256e0d0235}
+2027-01-02T06:13:17.9654779Z Region: eastus2
+2027-01-02T06:13:17.9655094Z Cloud: Azure
+2027-01-02T06:13:17.9655390Z ##[endgroup]
+2027-01-02T06:13:17.9656067Z ##[group]Operating System
+2027-01-02T06:13:17.9656399Z Microsoft Windows Server 2025
+2027-01-02T06:13:17.9656742Z 10.0.26100
+2027-01-02T06:13:17.9657050Z Datacenter
+2027-01-02T06:13:17.9657343Z ##[endgroup]
+2027-01-02T06:13:17.9657635Z ##[group]Runner Image
+2027-01-02T06:13:17.9657950Z Image: windows-2025-vs2026
+2027-01-02T06:13:17.9658317Z Version: 20261213.340.1
+2027-01-02T06:13:17.9660787Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md
+2027-01-02T06:13:17.9662285Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261213.340
+2027-01-02T06:13:17.9663101Z ##[endgroup]
+2027-01-02T06:13:17.9664029Z ##[group]GITHUB_TOKEN Permissions
+2027-01-02T06:13:17.9665523Z Contents: read
+2027-01-02T06:13:17.9665955Z Metadata: read
+2027-01-02T06:13:17.9666348Z ##[endgroup]
+2027-01-02T06:13:17.9667877Z Secret source: Actions
+2027-01-02T06:13:17.9668608Z Cache mode: write
+2027-01-02T06:13:17.9669267Z Prepare workflow directory
+2027-01-02T06:13:17.9903195Z Prepare all required actions
+2027-01-02T06:13:17.9948130Z Getting action download info
+2027-01-02T06:13:18.2664219Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2027-01-02T06:13:18.3378404Z Download action repository 'actions/setup-node@v5' (SHA:a0853c24544627f65ddf259abe73b1d18a591444)
+2027-01-02T06:13:18.4411381Z Download action repository 'actions/setup-dotnet@v6' (SHA:0f4a354dd5547a28c70b7853dbd95d5b67886e73)
+2027-01-02T06:13:18.6230776Z Download action repository 'actions/upload-artifact@v7' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+2027-01-02T06:13:18.6794343Z Download action repository 'softprops/action-gh-release@v3' (SHA:4b16ca36ffa01f3b44351ceb81325d21f48602d5)
+2027-01-02T06:13:18.8846699Z Complete job name: build-windows
+2027-01-02T06:13:18.9960688Z ##[group]Run actions/checkout@v7
+2027-01-02T06:13:18.9961341Z with:
+2027-01-02T06:13:18.9961573Z   repository: Gogson25/QARTUGAME_GITHUB_REPO
+2027-01-02T06:13:18.9963579Z   token: ***
+2027-01-02T06:13:18.9963784Z   ssh-strict: true
+2027-01-02T06:13:18.9963997Z   ssh-user: git
+2027-01-02T06:13:18.9964218Z   persist-credentials: true
+2027-01-02T06:13:18.9964456Z   clean: true
+2027-01-02T06:13:18.9964677Z   sparse-checkout-cone-mode: true
+2027-01-02T06:13:18.9964934Z   fetch-depth: 1
+2027-01-02T06:13:18.9965142Z   fetch-tags: false
+2027-01-02T06:13:18.9965377Z   show-progress: true
+2027-01-02T06:13:18.9965595Z   lfs: false
+2027-01-02T06:13:18.9965796Z   submodules: false
+2027-01-02T06:13:18.9966016Z   set-safe-directory: true
+2027-01-02T06:13:18.9966268Z   allow-unsafe-pr-checkout: false
+2027-01-02T06:13:18.9966612Z ##[endgroup]
+2027-01-02T06:13:19.0930028Z Syncing repository: Gogson25/QARTUGAME_GITHUB_REPO
+2027-01-02T06:13:19.0931087Z ##[group]Getting Git version info
+2027-01-02T06:13:19.0931459Z Working directory is 'D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO'
+2027-01-02T06:13:19.1361046Z [command]"C:\Program Files\Git\bin\git.exe" version
+2027-01-02T06:13:19.4461267Z git version 2.56.1.windows.2
+2027-01-02T06:13:19.4494318Z ##[endgroup]
+2027-01-02T06:13:19.4506260Z Temporarily overriding HOME='D:\a\_temp\43ce2a64-3665-422e-b115-90f1f7ab40d2' before making global git config changes
+2027-01-02T06:13:19.4507519Z Adding repository directory to the temporary git global config as a safe directory
+2027-01-02T06:13:19.4514002Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2027-01-02T06:13:19.5019686Z Deleting the contents of 'D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO'
+2027-01-02T06:13:19.5022913Z ##[group]Determining repository object format
+2027-01-02T06:13:19.5024376Z ##[endgroup]
+2027-01-02T06:13:19.5025024Z ##[group]Initializing the repository
+2027-01-02T06:13:19.5031064Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2027-01-02T06:13:19.5651399Z Initialized empty Git repository in D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/
+2027-01-02T06:13:19.5679461Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/Gogson25/QARTUGAME_GITHUB_REPO
+2027-01-02T06:13:19.6203156Z ##[endgroup]
+2027-01-02T06:13:19.6203655Z ##[group]Disabling automatic garbage collection
+2027-01-02T06:13:19.6208500Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2027-01-02T06:13:19.6426691Z ##[endgroup]
+2027-01-02T06:13:19.6427308Z ##[group]Setting up auth
+2027-01-02T06:13:19.6427852Z Removing SSH command configuration
+2027-01-02T06:13:19.6434447Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2027-01-02T06:13:19.6659270Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2027-01-02T06:13:20.7660400Z Removing HTTP extra header
+2027-01-02T06:13:20.7666982Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2027-01-02T06:13:20.7885649Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2027-01-02T06:13:21.1471114Z Removing includeIf entries pointing to credentials config files
+2027-01-02T06:13:21.1479287Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2027-01-02T06:13:21.1708820Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2027-01-02T06:13:21.5385391Z [command]"C:\Program Files\Git\bin\git.exe" config --file D:\a\_temp\git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2027-01-02T06:13:21.5621689Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path D:\a\_temp\git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:13:21.5860616Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path D:\a\_temp\git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:13:21.6119561Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:13:21.6338486Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:13:21.6571651Z ##[endgroup]
+2027-01-02T06:13:21.6571975Z ##[group]Fetching the repository
+2027-01-02T06:13:21.6579718Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +d181b7c9dc7deab943ba664783ab486ed9ccb81f:refs/remotes/origin/main
+2027-01-02T06:13:23.2955652Z From https://github.com/Gogson25/QARTUGAME_GITHUB_REPO
+2027-01-02T06:13:23.2956526Z  * [new ref]         d181b7c9dc7deab943ba664783ab486ed9ccb81f -> origin/main
+2027-01-02T06:13:23.2988113Z [command]"C:\Program Files\Git\bin\git.exe" branch --list --remote origin/main
+2027-01-02T06:13:23.3286019Z   origin/main
+2027-01-02T06:13:23.3309816Z [command]"C:\Program Files\Git\bin\git.exe" rev-parse refs/remotes/origin/main
+2027-01-02T06:13:23.3547563Z d181b7c9dc7deab943ba664783ab486ed9ccb81f
+2027-01-02T06:13:23.3565360Z ##[endgroup]
+2027-01-02T06:13:23.3565832Z ##[group]Determining the checkout info
+2027-01-02T06:13:23.3566169Z ##[endgroup]
+2027-01-02T06:13:23.3571438Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2027-01-02T06:13:23.3893489Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2027-01-02T06:13:23.4104639Z ##[group]Checking out the ref
+2027-01-02T06:13:23.4109584Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+2027-01-02T06:13:23.5269694Z Switched to a new branch 'main'
+2027-01-02T06:13:23.5315863Z branch 'main' set up to track 'origin/main'.
+2027-01-02T06:13:23.5724303Z ##[endgroup]
+2027-01-02T06:13:23.5731809Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2027-01-02T06:13:23.5951235Z d181b7c9dc7deab943ba664783ab486ed9ccb81f
+2027-01-02T06:13:23.6252082Z ##[group]Run actions/setup-node@v5
+2027-01-02T06:13:23.6252274Z with:
+2027-01-02T06:13:23.6252382Z   node-version: 22
+2027-01-02T06:13:23.6252509Z   always-auth: false
+2027-01-02T06:13:23.6252619Z   check-latest: false
+2027-01-02T06:13:23.6253821Z   token: ***
+2027-01-02T06:13:23.6253935Z   package-manager-cache: true
+2027-01-02T06:13:23.6254089Z ##[endgroup]
+2027-01-02T06:13:23.7365153Z Found in cache @ C:\hostedtoolcache\windows\node\22.24.0\x64
+2027-01-02T06:13:23.7370013Z (node:8640) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2027-01-02T06:13:23.7371987Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2027-01-02T06:13:23.7372525Z ##[group]Environment details
+2027-01-02T06:13:27.5361624Z node: v22.24.0
+2027-01-02T06:13:27.5361914Z npm: 10.9.9
+2027-01-02T06:13:27.5362056Z yarn: 1.22.22
+2027-01-02T06:13:27.5362504Z ##[endgroup]
+2027-01-02T06:13:27.5578693Z ##[group]Run $ErrorActionPreference = "Stop"
+2027-01-02T06:13:27.5578953Z [36;1m$ErrorActionPreference = "Stop"[0m
+2027-01-02T06:13:27.5579128Z [36;1mnpm ci --no-audit --no-fund[0m
+2027-01-02T06:13:27.5579355Z [36;1mif ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }[0m
+2027-01-02T06:13:27.5580038Z [36;1mnode -e "for (const pkg of ['@typescript/typescript-win32-x64/package.json','@rolldown/binding-win32-x64-msvc/package.json','@esbuild/win32-x64/package.json','@tailwindcss/oxide-win32-x64-msvc/package.json','lightningcss-win32-x64-msvc/package.json']) { require.resolve(pkg); }"[0m
+2027-01-02T06:13:27.5580689Z [36;1mif ($LASTEXITCODE -ne 0) { throw "Missing required win32-x64 native bindings after npm ci" }[0m
+2027-01-02T06:13:27.6023270Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2027-01-02T06:13:27.6023467Z ##[endgroup]
+2027-01-02T06:13:31.0157596Z npm warn deprecated rimraf@2.6.3: Rimraf versions prior to v4 are no longer supported
+2027-01-02T06:13:31.0776359Z npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+2027-01-02T06:13:31.1146215Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2027-01-02T06:13:31.5166964Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+2027-01-02T06:13:33.1077382Z npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+2027-01-02T06:13:33.6986248Z npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+2027-01-02T06:14:17.5969843Z 
+2027-01-02T06:14:17.5970528Z added 450 packages in 50s
+2027-01-02T06:14:18.4127272Z ##[group]Run $ErrorActionPreference = "Stop"
+2027-01-02T06:14:18.4127559Z [36;1m$ErrorActionPreference = "Stop"[0m
+2027-01-02T06:14:18.4127769Z [36;1mif (!(Test-Path package.json)) { throw "Missing package.json" }[0m
+2027-01-02T06:14:18.4128085Z [36;1mif (!(Test-Path package-lock.json)) { throw "Missing package-lock.json for reproducible builds." }[0m
+2027-01-02T06:14:18.4128329Z [36;1m[0m
+2027-01-02T06:14:18.4128494Z [36;1m# Pull requests stay CI-only (never bump or publish unmerged code).[0m
+2027-01-02T06:14:18.4128790Z [36;1m# Every push to main automatically bumps SemVer (default: patch; optional [minor]/[major]),[0m
+2027-01-02T06:14:18.4129155Z [36;1m# builds, verifies, publishes to Gogson25/QartuGame-Releases, and syncs back with [skip ci].[0m
+2027-01-02T06:14:18.4129401Z [36;1m# Skip publishing only for:[0m
+2027-01-02T06:14:18.4129549Z [36;1m#   - pull_request events[0m
+2027-01-02T06:14:18.4129749Z [36;1m#   - workflow_dispatch with publish_release='false'[0m
+2027-01-02T06:14:18.4129971Z [36;1m#   - bot version-sync commits ("chore(release): sync version ...")[0m
+2027-01-02T06:14:18.4130221Z [36;1m#   - pushes whose commit message contains [skip release] or [no release][0m
+2027-01-02T06:14:18.4130429Z [36;1m$shouldPublish = $false[0m
+2027-01-02T06:14:18.4130569Z [36;1m$explicitTag = ""[0m
+2027-01-02T06:14:18.4130701Z [36;1m$skipReason = ""[0m
+2027-01-02T06:14:18.4130967Z [36;1m$bumpType = if ([string]::IsNullOrWhiteSpace($env:BUMP_INPUT)) { "patch" } else { $env:BUMP_INPUT.Trim().ToLowerInvariant() }[0m
+2027-01-02T06:14:18.4131320Z [36;1m$commitMsg = if ($null -eq $env:COMMIT_MSG) { "" } else { [string]$env:COMMIT_MSG }[0m
+2027-01-02T06:14:18.4131525Z [36;1m[0m
+2027-01-02T06:14:18.4131643Z [36;1mif ($env:EVENT_NAME -eq "pull_request") {[0m
+2027-01-02T06:14:18.4131803Z [36;1m  $shouldPublish = $false[0m
+2027-01-02T06:14:18.4132069Z [36;1m  $skipReason = "Pull requests run build and test verification only (no version bump or release publishing)."[0m
+2027-01-02T06:14:18.4132357Z [36;1m} elseif ($env:EVENT_NAME -eq "workflow_dispatch") {[0m
+2027-01-02T06:14:18.4132547Z [36;1m  $shouldPublish = ($env:PUB_INPUT -ne "false")[0m
+2027-01-02T06:14:18.4132711Z [36;1m  if (-not $shouldPublish) {[0m
+2027-01-02T06:14:18.4132914Z [36;1m    $skipReason = "workflow_dispatch was run with publish_release='false'."[0m
+2027-01-02T06:14:18.4133113Z [36;1m  }[0m
+2027-01-02T06:14:18.4133255Z [36;1m} elseif ($env:GITHUB_REF_FULL.StartsWith("refs/tags/v")) {[0m
+2027-01-02T06:14:18.4133668Z [36;1m  $shouldPublish = $true[0m
+2027-01-02T06:14:18.4133849Z [36;1m  $explicitTag = $env:GITHUB_REF_SHORT[0m
+2027-01-02T06:14:18.4134088Z [36;1m} elseif ($env:EVENT_NAME -eq "push" -and $env:GITHUB_REF_FULL -eq "refs/heads/main") {[0m
+2027-01-02T06:14:18.4134354Z [36;1m  if ($commitMsg -match '^chore\(release\):\s*sync version\b') {[0m
+2027-01-02T06:14:18.4134540Z [36;1m    $shouldPublish = $false[0m
+2027-01-02T06:14:18.4134813Z [36;1m    $skipReason = "Automated version-sync commit does not trigger a new release."[0m
+2027-01-02T06:14:18.4135094Z [36;1m  } elseif ($commitMsg -match '\[(skip release|no release)\]') {[0m
+2027-01-02T06:14:18.4135280Z [36;1m    $shouldPublish = $false[0m
+2027-01-02T06:14:18.4135503Z [36;1m    $skipReason = "Commit message explicitly opted out with [skip release] or [no release]."[0m
+2027-01-02T06:14:18.4135726Z [36;1m  } else {[0m
+2027-01-02T06:14:18.4135844Z [36;1m    $shouldPublish = $true[0m
+2027-01-02T06:14:18.4135993Z [36;1m    if ($commitMsg -match '\[major\]') {[0m
+2027-01-02T06:14:18.4136154Z [36;1m      $bumpType = "major"[0m
+2027-01-02T06:14:18.4136462Z [36;1m    } elseif ($commitMsg -match '\[minor\]') {[0m
+2027-01-02T06:14:18.4136622Z [36;1m      $bumpType = "minor"[0m
+2027-01-02T06:14:18.4136745Z [36;1m    }[0m
+2027-01-02T06:14:18.4136848Z [36;1m  }[0m
+2027-01-02T06:14:18.4136949Z [36;1m} else {[0m
+2027-01-02T06:14:18.4137947Z [36;1m  $skipReason = "Event '$($env:EVENT_NAME)' on ref '$($env:GITHUB_REF_FULL)' runs CI build/test verification only."[0m
+2027-01-02T06:14:18.4138206Z [36;1m}[0m
+2027-01-02T06:14:18.4138311Z [36;1m[0m
+2027-01-02T06:14:18.4138417Z [36;1mif (-not $shouldPublish) {[0m
+2027-01-02T06:14:18.4138634Z [36;1m  Write-Host "::notice title=Release publishing skipped (CI-only run)::$skipReason"[0m
+2027-01-02T06:14:18.4138873Z [36;1m  if ($env:GITHUB_STEP_SUMMARY) {[0m
+2027-01-02T06:14:18.4139012Z [36;1m    @([0m
+2027-01-02T06:14:18.4139151Z [36;1m      '### Release Publishing Skipped (CI-Only Run)',[0m
+2027-01-02T06:14:18.4139313Z [36;1m      '',[0m
+2027-01-02T06:14:18.4139435Z [36;1m      "- **Reason:** $skipReason",[0m
+2027-01-02T06:14:18.4139663Z [36;1m      '- **Artifacts:** Windows build artifacts are still uploaded to this workflow run.'[0m
+2027-01-02T06:14:18.4139948Z [36;1m    ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8[0m
+2027-01-02T06:14:18.4140138Z [36;1m  }[0m
+2027-01-02T06:14:18.4140254Z [36;1m} elseif ($env:GITHUB_STEP_SUMMARY) {[0m
+2027-01-02T06:14:18.4140480Z [36;1m  $tagSuffix = if ($explicitTag) { ' (explicit tag: `' + $explicitTag + '`)' } else { '' }[0m
+2027-01-02T06:14:18.4140685Z [36;1m  @([0m
+2027-01-02T06:14:18.4140816Z [36;1m    '### Automatic Release Publishing Enabled',[0m
+2027-01-02T06:14:18.4140966Z [36;1m    '',[0m
+2027-01-02T06:14:18.4141111Z [36;1m    '- **Target repository:** `Gogson25/QartuGame-Releases`',[0m
+2027-01-02T06:14:18.4141333Z [36;1m    "- **Trigger:** ``$($env:EVENT_NAME)`` (``$($env:GITHUB_REF_FULL)``)",[0m
+2027-01-02T06:14:18.4141538Z [36;1m    "- **Bump type:** ``$bumpType``$tagSuffix"[0m
+2027-01-02T06:14:18.4141750Z [36;1m  ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8[0m
+2027-01-02T06:14:18.4141942Z [36;1m}[0m
+2027-01-02T06:14:18.4142033Z [36;1m[0m
+2027-01-02T06:14:18.4142127Z [36;1m$cliArgs = @([0m
+2027-01-02T06:14:18.4142235Z [36;1m  "tsx",[0m
+2027-01-02T06:14:18.4142353Z [36;1m  "scripts/release-version.mjs",[0m
+2027-01-02T06:14:18.4142498Z [36;1m  "--mode", "calculate",[0m
+2027-01-02T06:14:18.4142653Z [36;1m  "--repo", "Gogson25/QartuGame-Releases",[0m
+2027-01-02T06:14:18.4142809Z [36;1m  "--bump", $bumpType,[0m
+2027-01-02T06:14:18.4142980Z [36;1m  "--publish", $shouldPublish.ToString().ToLowerInvariant()[0m
+2027-01-02T06:14:18.4143153Z [36;1m)[0m
+2027-01-02T06:14:18.4143254Z [36;1mif ($explicitTag) {[0m
+2027-01-02T06:14:18.4143394Z [36;1m  $cliArgs += @("--tag", $explicitTag)[0m
+2027-01-02T06:14:18.4143542Z [36;1m}[0m
+2027-01-02T06:14:18.4143634Z [36;1m[0m
+2027-01-02T06:14:18.4143733Z [36;1m& npx @cliArgs[0m
+2027-01-02T06:14:18.4143966Z [36;1mif ($LASTEXITCODE -ne 0) { throw "Automatic version calculation failed with exit code $LASTEXITCODE" }[0m
+2027-01-02T06:14:18.4188785Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2027-01-02T06:14:18.4188971Z env:
+2027-01-02T06:14:18.4189419Z   QARTUGAME_RELEASES_TOKEN: ***
+2027-01-02T06:14:18.4189546Z   EVENT_NAME: push
+2027-01-02T06:14:18.4189655Z   GITHUB_REF_FULL: refs/heads/main
+2027-01-02T06:14:18.4189791Z   GITHUB_REF_SHORT: main
+2027-01-02T06:14:18.4189903Z   PUB_INPUT: 
+2027-01-02T06:14:18.4189997Z   BUMP_INPUT: 
+2027-01-02T06:14:18.4190445Z   COMMIT_MSG: feat(unity): add QartuUnityHelper and toolchain service
+
+Integrate QartuUnityHelper for advanced Unity asset handling, TypeTree recovery, and AssetBundle inspection within the build and dependency management pipeline.
+2027-01-02T06:14:18.4190910Z ##[endgroup]
+2027-01-02T06:14:20.4562510Z {
+2027-01-02T06:14:20.4562767Z   "version": "1.0.21",
+2027-01-02T06:14:20.4562993Z   "tag_name": "v1.0.21",
+2027-01-02T06:14:20.4564256Z   "should_publish": "true",
+2027-01-02T06:14:20.4564448Z   "is_prerelease": "false",
+2027-01-02T06:14:20.4564706Z   "public_repo": "Gogson25/QartuGame-Releases",
+2027-01-02T06:14:20.4565028Z   "public_head_sha": "6afd697441a9067283a138f3f764ee40c6e62ebc",
+2027-01-02T06:14:20.4566041Z   "latest_published_stable": "1.0.20",
+2027-01-02T06:14:20.4566316Z   "version_source": "auto_bump"
+2027-01-02T06:14:20.4566538Z }
+2027-01-02T06:14:20.5465998Z ##[group]Run $ErrorActionPreference = "Stop"
+2027-01-02T06:14:20.5466240Z [36;1m$ErrorActionPreference = "Stop"[0m
+2027-01-02T06:14:20.5466392Z [36;1m$nextVer = "1.0.21"[0m
+2027-01-02T06:14:20.5466606Z [36;1m& npx tsx scripts/release-version.mjs --mode sync --version $nextVer[0m
+2027-01-02T06:14:20.5466920Z [36;1mif ($LASTEXITCODE -ne 0) { throw "Version synchronization failed with exit code $LASTEXITCODE" }[0m
+2027-01-02T06:14:20.5467158Z [36;1m[0m
+2027-01-02T06:14:20.5467320Z [36;1m$pkgVer = (Get-Content -Raw package.json | ConvertFrom-Json).version[0m
+2027-01-02T06:14:20.5467607Z [36;1m$lock = Get-Content -Raw package-lock.json | ConvertFrom-Json -AsHashTable[0m
+2027-01-02T06:14:20.5467834Z [36;1m$lockVer = [string]$lock['version'][0m
+2027-01-02T06:14:20.5468143Z [36;1m$lockRootVer = if ($lock['packages'] -and $lock['packages'].ContainsKey('')) { [string]$lock['packages']['']['version'] } else { $lockVer }[0m
+2027-01-02T06:14:20.5468554Z [36;1mif ($pkgVer -ne $nextVer -or $lockVer -ne $nextVer -or $lockRootVer -ne $nextVer) {[0m
+2027-01-02T06:14:20.5468909Z [36;1m  throw "Version sync mismatch: expected='$nextVer', package.json='$pkgVer', lock='$lockVer', lockRoot='$lockRootVer'."[0m
+2027-01-02T06:14:20.5469179Z [36;1m}[0m
+2027-01-02T06:14:20.5469341Z [36;1mWrite-Host "Synchronized authoritative release version: $nextVer"[0m
+2027-01-02T06:14:20.5513118Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2027-01-02T06:14:20.5513317Z ##[endgroup]
+2027-01-02T06:14:21.2877031Z {
+2027-01-02T06:14:21.2877325Z   "ok": true,
+2027-01-02T06:14:21.2877524Z   "version": "1.0.21",
+2027-01-02T06:14:21.2877732Z   "changedFiles": [
+2027-01-02T06:14:21.2877903Z     "package.json",
+2027-01-02T06:14:21.2878076Z     "package-lock.json",
+2027-01-02T06:14:21.2878347Z     "src/shared/updaterUtils.ts"
+2027-01-02T06:14:21.2878537Z   ]
+2027-01-02T06:14:21.2878679Z }
+2027-01-02T06:14:21.3421447Z Synchronized authoritative release version: 1.0.21
+2027-01-02T06:14:21.3912077Z ##[group]Run actions/setup-dotnet@v6
+2027-01-02T06:14:21.3912273Z with:
+2027-01-02T06:14:21.3912387Z   dotnet-version: 10.0.x
+2027-01-02T06:14:21.3912519Z   skip-lts-prepass: false
+2027-01-02T06:14:21.3912648Z   cache: false
+2027-01-02T06:14:21.3912755Z ##[endgroup]
+2027-01-02T06:14:21.5285561Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Sta -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command & 'D:\a\_actions\actions\setup-dotnet\v6\externals\install-dotnet.ps1' -SkipNonVersionedFiles -Runtime dotnet -Channel LTS
+2027-01-02T06:14:22.5381058Z dotnet-install: .NET Core Runtime with version '10.0.16' is already installed.
+2027-01-02T06:14:22.6166839Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Sta -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command & 'D:\a\_actions\actions\setup-dotnet\v6\externals\install-dotnet.ps1' -SkipNonVersionedFiles -Channel 10.0
+2027-01-02T06:14:23.2212208Z dotnet-install: .NET Core SDK with version '10.0.405' is already installed.
+2027-01-02T06:14:23.2937353Z ##[group]Run dotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper
+2027-01-02T06:14:23.2937983Z [36;1mdotnet publish tools/QartuUeHelper/QartuUeHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/uehelper[0m
+2027-01-02T06:14:23.2982657Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2027-01-02T06:14:23.2982850Z env:
+2027-01-02T06:14:23.2983118Z   DOTNET_ROOT: C:\Program Files\dotnet
+2027-01-02T06:14:23.2983259Z ##[endgroup]
+2027-01-02T06:14:30.4131897Z   Determining projects to restore...
+2027-01-02T06:14:40.5939778Z   Restored D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj (in 9.7 sec).
+2027-01-02T06:14:40.7458409Z C:\Program Files\dotnet\sdk\11.0.101\Microsoft.Common.CurrentVersion.targets(2468,5): warning MSB3246: Resolved file has a bad image, no metadata, or is otherwise inaccessible. PE image does not have metadata. PE image does not have metadata. [D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\QartuUeHelper.csproj]
+2027-01-02T06:14:50.3561824Z   QartuUeHelper -> D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUeHelper\bin\Release\net10.0\win-x64\QartuUeHelper.dll
+2027-01-02T06:14:53.7634569Z   QartuUeHelper -> D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools-bundle\uehelper\
+2027-01-02T06:14:54.0319028Z ##[group]Run dotnet publish tools/QartuUnityHelper/QartuUnityHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/unityhelper
+2027-01-02T06:14:54.0319729Z [36;1mdotnet publish tools/QartuUnityHelper/QartuUnityHelper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools-bundle/unityhelper[0m
+2027-01-02T06:14:54.0363251Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2027-01-02T06:14:54.0363440Z env:
+2027-01-02T06:14:54.0363555Z   DOTNET_ROOT: C:\Program Files\dotnet
+2027-01-02T06:14:54.0363694Z ##[endgroup]
+2027-01-02T06:14:54.4117502Z   Determining projects to restore...
+2027-01-02T06:14:55.4470344Z   Restored D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUnityHelper\QartuUnityHelper.csproj (in 1 sec).
+2027-01-02T06:14:55.5275739Z ##[error]D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUnityHelper\Program.cs(5,23): error CS0234: The type or namespace name 'MonoCecil' does not exist in the namespace 'AssetsTools.NET' (are you missing an assembly reference?) [D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO\tools\QartuUnityHelper\QartuUnityHelper.csproj]
+2027-01-02T06:14:55.8987729Z ##[error]Process completed with exit code 1.
+2027-01-02T06:14:55.9164457Z Post job cleanup.
+2027-01-02T06:14:56.0345767Z [command]"C:\Program Files\Git\bin\git.exe" version
+2027-01-02T06:14:56.0606410Z git version 2.56.1.windows.2
+2027-01-02T06:14:56.0654572Z Temporarily overriding HOME='D:\a\_temp\96888fc0-3286-4911-bfed-898e2778e934' before making global git config changes
+2027-01-02T06:14:56.0655417Z Adding repository directory to the temporary git global config as a safe directory
+2027-01-02T06:14:56.0662311Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\QARTUGAME_GITHUB_REPO\QARTUGAME_GITHUB_REPO
+2027-01-02T06:14:56.0997695Z Removing SSH command configuration
+2027-01-02T06:14:56.1008088Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2027-01-02T06:14:56.1368547Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2027-01-02T06:14:56.6265225Z Removing HTTP extra header
+2027-01-02T06:14:56.6272621Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2027-01-02T06:14:56.6566503Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2027-01-02T06:14:57.0718874Z Removing includeIf entries pointing to credentials config files
+2027-01-02T06:14:57.0727634Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2027-01-02T06:14:57.0949496Z includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path
+2027-01-02T06:14:57.0950613Z includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path
+2027-01-02T06:14:57.0951072Z includeif.gitdir:/github/workspace/.git.path
+2027-01-02T06:14:57.0951421Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2027-01-02T06:14:57.0976840Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path
+2027-01-02T06:14:57.1198505Z D:\a\_temp\git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:14:57.1232766Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git.path D\:\\a\\_temp\\git\-credentials\-7648f779\-1c72\-4396\-afe6\-b2fdfdb23232\.config
+2027-01-02T06:14:57.1520354Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path
+2027-01-02T06:14:57.1777745Z D:\a\_temp\git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:14:57.1807995Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/QARTUGAME_GITHUB_REPO/QARTUGAME_GITHUB_REPO/.git/worktrees/*.path D\:\\a\\_temp\\git\-credentials\-7648f779\-1c72\-4396\-afe6\-b2fdfdb23232\.config
+2027-01-02T06:14:57.2053083Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2027-01-02T06:14:57.2313297Z /github/runner_temp/git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:14:57.2344318Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-7648f779\-1c72\-4396\-afe6\-b2fdfdb23232\.config
+2027-01-02T06:14:57.2626633Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2027-01-02T06:14:57.2897457Z /github/runner_temp/git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config
+2027-01-02T06:14:57.2929768Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-7648f779\-1c72\-4396\-afe6\-b2fdfdb23232\.config
+2027-01-02T06:14:57.3172829Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2027-01-02T06:14:57.6533761Z Removing credentials config 'D:\a\_temp\git-credentials-7648f779-1c72-4396-afe6-b2fdfdb23232.config'
+2027-01-02T06:14:57.6681161Z Evaluate and set job outputs
+2027-01-02T06:14:57.6686524Z Set output 'should_publish'
+2027-01-02T06:14:57.6687539Z Set output 'version'
+2027-01-02T06:14:57.6687752Z Set output 'tag_name'
+2027-01-02T06:14:57.6688059Z Cleaning up orphan processes
+2027-01-02T06:14:57.6966932Z Terminate orphan process: pid (1948) (MSBuild)
+2027-01-02T06:14:57.7003665Z Terminate orphan process: pid (7944) (conhost)
+2027-01-02T06:14:57.7094653Z Terminate orphan process: pid (9116) (VBCSCompiler)
+2027-01-02T06:14:57.7129384Z Terminate orphan process: pid (1048) (conhost)

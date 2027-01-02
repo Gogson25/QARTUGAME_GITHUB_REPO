@@ -8,6 +8,7 @@ export interface AnalysisWorkerInput {
   projectId: string;
   gameDir: string;
   toolsDir: string;
+  resourcesPath?: string;
   workspaceRoot: string;
   aesKey?: string;
   sourceLanguage?: string;
@@ -41,6 +42,7 @@ async function run() {
       projectId: input.projectId,
       gameDir: input.gameDir,
       toolsDir: input.toolsDir,
+      resourcesPath: input.resourcesPath,
       workspaceRoot: input.workspaceRoot,
       aesKey: input.aesKey,
       sourceLanguage: input.sourceLanguage,

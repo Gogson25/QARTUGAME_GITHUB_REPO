@@ -312,10 +312,15 @@ function findBundledToolExecutable(def: ToolDefinition): string | null {
     searchDirs.push(path.join(resourcesPath, 'tools-bundle', def.id));
   }
   searchDirs.push(path.resolve('tools-bundle', def.id));
-  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net10.0', 'win-x64', 'publish'));
-  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net10.0', 'win-x64'));
-  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net8.0', 'win-x64', 'publish'));
-  searchDirs.push(path.resolve('tools', 'QartuUeHelper', 'bin', 'Release', 'net8.0', 'win-x64'));
+
+  const projectDirName = def.id === 'unityhelper' ? 'QartuUnityHelper' : 'QartuUeHelper';
+  const rids = process.platform === 'win32' ? ['win-x64'] : ['linux-x64', 'win-x64'];
+  for (const rid of rids) {
+    searchDirs.push(path.resolve('tools', projectDirName, 'bin', 'Release', 'net10.0', rid, 'publish'));
+    searchDirs.push(path.resolve('tools', projectDirName, 'bin', 'Release', 'net10.0', rid));
+    searchDirs.push(path.resolve('tools', projectDirName, 'bin', 'Release', 'net8.0', rid, 'publish'));
+    searchDirs.push(path.resolve('tools', projectDirName, 'bin', 'Release', 'net8.0', rid));
+  }
 
   for (const dir of searchDirs) {
     const found = findExecutableRecursively(dir, candidates, 3);
@@ -866,8 +871,9 @@ export async function installDependency(
     const bundledExe = findBundledToolExecutable(def);
     if (!bundledExe) {
       const existingExe = getInstalledToolExecutable(toolsDir, toolId);
+      const sourceProject = def.id === 'unityhelper' ? 'tools/QartuUnityHelper' : 'tools/QartuUeHelper';
       const msg =
-        'QartuUeHelper.exe (CUE4Parse + UAssetAPI) is built inside the Windows release package. If missing in dev mode, compile tools/QartuUeHelper with .NET 10 SDK.';
+        `${def.executableName} (${def.name}) is built inside the Windows release package. If missing in dev mode, compile ${sourceProject} with .NET 10 SDK.`;
       const tool = buildEntryFromDef(def, loadToolManifest(toolsDir)[toolId], existingExe, {
         dependencyStatus: existingExe ? 'installed' : 'not_installed',
         lastError: existingExe ? undefined : msg,

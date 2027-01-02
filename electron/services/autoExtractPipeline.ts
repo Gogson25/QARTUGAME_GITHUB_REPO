@@ -32,6 +32,7 @@ import { assertExistingDirectory, assertPathInside } from './pathGuard.js';
 import { UnrealEngineAdapter } from './unrealAdapter.js';
 import { detectUnityDirectory } from './unityDetector.js';
 import { UnityEngineAdapter } from './unityAdapter.js';
+import { resolveUnityHelperTooling } from './unityToolResolver.js';
 import {
   deduplicateLocEntries,
   isGenuineLocalizationTextFile,
@@ -386,6 +387,7 @@ export async function autoAnalyzeAndExtractGame(params: {
   projectId: string;
   gameDir: string;
   toolsDir: string;
+  resourcesPath?: string;
   workspaceRoot: string;
   aesKey?: string;
   sourceLanguage?: string;
@@ -426,11 +428,18 @@ export async function autoAnalyzeAndExtractGame(params: {
     const unityDet = detectUnityDirectory(safeGameDir);
     if (unityDet.engine === 'Unity' && unityDet.confidenceScore >= 40) {
       const unityAdapter = new UnityEngineAdapter();
+      const unityTooling = resolveUnityHelperTooling({
+        toolsDir: params.toolsDir,
+        resourcesPath: params.resourcesPath,
+        gameDir: safeGameDir,
+      });
       const unityResult = await unityAdapter.extract({
         projectId: params.projectId,
         gameDir: safeGameDir,
         targetLanguage: targetLang,
         onProgress: params.onProgress,
+        unityToolSearchDirs: unityTooling.searchDirs,
+        classDataPath: unityTooling.classDataPath ?? undefined,
       });
       const steamAppIdUnity = detectSteamAppIdFromGameDir(safeGameDir);
       const elapsedSeconds = Math.max(1, Math.round((Date.now() - startMs) / 1000));

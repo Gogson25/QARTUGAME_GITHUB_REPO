@@ -1,0 +1,2 @@
+/tmp/test-uehelper-pub/QartuUeHelper.pdb
+/tmp/test-uehelper-pub/QartuUeHelper.exe
